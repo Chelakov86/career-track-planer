@@ -33,7 +33,7 @@ export interface ApplicationStatusTheme {
 export const APPLICATION_STATUS_THEME: Record<ApplicationStatus, ApplicationStatusTheme> = {
   [ApplicationStatus.RESEARCH]: {
     pill: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
-    countBadge: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    countBadge: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:border dark:border-slate-700',
     cardAccent: null,
     dot: 'bg-slate-500 dark:bg-slate-400',
     iconBadge: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',

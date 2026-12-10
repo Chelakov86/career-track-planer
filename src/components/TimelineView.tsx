@@ -311,7 +311,7 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
                               const url = getGoogleCalendarUrl(event.metadata!.interviewRound!);
                               window.open(url, '_blank');
                             }}
-                            className={`flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border rounded-lg hover:opacity-85 transition-opacity ${APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].pill}`}
+                            className={`flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border rounded-lg hover:opacity-80 transition-opacity ${APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].pill}`}
                           >
                             <Calendar className="w-3.5 h-3.5" />
                             {t.interviewRound.addToCalendar}
