@@ -15,42 +15,48 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const mapSupabaseUserToUser = (supabaseUser: any): User => ({
+  id: supabaseUser.id,
+  name: supabaseUser.user_metadata?.full_name || supabaseUser.email?.split('@')[0] || 'User',
+  email: supabaseUser.email || '',
+  avatar: supabaseUser.user_metadata?.avatar_url || supabaseUser.user_metadata?.picture || `https://api.dicebear.com/7.x/avataaars/svg?seed=${supabaseUser.id}`,
+});
+
+const areUsersEqual = (a: User | null, b: User | null): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.email === b.email &&
+    a.avatar === b.avatar
+  );
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user) {
-        setUser(mapSupabaseUserToUser(session.user));
-      }
-      setIsLoading(false);
-    });
+    let isActive = true;
 
-    // Listen for changes
+    // onAuthStateChange always emits INITIAL_SESSION after client initialization,
+    // so subscribing once avoids the duplicate user emission from getSession().
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) {
-        setUser(mapSupabaseUserToUser(session.user));
-      } else {
-        setUser(null);
-      }
+      if (!isActive) return;
+
+      const nextUser = session?.user ? mapSupabaseUserToUser(session.user) : null;
+      setUser((prevUser) => (areUsersEqual(prevUser, nextUser) ? prevUser : nextUser));
       setIsLoading(false);
     });
 
-    return () => subscription.unsubscribe();
-  }, []);
-
-  const mapSupabaseUserToUser = (supabaseUser: any): User => {
-    return {
-      id: supabaseUser.id,
-      name: supabaseUser.user_metadata?.full_name || supabaseUser.email?.split('@')[0] || 'User',
-      email: supabaseUser.email || '',
-      avatar: supabaseUser.user_metadata?.avatar_url || supabaseUser.user_metadata?.picture || `https://api.dicebear.com/7.x/avataaars/svg?seed=${supabaseUser.id}`
+    return () => {
+      isActive = false;
+      subscription.unsubscribe();
     };
-  };
+  }, []);
 
   const loginWithGoogle = async () => {
     try {

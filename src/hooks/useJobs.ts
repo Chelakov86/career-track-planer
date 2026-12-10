@@ -1,14 +1,64 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { JobApplication, ApplicationStatus, User } from '../types';
-import { MOCK_JOBS } from '../constants';
 import { supabase } from '../lib/supabase';
 import { formatLocalDate } from '../lib/date';
 
+const mapJobsWithRounds = (jobsData: any[], roundsData: any[] | null): JobApplication[] =>
+    jobsData.map((job: any) => {
+        const jobRounds = roundsData
+            ?.filter((round: any) => round.job_id === job.id)
+            .map((round: any) => ({
+                id: round.id,
+                jobId: round.job_id,
+                roundName: round.round_name,
+                interviewDate: round.interview_date,
+                startTime: round.start_time,
+                endTime: round.end_time,
+                status: round.status,
+                notes: round.notes,
+                meetingLink: round.meeting_link,
+                sourceProvider: round.source_provider,
+                sourceCalendarId: round.source_calendar_id,
+                sourceEventId: round.source_event_id,
+                sourceEventUrl: round.source_event_url,
+                createdAt: round.created_at,
+                updatedAt: round.updated_at
+            })) || [];
+
+        return {
+            id: job.id,
+            company: job.company,
+            position: job.position,
+            location: job.location,
+            status: job.status as ApplicationStatus,
+            dateAdded: job.date_added,
+            lastUpdated: job.last_updated,
+            updatedAt: job.updated_at ?? undefined,
+            notes: job.notes,
+            salary: job.salary,
+            // Preserve link value - keep strings, convert null to undefined for consistency
+            link: job.link != null ? job.link : undefined,
+            interviewRounds: jobRounds
+        };
+    });
+
 export const useJobs = (user: User | null) => {
+    const userId = user?.id ?? null;
     const [jobs, setJobs] = useState<JobApplication[]>([]);
     const [loading, setLoading] = useState(false);
     const [jobsRevision, setJobsRevision] = useState(0);
-    const markJobsPersisted = () => setJobsRevision(revision => revision + 1);
+    const lastUserIdRef = useRef<string | null>(null);
+    const isMountedRef = useRef(true);
+    const requestIdRef = useRef(0);
+    const inFlightRef = useRef<{
+        userId: string;
+        promise: Promise<JobApplication[] | null>;
+    } | null>(null);
+
+    const markJobsPersisted = useCallback(() => {
+        setJobsRevision(revision => revision + 1);
+    }, []);
+
     const applyServerUpdatedAt = (jobId: string, updatedAt: string | null | undefined) => {
         setJobs(prev => prev.map(job => job.id === jobId ? {
             ...job,
@@ -16,97 +66,140 @@ export const useJobs = (user: User | null) => {
         } : job));
     };
 
-    const fetchJobs = async (currentUser: User) => {
-        setLoading(true);
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
-        // Fetch jobs
-        const { data: jobsData, error: jobsError } = await supabase
-            .from('jobs')
-            .select('*')
-            .eq('user_id', currentUser.id)
-            .order('date_added', { ascending: false })
-            .order('id', { ascending: true });
+    const loadJobsData = useCallback((targetUserId: string, force: boolean): Promise<JobApplication[] | null> => {
+        if (!force && inFlightRef.current?.userId === targetUserId) {
+            return inFlightRef.current.promise;
+        }
 
-        if (jobsError) {
-            console.error('Error fetching jobs:', jobsError);
-            setLoading(false);
+        const promise = (async (): Promise<JobApplication[] | null> => {
+            try {
+                const [
+                    { data: jobsData, error: jobsError },
+                    { data: roundsData, error: roundsError },
+                ] = await Promise.all([
+                    supabase
+                        .from('jobs')
+                        .select('*')
+                        .eq('user_id', targetUserId)
+                        .order('date_added', { ascending: false })
+                        .order('id', { ascending: true }),
+                    supabase
+                        .from('interview_rounds')
+                        .select('*')
+                        .eq('user_id', targetUserId)
+                        .order('interview_date', { ascending: true }),
+                ]);
+
+                if (jobsError) {
+                    console.error('Error fetching jobs:', jobsError);
+                    return null;
+                }
+
+                if (roundsError) {
+                    console.error('Error fetching interview rounds:', roundsError);
+                }
+
+                if (!jobsData) {
+                    return null;
+                }
+
+                return mapJobsWithRounds(jobsData, roundsData);
+            } catch (error) {
+                console.error('Error fetching jobs:', error);
+                return null;
+            }
+        })().finally(() => {
+            if (inFlightRef.current?.promise === promise) {
+                inFlightRef.current = null;
+            }
+        });
+
+        inFlightRef.current = { userId: targetUserId, promise };
+        return promise;
+    }, []);
+
+    const fetchJobs = useCallback(async (
+        targetUserId: string,
+        options: { force?: boolean; silent?: boolean; bumpRevisionOnSuccess?: boolean } = {}
+    ) => {
+        const { force = false, silent = false, bumpRevisionOnSuccess = false } = options;
+        const requestId = ++requestIdRef.current;
+
+        if (!silent) {
+            setLoading(true);
+        }
+
+        const mappedJobs = await loadJobsData(targetUserId, force);
+
+        if (!isMountedRef.current || requestIdRef.current !== requestId) {
             return;
         }
 
-        // Fetch all interview rounds for this user
-        const { data: roundsData, error: roundsError } = await supabase
-            .from('interview_rounds')
-            .select('*')
-            .eq('user_id', currentUser.id)
-            .order('interview_date', { ascending: true });
-
-        if (roundsError) {
-            console.error('Error fetching interview rounds:', roundsError);
-        }
-
-        if (jobsData) {
-            // Map DB snake_case to JS camelCase
-            const mappedJobs: JobApplication[] = jobsData.map((job: any) => {
-                // Find interview rounds for this job
-                const jobRounds = roundsData
-                    ?.filter((round: any) => round.job_id === job.id)
-                    .map((round: any) => ({
-                        id: round.id,
-                        jobId: round.job_id,
-                        roundName: round.round_name,
-                        interviewDate: round.interview_date,
-                        startTime: round.start_time,
-                        endTime: round.end_time,
-                        status: round.status,
-                        notes: round.notes,
-                        meetingLink: round.meeting_link,
-                        sourceProvider: round.source_provider,
-                        sourceCalendarId: round.source_calendar_id,
-                        sourceEventId: round.source_event_id,
-                        sourceEventUrl: round.source_event_url,
-                        createdAt: round.created_at,
-                        updatedAt: round.updated_at
-                    })) || [];
-
-                return {
-                    id: job.id,
-                    company: job.company,
-                    position: job.position,
-                    location: job.location,
-                    status: job.status as ApplicationStatus,
-                    dateAdded: job.date_added,
-                    lastUpdated: job.last_updated,
-                    updatedAt: job.updated_at ?? undefined,
-                    notes: job.notes,
-                    salary: job.salary,
-                    // Preserve link value - keep strings, convert null to undefined for consistency
-                    link: job.link != null ? job.link : undefined,
-                    interviewRounds: jobRounds
-                };
-            });
+        if (mappedJobs) {
             setJobs(mappedJobs);
+            if (bumpRevisionOnSuccess) {
+                markJobsPersisted();
+            }
         }
         setLoading(false);
-    };
+    }, [loadJobsData, markJobsPersisted]);
 
     // Fetch jobs from Supabase with interview rounds
     useEffect(() => {
-        if (!user) {
+        if (lastUserIdRef.current !== userId) {
+            lastUserIdRef.current = userId;
+            inFlightRef.current = null;
+            requestIdRef.current += 1;
             setJobs([]);
+            setLoading(false);
+        }
+
+        if (!userId) {
             return;
         }
 
-        fetchJobs(user);
-    }, [user]);
+        void fetchJobs(userId);
 
-    const refetchJobs = async () => {
-        if (user) {
-            await fetchJobs(user);
+        return () => {
+            requestIdRef.current += 1;
+        };
+    }, [userId, fetchJobs]);
+
+    // Refresh jobs when the tab becomes visible again to pick up external edits
+    useEffect(() => {
+        if (!userId) return;
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                void fetchJobs(userId, {
+                    force: true,
+                    silent: true,
+                    bumpRevisionOnSuccess: true,
+                });
+            }
+        };
+
+        window.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            window.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [userId, fetchJobs]);
+
+    const refetchJobs = useCallback(async () => {
+        if (userId) {
+            await fetchJobs(userId, { force: true });
         }
-    };
+    }, [userId, fetchJobs]);
 
     const addJob = async (job: JobApplication) => {
-        if (!user) return;
+        if (!userId) return;
 
         // Optimistic update
         const tempId = crypto.randomUUID();
@@ -114,7 +207,7 @@ export const useJobs = (user: User | null) => {
         setJobs(prev => [newJobWithTempId, ...prev]);
 
         const dbJob = {
-            user_id: user.id,
+            user_id: userId,
             company: job.company,
             position: job.position,
             location: job.location,
@@ -149,7 +242,7 @@ export const useJobs = (user: User | null) => {
     };
 
     const editJob = async (updatedJob: JobApplication) => {
-        if (!user) return;
+        if (!userId) return;
 
         const previousJobs = [...jobs];
         setJobs(prev => prev.map(j => j.id === updatedJob.id ? updatedJob : j));
@@ -187,14 +280,18 @@ export const useJobs = (user: User | null) => {
             throw new Error(error.message);
         } else {
             applyServerUpdatedAt(updatedJob.id, data?.updated_at);
-            markJobsPersisted();
+            if (statusChanged || !existingJob) {
+                markJobsPersisted();
+            }
         }
     };
 
     const updateStatus = async (id: string, status: ApplicationStatus) => {
-        if (!user) return;
+        if (!userId) return;
 
         const previousJobs = [...jobs];
+        const existingJob = jobs.find(job => job.id === id);
+        const statusChanged = existingJob ? existingJob.status !== status : true;
         const date = formatLocalDate();
         const timezoneOffsetMinutes = new Date().getTimezoneOffset();
         setJobs(prev => prev.map(j => j.id === id ? { ...j, status, lastUpdated: date } : j));
@@ -218,12 +315,14 @@ export const useJobs = (user: User | null) => {
             throw new Error(error.message);
         } else {
             applyServerUpdatedAt(id, data?.updated_at);
-            markJobsPersisted();
+            if (statusChanged) {
+                markJobsPersisted();
+            }
         }
     };
 
     const deleteJob = async (id: string) => {
-        if (!user) return;
+        if (!userId) return;
 
         const previousJobs = [...jobs];
         setJobs(prev => prev.filter(j => j.id !== id));

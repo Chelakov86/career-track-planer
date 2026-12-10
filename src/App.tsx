@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ScheduleView } from './components/ScheduleView';
 import { JobBoard } from './components/JobBoard';
 import { Dashboard } from './components/Dashboard';
@@ -13,9 +13,17 @@ import { useApplicationEvents } from './hooks/useApplicationEvents';
 import { getSchedule } from './constants';
 import { Language } from './types';
 
+// Routes that consume the Event Log (extend when Timeline migrates to it).
+const EVENT_LOG_ROUTES = new Set(['/stats']);
+
+const normalizePathname = (pathname: string) =>
+  pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+
 const AppContent: React.FC = () => {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   const [language, setLanguage] = useState<Language>('de');
+  const needsApplicationEvents = EVENT_LOG_ROUTES.has(normalizePathname(location.pathname));
 
   const {
     jobs,
@@ -31,7 +39,7 @@ const AppContent: React.FC = () => {
     events: applicationEvents,
     loading: applicationEventsLoading,
     error: applicationEventsError,
-  } = useApplicationEvents(user, jobs, jobsRevision);
+  } = useApplicationEvents(user, jobsRevision, { enabled: needsApplicationEvents });
 
   const currentSchedule = getSchedule(language);
 
