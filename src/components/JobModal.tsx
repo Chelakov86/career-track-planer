@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, ExternalLink, ChevronDown, ChevronRight, Calendar } from 'lucide-react';
 import { JobApplication, ApplicationStatus, Language, InterviewRound } from '../types';
-import { TRANSLATIONS, INTERVIEW_ROUND_STATUS_COLORS } from '../constants';
+import { TRANSLATIONS } from '../constants';
+import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 import { useInterviewRounds } from '../hooks/useInterviewRounds';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { InterviewRoundItem } from './InterviewRoundItem';
@@ -55,6 +56,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     useFocusTrap(dialogRef, true);
     const t = TRANSLATIONS[language];
     const columns = Object.values(ApplicationStatus);
+    const currentStatus = formData.status || ApplicationStatus.RESEARCH;
     const formattedUpdatedAt = formatUpdatedAt(formData.updatedAt, formData.lastUpdated || '', language);
 
     // Interview rounds hook (only active for existing jobs)
@@ -149,16 +151,8 @@ export const JobModal: React.FC<JobModalProps> = ({
     };
 
     const renderSelect = (label: string, value: string, onChange: (value: string) => void, options: { value: string; label: string }[]) => {
-        if (mode === 'view') {
-            const selectedOption = options.find(opt => opt.value === value);
-            return (
-                <div className="col-span-2">
-                    <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
-                    <div className="w-full p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg text-sm text-gray-800 dark:text-gray-200 min-h-[36px] flex items-center">
-                        {selectedOption?.label || value}
-                    </div>
-                </div>
-            );
+        if (mode !== 'edit') {
+            return null;
         }
         return (
             <div>
@@ -218,7 +212,17 @@ export const JobModal: React.FC<JobModalProps> = ({
                             <>
                                 {renderField(t.board.placeholders.company, formData.company)}
                                 {renderField(t.board.placeholders.position, formData.position)}
-                                {renderSelect(t.board.labels.status, formData.status || ApplicationStatus.RESEARCH, () => { }, columns.map(status => ({ value: status, label: t.board.status[status] })))}
+                                <div className="col-span-2">
+                                    <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{t.board.labels.status}</label>
+                                    <div className="w-full p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg min-h-[36px] flex items-center">
+                                        <span
+                                            data-testid="job-modal-status-pill"
+                                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${APPLICATION_STATUS_THEME[currentStatus].pill}`}
+                                        >
+                                            {t.board.status[currentStatus]}
+                                        </span>
+                                    </div>
+                                </div>
                                 {renderField(t.board.labels.location, formData.location)}
                                 {renderField(t.board.labels.salary, formData.salary)}
                                 <div className="col-span-2">
@@ -272,7 +276,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
                                                                 {round.roundName || <span className="text-gray-400 dark:text-gray-500 italic">{t.interviewRound.roundNamePlaceholder}</span>}
                                                             </span>
-                                                            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${INTERVIEW_ROUND_STATUS_COLORS[round.status]}`}>
+                                                            <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${INTERVIEW_ROUND_STATUS_THEME[round.status].pill}`}>
                                                                 {t.interviewRound.statuses[round.status]}
                                                             </span>
                                                         </div>
@@ -310,7 +314,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                             <>
                                 {renderInput(t.board.placeholders.company, formData.company || '', (val) => setFormData({ ...formData, company: val }), t.board.placeholders.company, true, true)}
                                 {renderInput(t.board.placeholders.position, formData.position || '', (val) => setFormData({ ...formData, position: val }), t.board.placeholders.position, true, true)}
-                                {renderSelect(t.board.labels.status, formData.status || ApplicationStatus.RESEARCH, (val) => setFormData({ ...formData, status: val as ApplicationStatus }), columns.map(status => ({ value: status, label: t.board.status[status] })))}
+                                {renderSelect(t.board.labels.status, currentStatus, (val) => setFormData({ ...formData, status: val as ApplicationStatus }), columns.map(status => ({ value: status, label: t.board.status[status] })))}
                                 {renderInput(t.board.labels.location, formData.location || '', (val) => setFormData({ ...formData, location: val }), t.board.placeholders.location)}
                                 {renderInput(t.board.labels.salary, formData.salary || '', (val) => setFormData({ ...formData, salary: val }), t.board.placeholders.salary)}
                                 <div className="col-span-2">

@@ -95,6 +95,11 @@ test.describe('Job Modal - CRUD Operations', () => {
         // Use exact: true to avoid matching card-level "Job bearbeiten" buttons
         const editBtn = page.getByRole('button', { name: DE.board.edit, exact: true });
         await expect(editBtn).toBeVisible({ timeout: 5000 });
+
+        const statusPill = page.getByTestId('job-modal-status-pill');
+        await expect(statusPill).toBeVisible();
+        await expect(statusPill).toHaveClass(/rounded-full/);
+        await expect(statusPill).toHaveClass(/border/);
     });
 
     test('should show the precise last-updated timestamp in Details', async ({ page, isMobile }) => {

@@ -24,6 +24,7 @@ import {
   resolvePeriod,
 } from '../lib/analytics';
 import { getMillisecondsUntilNextLocalMidnight } from '../lib/date';
+import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { useTheme } from '../contexts/ThemeContext';
 import { AnalyticsJobList, ActivityType } from './AnalyticsJobList';
 import { JobModal } from './JobModal';
@@ -56,15 +57,6 @@ interface ActivityTotals {
   rejected: number;
   interviews: number;
 }
-
-const FUNNEL_FILLS: Record<ApplicationStatus, string> = {
-  [ApplicationStatus.RESEARCH]: '#64748b',
-  [ApplicationStatus.TO_APPLY]: '#135bec',
-  [ApplicationStatus.APPLIED]: '#f59e0b',
-  [ApplicationStatus.INTERVIEW]: '#a855f7',
-  [ApplicationStatus.OFFER]: '#10b981',
-  [ApplicationStatus.REJECTED]: '#ef4444',
-};
 
 export const Dashboard: React.FC<DashboardProps> = ({
   jobs,
@@ -231,7 +223,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               />
               <Bar dataKey="count" name={t.dashboard.funnel} radius={[0, 4, 4, 0]} barSize={20}>
                 {funnelData.map(entry => (
-                  <Cell key={entry.status} fill={FUNNEL_FILLS[entry.status]} />
+                  <Cell key={entry.status} fill={APPLICATION_STATUS_THEME[entry.status].chartHex} />
                 ))}
               </Bar>
             </BarChart>
@@ -311,10 +303,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-2">{t.dashboard.periodTotals}</p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-label={t.dashboard.periodTotals}>
                 {([
-                  { key: 'added', label: t.dashboard.added, value: activityTotals.added, color: 'text-blue-600 dark:text-blue-400' },
-                  { key: 'applied', label: t.dashboard.applied, value: activityTotals.applied, color: 'text-amber-600 dark:text-amber-400' },
-                  { key: 'rejected', label: t.dashboard.rejected, value: activityTotals.rejected, color: 'text-red-600 dark:text-red-400' },
-                  { key: 'interviews', label: t.dashboard.interviewsSeries, value: activityTotals.interviews, color: 'text-purple-600 dark:text-purple-400' },
+                  { key: 'added', label: t.dashboard.added, value: activityTotals.added, color: APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].text },
+                  { key: 'applied', label: t.dashboard.applied, value: activityTotals.applied, color: APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED].text },
+                  { key: 'rejected', label: t.dashboard.rejected, value: activityTotals.rejected, color: APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED].text },
+                  { key: 'interviews', label: t.dashboard.interviewsSeries, value: activityTotals.interviews, color: APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].text },
                 ] as { key: ActivityType; label: string; value: number; color: string }[]).map(total => {
                   const isActive = activityFilter === total.key;
                   return (
@@ -369,10 +361,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: chartTextColor }} />
                         <Tooltip contentStyle={chartTooltipStyle} />
                         <Legend wrapperStyle={{ color: chartTextColor, fontSize: '12px' }} />
-                        <Bar dataKey="added" name={t.dashboard.added} fill="#135bec" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                        <Bar dataKey="applied" name={t.dashboard.applied} fill="#fbbf24" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                        <Bar dataKey="rejected" name={t.dashboard.rejected} fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                        <Bar dataKey="interviews" name={t.dashboard.interviewsSeries} fill="#a855f7" radius={[4, 4, 0, 0]} maxBarSize={18} />
+                        <Bar dataKey="added" name={t.dashboard.added} fill={APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
+                        <Bar dataKey="applied" name={t.dashboard.applied} fill={APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
+                        <Bar dataKey="rejected" name={t.dashboard.rejected} fill={APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
+                        <Bar dataKey="interviews" name={t.dashboard.interviewsSeries} fill={APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
                       </BarChart>
                     </ResponsiveContainer>
                   ) : (
@@ -409,10 +401,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.rejectionDepth}</h3>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              { key: 'zero', label: t.dashboard.zeroRounds, value: rejectionDepth.zero, color: 'text-slate-600 dark:text-slate-300' },
-              { key: 'one', label: t.dashboard.oneRound, value: rejectionDepth.one, color: 'text-amber-600 dark:text-amber-400' },
-              { key: 'two', label: t.dashboard.twoRounds, value: rejectionDepth.two, color: 'text-purple-600 dark:text-purple-400' },
-              { key: 'threePlus', label: t.dashboard.threePlusRounds, value: rejectionDepth.threePlus, color: 'text-red-600 dark:text-red-400' },
+              { key: 'zero', label: t.dashboard.zeroRounds, value: rejectionDepth.zero, color: APPLICATION_STATUS_THEME[ApplicationStatus.RESEARCH].text },
+              { key: 'one', label: t.dashboard.oneRound, value: rejectionDepth.one, color: APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED].text },
+              { key: 'two', label: t.dashboard.twoRounds, value: rejectionDepth.two, color: APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].text },
+              { key: 'threePlus', label: t.dashboard.threePlusRounds, value: rejectionDepth.threePlus, color: APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED].text },
             ].map(bucket => {
               const key = bucket.key as RejectionDepthBucketKey;
               const isActive = rejectionDepthFilter === key;
@@ -492,9 +484,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {recentActivity.map(event => (
                 <div key={event.id} className="flex items-center gap-3">
                   <div className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                    event.type === 'job_added' ? 'bg-blue-500' :
-                      event.type === 'interview_scheduled' ? 'bg-purple-500' :
-                        'bg-green-500'
+                    event.type === 'job_added' ? APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].dot :
+                      event.type === 'interview_scheduled' ? APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].dot :
+                        APPLICATION_STATUS_THEME[ApplicationStatus.OFFER].dot
                     }`} />
                   <p className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">{event.description}</p>
                   <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{event.date}</span>

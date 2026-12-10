@@ -15,8 +15,8 @@ colors:
   text-primary-dark: "#ffffff"
   text-secondary-light: "#6b7280"
   text-secondary-dark: "#94a3b8"
-  accent-applied: "#135bec"
-  accent-interview: "#fbbf24"
+  accent-applied: "#f59e0b"
+  accent-interview: "#a855f7"
   accent-offer: "#10b981"
   danger: "#dc2626"
   glass-fab: "rgba(19, 91, 236, 0.85)"
@@ -117,7 +117,7 @@ Density is honest and scannable: compact cards, 14px UI text, uppercase micro-ta
 - Inter only, weights 300–700; hierarchy by weight and size, never by font family.
 - Flat-by-default surfaces with hairline borders; shadows escalate only with state.
 - Gently curved corners: 8px controls, 12px cards, pills fully round.
-- Status communicated by tinted pills (50/900 backgrounds, 600/300 text) and 4px left-edge accents.
+- Status communicated by tinted pills (50/900 backgrounds, 700–800/300 text) and 4px left-edge accents.
 - Bilingual EN/DE, dark mode, and responsive behavior on every component.
 
 ## Colors
@@ -137,7 +137,7 @@ A near-monochrome working palette with a single committed accent and a closed se
 - **Field Grey** (#6b7280 / #94a3b8): secondary text, meta lines, timestamps.
 
 ### Semantic Status (closed set)
-- Gray = Research, Blue = To Apply, Yellow/Amber = Applied/Awaiting, Purple = Interview, Green/Emerald = Offer/Completed, Red = Rejected/Danger. Each appears as a tinted pill (bg *-50 light / *-900 at 20–40% dark, text *-600|700 light / *-300|400 dark) with an optional matching border. Card left-edge accents use primary (Applied), amber-400 (Interview), emerald-500 (Offer).
+- Slate/Gray = Research (`#64748b`), Sky = To Apply (`#0ea5e9`, non-primary blue so Signal Blue `#135bec` stays reserved for actions/focus), Amber = Applied/Awaiting (`#f59e0b`), Purple = Interview (`#a855f7`), Emerald = Offer/Completed (`#10b981`), Red = Rejected/Danger (`#ef4444`). Defined once in `src/lib/statusTheme.ts` (`APPLICATION_STATUS_THEME`) and consumed across pills, column count badges, 4px card left-edge rails, Timeline badges, and Recharts visualizations. Each appears as a tinted pill (bg `*-50` light / `*-900/30` dark, text `*-700|800` light / `*-300` dark — WCAG AA) with a matching border. Card left-edge accents appear on active statuses only: `amber-500` (Applied), `purple-500` (Interview), `emerald-500` (Offer).
 - **Company Avatars** use a fixed hash palette of eight 700-level hues (blue, emerald, purple, orange, pink, teal, cyan, rose) with a 600-level border — deep enough that the white letter holds AA contrast — assignment by first character of company name, stable per company.
 
 ### Named Rules
@@ -207,7 +207,7 @@ Workhorse controls: flat, labeled, quietly confident.
 ### Pills & Badges
 The classification language of the log.
 - **Style:** fully round, 12px or 10px text, tinted background from the closed status set with darker same-family text; optional 1px matching border.
-- **Count badges:** 10px uppercase-style digits in neutral slate or status tint, fully round, docked to column headers.
+- **Count badges:** 12px semibold digits tinted with the column's canonical Application Status color (`*-100` light / `*-900/40` dark), fully round, docked to column headers.
 - **Active filter chips:** primary/10 background with primary/30 border and primary text.
 
 ### Cards / Containers
@@ -215,7 +215,7 @@ The entry form of the log.
 - **Corner Style:** 12px radius.
 - **Background:** white / slate-800 (board cards) or slate-900 (page surfaces).
 - **Shadow Strategy:** shadow-sm at rest, shadow-md on hover (see Elevation).
-- **Border:** 1px gray-200 / slate-700; status accent optionally replaces the left edge (4px primary/amber/emerald).
+- **Border:** 1px gray-200 / slate-700; status accent optionally replaces the left edge on active statuses (4px amber/purple/emerald).
 - **Internal Padding:** 12px, 16px at `2xl`.
 - **JobCard anatomy:** avatar tile → title (truncate) → company·location line → fact tags → optional notes (italic, 2-line clamp) → collapsible interview rounds (2px left rail) → full-width neutral view-details button that inverts to Signal Blue on hover → timestamp footer with next-status chevron.
 

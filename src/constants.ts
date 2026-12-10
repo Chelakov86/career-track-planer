@@ -1,4 +1,4 @@
-import { ScheduleBlock, ApplicationStatus, Language, JobApplication, InterviewRoundStatus } from './types';
+import { ScheduleBlock, ApplicationStatus, Language, JobApplication } from './types';
 
 export const RELATIVE_TIME_LABELS: Record<Language, {
   justNow: string;
@@ -674,30 +674,6 @@ const SCHEDULE_DE: ScheduleBlock[] = [
 ];
 
 export const getSchedule = (lang: Language): ScheduleBlock[] => lang === 'de' ? SCHEDULE_DE : SCHEDULE_EN;
-
-export const STATUS_COLORS: Record<ApplicationStatus, string> = {
-  [ApplicationStatus.RESEARCH]: 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700',
-  [ApplicationStatus.TO_APPLY]: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-300 dark:border-blue-900',
-  [ApplicationStatus.APPLIED]: 'bg-yellow-50 text-yellow-700 border-yellow-200 dark:bg-yellow-900/20 dark:text-yellow-300 dark:border-yellow-900',
-  [ApplicationStatus.INTERVIEW]: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/20 dark:text-purple-300 dark:border-purple-900',
-  [ApplicationStatus.OFFER]: 'bg-green-50 text-green-700 border-green-200 dark:bg-green-900/20 dark:text-green-300 dark:border-green-900',
-  [ApplicationStatus.REJECTED]: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-900/20 dark:text-red-300 dark:border-red-900',
-};
-
-export const STATUS_COUNT_COLORS: Record<ApplicationStatus, string> = {
-  [ApplicationStatus.RESEARCH]: 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400',
-  [ApplicationStatus.TO_APPLY]: 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400',
-  [ApplicationStatus.APPLIED]: 'bg-primary/20 text-primary dark:border dark:border-primary/30',
-  [ApplicationStatus.INTERVIEW]: 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400',
-  [ApplicationStatus.OFFER]: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400',
-  [ApplicationStatus.REJECTED]: 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400',
-};
-
-export const INTERVIEW_ROUND_STATUS_COLORS: Record<InterviewRoundStatus, string> = {
-  scheduled: 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300',
-  completed: 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300',
-  awaiting_feedback: 'bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300',
-};
 
 export const formatPositionAtCompany = (position: string, company: string, lang: Language): string =>
   TRANSLATIONS[lang].timeline.positionAtCompany

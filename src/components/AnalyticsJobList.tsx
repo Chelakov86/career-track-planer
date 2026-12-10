@@ -1,7 +1,8 @@
 import React from 'react';
 import { JobActivity } from '../lib/analytics';
-import { JobApplication, Language } from '../types';
+import { ApplicationStatus, JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
+import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 
 export type ActivityType = 'added' | 'applied' | 'rejected' | 'interviews';
 
@@ -26,10 +27,10 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
   const t = TRANSLATIONS[language];
 
   const badgeStyles: Record<ActivityType, BadgeStyle> = {
-    added: { label: t.dashboard.added, classes: 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300' },
-    applied: { label: t.dashboard.applied, classes: 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' },
-    rejected: { label: t.dashboard.rejected, classes: 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300' },
-    interviews: { label: t.dashboard.interviewsSeries, classes: 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300' },
+    added: { label: t.dashboard.added, classes: APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].pill },
+    applied: { label: t.dashboard.applied, classes: APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED].pill },
+    rejected: { label: t.dashboard.rejected, classes: APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED].pill },
+    interviews: { label: t.dashboard.interviewsSeries, classes: APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].pill },
   };
 
   const visibleItems = activeFilter
@@ -80,7 +81,7 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
                   <span
                     key={badge.type}
                     data-testid={`analytics-badge-${badge.type}`}
-                    className={`text-xs px-2 py-0.5 rounded-full font-medium ${badgeStyles[badge.type].classes}`}
+                    className={`text-xs px-2 py-0.5 rounded-full border font-medium ${badgeStyles[badge.type].classes}`}
                   >
                     {badgeStyles[badge.type].label}{badge.count > 1 ? ` ×${badge.count}` : ''}
                   </span>
