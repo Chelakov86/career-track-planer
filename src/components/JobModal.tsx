@@ -125,7 +125,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 <div className="col-span-2">
                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
                     <div className="w-full p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg text-sm text-gray-800 dark:text-gray-200 min-h-[36px] flex items-center">
-                        {value || <span className="text-gray-400 dark:text-gray-500 italic">{placeholder}</span>}
+                        {value || <span className="text-gray-500 dark:text-slate-400 italic">{placeholder}</span>}
                     </div>
                 </div>
             );
@@ -140,7 +140,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}{required ? '*' : ''}</label>
                     <input
                         placeholder={placeholder}
-                        className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
+                        className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
                         value={value}
                         onChange={e => onChange(e.target.value)}
                     />
@@ -158,7 +158,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             <div>
                 <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
                 <select
-                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
+                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                     value={value}
                     onChange={e => onChange(e.target.value)}
                 >
@@ -176,7 +176,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 <div className="col-span-2">
                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
                     <div className="w-full p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg text-sm text-gray-800 dark:text-gray-200 min-h-[80px] whitespace-pre-wrap">
-                        {value || <span className="text-gray-400 dark:text-gray-500 italic">{placeholder}</span>}
+                        {value || <span className="text-gray-500 dark:text-slate-400 italic">{placeholder}</span>}
                     </div>
                 </div>
             );
@@ -186,7 +186,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
                 <textarea
                     placeholder={placeholder}
-                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all min-h-[80px]"
+                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all min-h-[80px]"
                     value={value}
                     onChange={e => onChange(e.target.value)}
                 />
@@ -196,7 +196,7 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     return (
         <div className="fixed inset-0 bg-black/20 dark:bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="job-modal-title" className="bg-white dark:bg-slate-800 rounded-lg shadow-xl border border-gray-200 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+            <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="job-modal-title" className="bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-gray-200 dark:border-slate-700 w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
                 <div className="p-4 border-b border-gray-200 dark:border-slate-800 flex justify-between items-center">
                     <h3 id="job-modal-title" className="font-bold text-gray-800 dark:text-white">
                         {mode === 'view' ? t.board.viewJob : (formData.id ? t.board.editJob : t.board.newOpp)}
@@ -229,10 +229,10 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{t.board.labels.link}</label>
                                     <div className="flex gap-2">
                                         <div className="flex-1 p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg text-sm text-gray-800 dark:text-gray-200 min-h-[36px] flex items-center break-all min-w-0">
-                                            {formData.link || <span className="text-gray-400 dark:text-gray-500 italic">{t.board.placeholders.link}</span>}
+                                            {formData.link || <span className="text-gray-500 dark:text-slate-400 italic">{t.board.placeholders.link}</span>}
                                         </div>
                                         {formData.link && (
-                                            <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-primary hover:bg-primary/10 dark:hover:bg-primary/20 border border-gray-200 dark:border-slate-600">
+                                            <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-blue-400 hover:bg-primary/10 dark:hover:bg-primary/20 border border-gray-200 dark:border-slate-600">
                                                 <ExternalLink className="w-5 h-5" />
                                             </a>
                                         )}
@@ -262,7 +262,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <button
                                             type="button"
                                             onClick={() => setShowInterviews(!showInterviews)}
-                                            className="flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-gray-300 hover:text-primary dark:hover:text-primary mb-3"
+                                            className="flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-gray-300 hover:text-primary dark:hover:text-blue-400 mb-3"
                                         >
                                             {showInterviews ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                                             {t.modal.interviews} ({rounds.length})
@@ -274,7 +274,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                     <div key={round.id} className="border border-gray-200 dark:border-slate-700 rounded-lg p-3 bg-gray-50 dark:bg-slate-800">
                                                         <div className="flex items-center justify-between mb-2">
                                                             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                                                                {round.roundName || <span className="text-gray-400 dark:text-gray-500 italic">{t.interviewRound.roundNamePlaceholder}</span>}
+                                                                {round.roundName || <span className="text-gray-500 dark:text-slate-400 italic">{t.interviewRound.roundNamePlaceholder}</span>}
                                                             </span>
                                                             <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${INTERVIEW_ROUND_STATUS_THEME[round.status].pill}`}>
                                                                 {t.interviewRound.statuses[round.status]}
@@ -292,7 +292,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                         </div>
                                                         {round.meetingLink && (
                                                             <div className="mt-2">
-                                                                <a href={round.meetingLink} target="_blank" rel="noopener noreferrer" className="text-xs text-primary dark:text-primary hover:underline flex items-center gap-1">
+                                                                <a href={round.meetingLink} target="_blank" rel="noopener noreferrer" className="text-xs text-primary dark:text-blue-400 hover:underline flex items-center gap-1">
                                                                     <ExternalLink className="w-3 h-3" />
                                                                     {t.interviewRound.meetingLink}
                                                                 </a>
@@ -322,12 +322,12 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     <div className="flex gap-2">
                                         <input
                                             placeholder={t.board.placeholders.link}
-                                            className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
+                                            className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
                                             value={formData.link || ''}
                                             onChange={e => setFormData({ ...formData, link: e.target.value })}
                                         />
                                         {formData.link && (
-                                            <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-primary hover:bg-primary/10 dark:hover:bg-primary/20 border border-gray-200 dark:border-slate-600">
+                                            <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-blue-400 hover:bg-primary/10 dark:hover:bg-primary/20 border border-gray-200 dark:border-slate-600">
                                                 <ExternalLink className="w-5 h-5" />
                                             </a>
                                         )}
@@ -341,7 +341,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <button
                                             type="button"
                                             onClick={() => setShowInterviews(!showInterviews)}
-                                            className="flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-gray-300 hover:text-primary dark:hover:text-primary mb-3"
+                                            className="flex items-center gap-2 text-sm font-semibold text-gray-700 dark:text-gray-300 hover:text-primary dark:hover:text-blue-400 mb-3"
                                         >
                                             {showInterviews ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                                             {t.modal.interviews} ({rounds.length})
@@ -384,7 +384,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                          interviewDate: formatLocalDate(),
                                                         status: 'scheduled'
                                                     })}
-                                                    className="w-full px-4 py-2 border-2 border-dashed border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-600 dark:text-gray-400 hover:border-primary dark:hover:border-primary hover:text-primary dark:hover:text-primary transition-colors"
+                                                    className="w-full px-4 py-2 border-2 border-dashed border-gray-300 dark:border-slate-600 rounded-lg text-sm text-gray-600 dark:text-gray-400 hover:border-primary dark:hover:border-blue-400 hover:text-primary dark:hover:text-blue-400 transition-colors"
                                                 >
                                                     + {t.modal.addInterview}
                                                 </button>

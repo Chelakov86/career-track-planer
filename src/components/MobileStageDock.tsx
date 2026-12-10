@@ -40,7 +40,7 @@ export const MobileStageDock: React.FC<MobileStageDockProps> = ({
           onClick={toggleFilters}
           className={`min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
             showFilters || hasActiveFilters
-              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border-primary/30 dark:border-primary/30'
+              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
               : 'bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-600 hover:bg-gray-50 dark:hover:bg-gray-600'
           }`}
           title={t.board.filters.status}
@@ -59,7 +59,7 @@ export const MobileStageDock: React.FC<MobileStageDockProps> = ({
           onClick={toggleMobileActions}
           className={`min-h-[44px] w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
             showMobileActions
-              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border-primary/30 dark:border-primary/30'
+              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
               : 'bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-600 hover:bg-gray-50 dark:hover:bg-gray-600'
           }`}
           title={t.board.filters.moreActionsTitle}
@@ -85,7 +85,7 @@ export const MobileStageDock: React.FC<MobileStageDockProps> = ({
         <button
           type="button"
           onClick={clearFilters}
-          className="w-full mt-2 py-1 text-xs text-primary dark:text-primary font-medium hover:underline text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          className="w-full mt-2 py-1 text-xs text-primary dark:text-blue-400 font-medium hover:underline text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           {t.board.filters.clearAll}
         </button>

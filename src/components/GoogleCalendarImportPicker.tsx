@@ -291,14 +291,14 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
       )}
 
       <div className="relative">
-        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
+        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 dark:text-slate-400" />
         <input
           type="text"
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
           placeholder={t.searchPlaceholder}
           aria-label={t.searchPlaceholder}
-          className="w-full pl-8 pr-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full pl-8 pr-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary"
         />
       </div>
 
@@ -306,7 +306,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
         <button
           type="button"
           onClick={() => setShowAll(!showAll)}
-          className="text-xs font-medium text-primary dark:text-primary hover:underline"
+          className="text-xs font-medium text-primary dark:text-blue-400 hover:underline"
         >
           {showAll ? t.showMatchingEvents : t.showAllEvents}
         </button>
@@ -364,13 +364,13 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
                   </span>
                 )}
                 {event.meetingLink && (
-                  <a href={event.meetingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                  <a href={event.meetingLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary dark:text-blue-400 hover:underline">
                     <LinkIcon className="w-3 h-3" />
                     {t.meetingLink}
                   </a>
                 )}
                 {event.htmlLink && (
-                  <a href={event.htmlLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-primary hover:underline">
+                  <a href={event.htmlLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline">
                     <ExternalLink className="w-3 h-3" />
                     {t.openInCalendar}
                   </a>

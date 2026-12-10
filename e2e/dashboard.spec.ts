@@ -64,8 +64,26 @@ test.describe('Dashboard', () => {
         }
 
         await expect(html).toHaveClass(/dark/);
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('dark');
         await expect(page.getByTestId('analytics-controls')).toBeVisible();
         await expect(page.getByTestId('rejection-depth')).toBeVisible();
+
+        const funnelChart = page.getByTestId('funnel-chart');
+        await expect(funnelChart).toBeVisible();
+        await expect(funnelChart.locator('.recharts-cartesian-grid line').first()).toHaveAttribute('stroke', '#334155');
+        const funnelTick = funnelChart.locator('.recharts-cartesian-axis-tick text').first();
+        if (await funnelTick.count()) {
+            await expect(funnelTick).toHaveAttribute('fill', '#94a3b8');
+        }
+        const funnelBar = funnelChart.locator('.recharts-bar-rectangle').first();
+        if (await funnelBar.count()) {
+            await funnelBar.hover();
+            const tooltip = funnelChart.locator('.recharts-default-tooltip');
+            await expect(tooltip).toBeVisible();
+            await expect(tooltip).toHaveCSS('background-color', 'rgb(30, 41, 59)');
+            await expect(tooltip).toContainText('Bewerbungen');
+            await expect(tooltip).not.toContainText(DE.dashboard.funnel);
+        }
 
         if (!isDark) {
             await themeButton.click();

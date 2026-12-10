@@ -210,18 +210,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700 h-[280px] md:h-[350px] transition-colors">
+        <div data-testid="funnel-chart" className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700 h-[280px] md:h-[350px] transition-colors">
           <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4 md:mb-6">{t.dashboard.funnel}</h2>
           <ResponsiveContainer width="100%" height="80%">
             <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#e5e7eb" className="dark:stroke-gray-700" />
+              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke={chartGridColor} />
               <XAxis type="number" hide />
-              <YAxis dataKey="name" type="category" width={80} tick={{fontSize: 11, fill: '#6b7280'}} className="dark:fill-gray-400" />
+              <YAxis dataKey="name" type="category" width={80} tick={{ fontSize: 11, fill: chartTextColor }} />
               <Tooltip
-                cursor={{fill: 'transparent'}}
-                contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                cursor={{ fill: 'transparent' }}
+                contentStyle={chartTooltipStyle}
+                itemStyle={{ color: theme === 'dark' ? '#f8fafc' : '#111827' }}
+                labelStyle={{ color: chartTextColor, fontWeight: 600 }}
               />
-              <Bar dataKey="count" name={t.dashboard.funnel} radius={[0, 4, 4, 0]} barSize={20}>
+              <Bar dataKey="count" name={t.dashboard.funnelCountLabel} radius={[0, 4, 4, 0]} barSize={20}>
                 {funnelData.map(entry => (
                   <Cell key={entry.status} fill={APPLICATION_STATUS_THEME[entry.status].chartHex} />
                 ))}
@@ -243,7 +245,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   data-testid="analytics-period"
                   value={periodPreset}
                   onChange={event => setPeriodPreset(event.target.value as PeriodPreset)}
-                  className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
+                  className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                 >
                   {PERIOD_PRESETS.map(preset => (
                     <option key={preset} value={preset}>{periodPresetLabels[preset]}</option>
@@ -260,7 +262,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       type="date"
                       value={customRange.from}
                       onChange={event => updateCustomRange('from', event.target.value)}
-                      className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
+                      className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                     />
                   </label>
                   <label>
@@ -270,7 +272,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       type="date"
                       value={customRange.to}
                       onChange={event => updateCustomRange('to', event.target.value)}
-                      className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
+                      className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                     />
                   </label>
                 </div>
@@ -334,7 +336,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="mt-5 border-t border-gray-100 dark:border-slate-700 pt-4">
             <h2 id="activity-title" className="text-lg font-bold text-gray-800 dark:text-white">{t.dashboard.analyticsTitle}</h2>
             {eventsLoading && (
-              <div className="h-[245px] flex items-center justify-center text-sm text-gray-400 dark:text-gray-500" role="status">
+              <div className="h-[245px] flex items-center justify-center text-sm text-gray-500 dark:text-slate-400" role="status">
                 {t.dashboard.loadingAnalytics}
               </div>
             )}
@@ -359,8 +361,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <CartesianGrid strokeDasharray="3 3" stroke={chartGridColor} />
                         <XAxis dataKey="label" tick={{ fontSize: 11, fill: chartTextColor }} interval="preserveStartEnd" />
                         <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: chartTextColor }} />
-                        <Tooltip contentStyle={chartTooltipStyle} />
-                        <Legend wrapperStyle={{ color: chartTextColor, fontSize: '12px' }} />
+                        <Tooltip
+                          contentStyle={chartTooltipStyle}
+                          itemStyle={{ color: theme === 'dark' ? '#f8fafc' : '#111827' }}
+                          labelStyle={{ color: chartTextColor, fontWeight: 600 }}
+                        />
+                        <Legend
+                          wrapperStyle={{ color: chartTextColor, fontSize: '12px' }}
+                          formatter={(value) => <span style={{ color: chartTextColor }}>{value}</span>}
+                        />
                         <Bar dataKey="added" name={t.dashboard.added} fill={APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
                         <Bar dataKey="applied" name={t.dashboard.applied} fill={APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
                         <Bar dataKey="rejected" name={t.dashboard.rejected} fill={APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED].chartHex} radius={[4, 4, 0, 0]} maxBarSize={18} />
@@ -368,7 +377,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       </BarChart>
                     </ResponsiveContainer>
                   ) : (
-                    <div className="h-full flex items-center justify-center text-sm text-gray-400 dark:text-gray-500">
+                    <div className="h-full flex items-center justify-center text-sm text-gray-500 dark:text-slate-400">
                       {t.dashboard.noApplicationDataInPeriod}
                     </div>
                   )}
@@ -381,7 +390,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="mt-5 border-t border-gray-100 dark:border-slate-700 pt-4" data-testid="analytics-jobs">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200">{t.dashboard.jobsInPeriod}</h3>
-                <span className="text-xs text-gray-400 dark:text-gray-500">
+                <span className="text-xs text-gray-500 dark:text-slate-400">
                   {jobActivities.filter(item => item[activityFilter] > 0).length}
                 </span>
               </div>
@@ -428,7 +437,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             })}
           </div>
           {rejectionTotal === 0 && (
-            <p className="text-sm text-gray-400 dark:text-gray-500 mt-4" data-testid="rejection-depth-empty">
+            <p className="text-sm text-gray-500 dark:text-slate-400 mt-4" data-testid="rejection-depth-empty">
               {t.dashboard.noRejectionsInPeriod}
             </p>
           )}
@@ -439,10 +448,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200">
                   {t.dashboard.jobsInPeriod}
                 </h3>
-                <span className="text-xs text-gray-400 dark:text-gray-500">{filteredRejectionJobs.length}</span>
+                <span className="text-xs text-gray-500 dark:text-slate-400">{filteredRejectionJobs.length}</span>
               </div>
               {filteredRejectionJobs.length === 0 ? (
-                <p className="text-sm text-gray-400 dark:text-gray-500" data-testid="rejection-depth-jobs-empty">
+                <p className="text-sm text-gray-500 dark:text-slate-400" data-testid="rejection-depth-jobs-empty">
                   {t.dashboard.noApplicationDataInPeriod}
                 </p>
               ) : (
@@ -463,7 +472,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             {item.job.company}
                           </p>
                         </div>
-                        <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
+                        <span className="text-xs text-gray-500 dark:text-slate-400 flex-shrink-0">
                           {formatLocalizedDateOnly(item.rejectionDate, language) || item.rejectionDate}
                         </span>
                       </button>
@@ -478,7 +487,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700">
           <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.recentActivity}</h2>
           {recentActivity.length === 0 ? (
-            <p className="text-sm text-gray-400 dark:text-gray-500">{t.dashboard.noActivity}</p>
+            <p className="text-sm text-gray-500 dark:text-slate-400">{t.dashboard.noActivity}</p>
           ) : (
             <div className="space-y-3">
               {recentActivity.map(event => (
@@ -489,7 +498,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         APPLICATION_STATUS_THEME[ApplicationStatus.OFFER].dot
                     }`} />
                   <p className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">{event.description}</p>
-                  <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{formatLocalizedDateOnly(event.date, language) || event.date}</span>
+                  <span className="text-xs text-gray-500 dark:text-slate-400 flex-shrink-0">{formatLocalizedDateOnly(event.date, language) || event.date}</span>
                 </div>
               ))}
             </div>

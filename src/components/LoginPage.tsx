@@ -56,7 +56,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
                 placeholder={t.login.emailPlaceholder}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:ring-primary/50 outline-none transition-all"
+                className="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-slate-400 focus:ring-2 focus:ring-primary/50 outline-none transition-all"
                 required
               />
             </div>
@@ -70,24 +70,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
             >
               {isLoading ? t.login.sending : t.login.sendMagicLink}
             </button>
-            <p className="text-xs text-center text-gray-500 dark:text-gray-500">
+            <p className="text-xs text-center text-gray-500 dark:text-slate-400">
               {t.login.securedBy}
             </p>
           </form>
         )}
 
         <div className="mt-8 flex items-center justify-center gap-2">
-          <div className="text-xs text-gray-500 dark:text-gray-500 font-medium">{t.languageLabel}</div>
+          <div className="text-xs text-gray-500 dark:text-slate-400 font-medium">{t.languageLabel}</div>
           <div className="flex bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
             <button
               onClick={() => setLanguage('en')}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${language === 'en' ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary' : 'text-gray-500 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300'}`}
+              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${language === 'en' ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-gray-200'}`}
             >
               EN
             </button>
             <button
               onClick={() => setLanguage('de')}
-              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${language === 'de' ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary' : 'text-gray-500 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300'}`}
+              className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${language === 'de' ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-gray-200'}`}
             >
               DE
             </button>
@@ -95,7 +95,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
         </div>
 
         <div className="mt-8 text-center border-t border-gray-200 dark:border-slate-800 pt-6">
-          <p className="text-xs text-gray-500 dark:text-gray-500">
+          <p className="text-xs text-gray-500 dark:text-slate-400">
             {t.login.footer}
           </p>
         </div>

@@ -84,4 +84,21 @@ test.describe('Unauthenticated user', () => {
     await page.getByRole('button', { name: 'DE', exact: true }).click();
     await expect(page.getByText(DE.login.title)).toBeVisible();
   });
+
+  test('should maintain dark-mode contrast and input surfaces on login page', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto('/');
+    await expect(page.getByText(DE.login.title)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('dark');
+
+    const emailInput = page.getByLabel('E-Mail-Adresse');
+    await expect(emailInput).toHaveCSS('background-color', 'rgb(30, 41, 59)');
+
+    const activeLangButton = page.getByRole('button', { name: 'DE', exact: true });
+    await expect(activeLangButton).toHaveCSS('color', 'rgb(96, 165, 250)');
+
+    await expect(page.getByText(DE.login.securedBy)).toHaveCSS('color', 'rgb(148, 163, 184)');
+    await expect(page.getByText(DE.login.footer)).toHaveCSS('color', 'rgb(148, 163, 184)');
+  });
 });

@@ -75,4 +75,29 @@ test.describe('Navigation - Desktop sidebar', () => {
         const timelineLink = sidebar.getByRole('link', { name: DE.nav.timeline });
         await expect(timelineLink).toHaveClass(/text-primary/);
     });
+
+    test('should use accessible dark-mode foreground blue on active nav and language controls', async ({ page }) => {
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await navigateTo(page, '/');
+        await expect(page.locator('html')).toHaveClass(/dark/);
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('dark');
+
+        const sidebar = page.locator('aside');
+        const boardLink = sidebar.getByRole('link', { name: DE.nav.board });
+        await expect(boardLink).toHaveClass(/text-primary/);
+        await expect(boardLink).toHaveCSS('color', 'rgb(96, 165, 250)');
+
+        const activeLang = sidebar.getByRole('button', { name: 'DE', exact: true });
+        await expect(activeLang).toHaveCSS('color', 'rgb(96, 165, 250)');
+
+        const firstCard = page.locator('.job-card').first();
+        if (await firstCard.count()) {
+            const viewDetailsButton = firstCard.getByRole('button', { name: DE.board.viewDetails });
+            const [cardBg, buttonBg] = await Promise.all([
+                firstCard.evaluate(el => getComputedStyle(el).backgroundColor),
+                viewDetailsButton.evaluate(el => getComputedStyle(el).backgroundColor),
+            ]);
+            expect(buttonBg).not.toBe(cardBg);
+        }
+    });
 });

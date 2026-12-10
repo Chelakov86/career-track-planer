@@ -3,6 +3,7 @@ name: CareerTrack Planer
 description: A calm mission log for the job search — one blue signal, neutral canvases, facts on record.
 colors:
   primary: "#135bec"
+  primary-dark-text: "#60a5fa"
   primary-hover: "#1d4ed8"
   canvas-light: "#f6f6f8"
   canvas-dark: "#101622"
@@ -110,7 +111,7 @@ components:
 
 CareerTrack Planer reads like the flight log of a job search: every application recorded, every transition entered once and never rewritten, every view a calm instrument panel reporting the facts. The system keeps its voice down so the record can speak. One committed blue — Signal Blue — carries every action, active state, and focus signal; everything else is neutral canvas, hairline borders, and small tinted pills that classify without shouting.
 
-Density is honest and scannable: compact cards, 14px UI text, uppercase micro-tags for the facts that matter at a glance (salary, remote, counts). Surfaces are flat at rest and separated by borders, not blur or gradient. Depth arrives only as a consequence of interaction — a hovered card lifts, a dragged card tilts and casts a heavy shadow, the floating action button glows through frosted glass. Dark mode is not an inversion but a second uniform: Night Slate canvas, slate surfaces, the same Signal Blue.
+Density is honest and scannable: compact cards, 14px UI text, uppercase micro-tags for the facts that matter at a glance (salary, remote, counts). Surfaces are flat at rest and separated by borders, not blur or gradient. Depth arrives only as a consequence of interaction — a hovered card lifts, a dragged card tilts and casts a heavy shadow, the floating action button glows through frosted glass. Dark mode is not an inversion but a second uniform: Night Slate canvas, slate surfaces, Signal Blue fills with Blue 400 (`#60a5fa`) foreground accents for WCAG AA contrast.
 
 **Key Characteristics:**
 - One accent (Signal Blue #135bec) over neutral light/dark canvases; all other hue is semantic status.
@@ -125,7 +126,7 @@ Density is honest and scannable: compact cards, 14px UI text, uppercase micro-ta
 A near-monochrome working palette with a single committed accent and a closed set of semantic status tints.
 
 ### Primary
-- **Signal Blue** (#135bec): the one voice of action. Primary buttons, active navigation, focus rings, links, drag feedback, the CT logomark, and primary-tinted surfaces (`primary/10` light, `primary/20` dark). Hover deepens to #1d4ed8; the mobile FAB is its frosted form (rgba(19,91,236,0.85) over 12px blur).
+- **Signal Blue** (#135bec): the one voice of action. Primary buttons, active navigation, focus rings, links, drag feedback, the CT logomark, and primary-tinted surfaces (`primary/10` light, `primary/20` dark). Hover deepens to #1d4ed8; the mobile FAB is its frosted form (rgba(19,91,236,0.85) over 12px blur). In dark mode, foreground blue text and icons step up to **Blue 400** (`#60a5fa`, `dark:text-blue-400`) so active navigation, links, pills, and icons meet WCAG AA (≥ 4.5:1) over dark slate while solid button fills remain `#135bec`.
 
 ### Neutral
 - **Cool Paper** (#f6f6f8): light-mode canvas behind all surfaces.
@@ -208,7 +209,7 @@ Workhorse controls: flat, labeled, quietly confident.
 The classification language of the log.
 - **Style:** fully round, 12px or 10px text, tinted background from the closed status set with darker same-family text; optional 1px matching border.
 - **Count badges:** 12px semibold digits tinted with the column's canonical Application Status color (`*-100` light / `*-900/40` dark), fully round, docked to column headers.
-- **Active filter chips:** primary/10 background with primary/30 border and primary text.
+- **Active filter chips:** `primary/10` background (`primary/20` dark) with `primary/30` border and `text-primary` (`dark:text-blue-400` in dark mode).
 
 ### Cards / Containers
 The entry form of the log.
@@ -217,17 +218,17 @@ The entry form of the log.
 - **Shadow Strategy:** shadow-sm at rest, shadow-md on hover (see Elevation).
 - **Border:** 1px gray-200 / slate-700; status accent optionally replaces the left edge on active statuses (4px amber/purple/emerald).
 - **Internal Padding:** 12px, 16px at `2xl`.
-- **JobCard anatomy:** avatar tile → title (truncate) → company·location line → fact tags → optional notes (italic, 2-line clamp) → collapsible interview rounds (2px left rail) → full-width neutral view-details button that inverts to Signal Blue on hover → timestamp footer with next-status chevron.
+- **JobCard anatomy:** avatar tile → title (truncate) → company·location line → fact tags → optional notes (italic, 2-line clamp) → collapsible interview rounds (2px left rail) → full-width neutral view-details button (`slate-100` / `dark:slate-700/80` with hairline border so it separates cleanly from `dark:slate-800` cards) that inverts to Signal Blue on hover → timestamp footer with next-status chevron.
 
 ### Inputs / Fields
-- **Style:** 1px gray-300 / slate-600 stroke, white / slate-700 fill, 8px radius, 14px text.
+- **Style:** 1px gray-300 / slate-600 stroke, white / slate-800 (`#1e293b`) fill, 8px radius, 14px text; `.dark { color-scheme: dark; }` keeps native date/time picker icons legible.
 - **Focus:** 2px Signal Blue ring at 50%, border goes transparent.
 - **Read-only values:** gray-50 / slate-700-at-50% fill, no ring.
 
 ### Navigation
-- **Sidebar items:** 14px medium, 12/16px padding, 8px radius. Active: primary/10 fill (primary/20 dark) + primary text; idle: gray-600 text, hover gray-50 fill.
+- **Sidebar items:** 14px medium, 12/16px padding, 8px radius. Active: `primary/10` fill (`primary/20` dark) + `text-primary` (`dark:text-blue-400` in dark mode); idle: gray-600 text, hover gray-50 fill.
 - **Mobile:** slide-over sidebar with scrim; compact header bar with CT mark.
-- **Language switcher:** segmented control in a bordered slate container; active segment primary/10 + primary text.
+- **Language switcher:** segmented control in a bordered slate container; active segment `primary/10` (`primary/20` dark) + `text-primary` (`dark:text-blue-400` in dark mode).
 
 ### Glass FAB (signature)
 Mobile-only floating add button: frosted Signal Blue (85% opacity over 12px backdrop blur), fully round, shadow-2xl, hover scales to 105%, press compresses to 95%, white plus badge in a translucent circle. The single expressive object in the system.
