@@ -44,7 +44,7 @@ export const ThemeSelector: React.FC<{ language: Language; placement?: 'top' | '
                     setOpen(true);
                 }
             }}
-            className="flex items-center justify-center p-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-md text-gray-500 dark:text-gray-400 hover:text-primary shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            className="flex items-center justify-center p-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-md text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
             <Icon className="w-4 h-4" />
         </button>
         {open && <div id={id} role="menu" aria-label={t.toggleTheme}

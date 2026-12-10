@@ -153,7 +153,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                                 e.stopPropagation();
                                 onEdit(job);
                             }}
-                            className="card-actions text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-primary p-2 -m-1 sm:p-1 sm:m-0 rounded-lg sm:rounded transition-colors min-w-[44px] min-h-[44px] sm:min-w-9 sm:min-h-9 flex items-center justify-center"
+                            className="card-actions text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 p-2 -m-1 sm:p-1 sm:m-0 rounded-lg sm:rounded transition-colors min-w-[44px] min-h-[44px] sm:min-w-9 sm:min-h-9 flex items-center justify-center"
                             title={t.board.editJob}
                             aria-label={t.board.editJob}
                         >
@@ -180,7 +180,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                     href={ensureAbsoluteUrl(job.link)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-bold text-slate-900 dark:text-white mb-1 text-sm truncate hover:text-primary dark:hover:text-primary transition-colors block"
+                    className="font-bold text-slate-900 dark:text-white mb-1 text-sm truncate hover:text-primary dark:hover:text-blue-400 transition-colors block"
                     draggable={false}
                     onClick={(e) => {
                         e.stopPropagation();
@@ -234,7 +234,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                             setShowInterviews(!showInterviews);
                         }}
                         aria-expanded={showInterviews}
-                        className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400 hover:text-primary dark:hover:text-primary transition-colors w-full"
+                        className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors w-full"
                     >
                         <Calendar className="w-3 h-3" />
                         <span>
@@ -274,7 +274,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                         e.stopPropagation();
                         onView(job);
                     }}
-                    className="w-full min-h-[44px] py-2.5 text-sm 2xl:py-2 2xl:text-sm bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-medium hover:bg-primary hover:text-white transition-all mb-2 2xl:mb-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:py-1.5 sm:text-xs"
+                    className="w-full min-h-[44px] py-2.5 text-sm 2xl:py-2 2xl:text-sm bg-slate-100 dark:bg-slate-700/80 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-100 rounded-lg font-medium hover:bg-primary hover:border-primary hover:text-white dark:hover:bg-primary dark:hover:border-primary dark:hover:text-white transition-all mb-2 2xl:mb-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:py-1.5 sm:text-xs"
                 >
                     {t.board.viewDetails}
                 </button>
@@ -301,7 +301,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                                 e.stopPropagation();
                                 onMoveTo(job);
                             }}
-                            className="min-h-[44px] sm:min-h-8 flex-1 sm:flex-none px-2 -mx-2 sm:mx-0 sm:px-2.5 text-xs font-medium text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-primary transition-colors rounded-lg sm:py-1 whitespace-nowrap"
+                            className="min-h-[44px] sm:min-h-8 flex-1 sm:flex-none px-2 -mx-2 sm:mx-0 sm:px-2.5 text-xs font-medium text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors rounded-lg sm:py-1 whitespace-nowrap"
                             title={t.board.moveTo}
                             aria-label={t.board.moveTo}
                         >
@@ -318,7 +318,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                                 e.stopPropagation();
                                 onNextStatus(job);
                             }}
-                            className="p-2 -m-1 sm:p-1 sm:m-0 rounded-full hover:bg-primary/10 dark:hover:bg-slate-700 text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-primary transition-colors min-w-[44px] min-h-[44px] sm:min-w-8 sm:min-h-8 flex items-center justify-center shrink-0"
+                            className="p-2 -m-1 sm:p-1 sm:m-0 rounded-full hover:bg-primary/10 dark:hover:bg-slate-700 text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors min-w-[44px] min-h-[44px] sm:min-w-8 sm:min-h-8 flex items-center justify-center shrink-0"
                             title={nextStatusLabel ? `→ ${nextStatusLabel}` : undefined}
                             aria-label={nextStatusLabel ? `→ ${nextStatusLabel}` : undefined}
                         >

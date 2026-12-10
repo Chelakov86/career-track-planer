@@ -41,7 +41,7 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
   if (visibleItems.length === 0) {
     return (
       <p
-        className="text-sm text-gray-400 dark:text-gray-500"
+        className="text-sm text-gray-500 dark:text-slate-400"
         data-testid="analytics-job-list-empty"
       >
         {t.dashboard.noApplicationDataInPeriod}
@@ -88,7 +88,7 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
                   </span>
                 ))}
               </div>
-              <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
+              <span className="text-xs text-gray-500 dark:text-slate-400 flex-shrink-0">
                 {formatLocalizedDateOnly(item.lastActivity, language) || item.lastActivity}
               </span>
             </button>

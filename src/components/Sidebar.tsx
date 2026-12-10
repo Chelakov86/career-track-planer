@@ -69,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={closeMobileMenu}
                         aria-label={label}
                         className={({ isActive }) => `group relative flex items-center gap-3 w-full min-h-11 px-4 py-3 text-sm font-medium rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-900 ${collapsed ? 'md:justify-center md:px-0' : ''} ${isActive
-                            ? 'bg-primary/10 text-primary dark:bg-primary/20 dark:text-primary'
+                            ? 'bg-primary/10 text-primary dark:bg-primary/20 dark:text-blue-400'
                             : 'text-gray-600 hover:bg-gray-50 dark:text-gray-400 dark:hover:bg-slate-800'
                         }`}
                     >
@@ -103,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 key={lang}
                                 onClick={() => setLanguage(lang)}
                                 aria-pressed={language === lang}
-                                className={`flex-1 px-2 py-1.5 text-xs font-medium rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${language === lang ? 'bg-primary/10 dark:bg-primary/20 text-primary' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                                className={`flex-1 px-2 py-1.5 text-xs font-medium rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${language === lang ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-gray-200'}`}
                             >
                                 {lang.toUpperCase()}
                             </button>

@@ -31,7 +31,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
   };
 
   return (
-    <div className="border border-gray-200 dark:border-slate-700 rounded-lg p-3 bg-gray-50 dark:bg-slate-800">
+    <div className="border border-gray-200 dark:border-slate-700 rounded-lg p-3 bg-gray-50 dark:bg-slate-900/50">
       <div className="space-y-3">
         {/* Round Name */}
         <div>
@@ -43,7 +43,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             value={round.roundName}
             onChange={(e) => onUpdate(round.id, { roundName: e.target.value })}
             placeholder={t.interviewRound.roundNamePlaceholder}
-            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
           />
         </div>
 
@@ -59,7 +59,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
               type="date"
               value={round.interviewDate}
               onChange={(e) => onUpdate(round.id, { interviewDate: e.target.value })}
-              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
             />
           </div>
 
@@ -70,7 +70,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             <select
               value={round.status}
               onChange={(e) => onUpdate(round.id, { status: e.target.value as any })}
-              className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+              className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
             >
               <option value="scheduled">{t.interviewRound.statuses.scheduled}</option>
               <option value="completed">{t.interviewRound.statuses.completed}</option>
@@ -89,7 +89,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
               type="time"
               value={round.startTime || ''}
               onChange={(e) => onUpdate(round.id, { startTime: e.target.value })}
-              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
             />
           </div>
 
@@ -101,7 +101,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
               type="time"
               value={round.endTime || ''}
               onChange={(e) => onUpdate(round.id, { endTime: e.target.value })}
-              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+              className="appearance-none box-border min-h-[38px] block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
             />
           </div>
         </div>
@@ -116,7 +116,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             value={round.meetingLink || ''}
             onChange={(e) => onUpdate(round.id, { meetingLink: e.target.value })}
             placeholder="https://teams.microsoft.com/..."
-            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
           />
         </div>
 
@@ -134,7 +134,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             <button
               type="button"
               onClick={() => setShowNotes(!showNotes)}
-              className="flex items-center gap-1 text-xs text-primary dark:text-primary hover:text-primary dark:hover:text-primary"
+              className="flex items-center gap-1 text-xs text-primary dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
             >
               {showNotes ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
               {t.interviewRound.notes}
@@ -160,7 +160,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             onChange={(e) => onUpdate(round.id, { notes: e.target.value })}
             placeholder={t.interviewRound.notes}
             rows={3}
-            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
+            className="block min-w-0 max-w-full w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/50 dark:focus:ring-primary/50 focus:border-transparent"
           />
         )}
       </div>

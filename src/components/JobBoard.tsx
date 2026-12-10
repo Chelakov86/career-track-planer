@@ -878,7 +878,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             <button
               type="button"
               onClick={() => setStatusFilter('ALL')}
-              className="min-h-[44px] px-2 -mr-2 text-xs text-primary dark:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-lg sm:min-h-0 sm:py-1"
+              className="min-h-[44px] px-2 -mr-2 text-xs text-primary dark:text-blue-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-lg sm:min-h-0 sm:py-1"
             >
               {t.board.filters.allStatuses}
             </button>
@@ -894,7 +894,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                   aria-pressed={isSelected}
                   className={`min-h-[44px] px-3 py-2 text-xs rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:px-2.5 sm:py-1 ${isSelected
                     ? APPLICATION_STATUS_THEME[status].pill
-                    : 'bg-gray-50 dark:bg-slate-900/50 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-slate-800 hover:text-gray-600 dark:hover:text-gray-300'
+                    : 'bg-gray-50 dark:bg-slate-900/50 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-800 hover:text-gray-600 dark:hover:text-gray-300'
                     }`}
                 >
                   {t.board.status[status]}
@@ -920,7 +920,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               max={dateAddedTo || undefined}
               aria-label={`${t.board.labels.dateAdded} ${t.board.filters.from}`}
               onChange={(e) => clampDateBound(setDateAddedFrom, setDateAddedTo, 'from', e.target.value, dateAddedTo)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
+              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
             />
             <span className="text-gray-400 text-xs">→</span>
             <input
@@ -929,7 +929,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               min={dateAddedFrom || undefined}
               aria-label={`${t.board.labels.dateAdded} ${t.board.filters.to}`}
               onChange={(e) => clampDateBound(setDateAddedFrom, setDateAddedTo, 'to', e.target.value, dateAddedFrom)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
+              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
             />
             {(dateAddedFrom || dateAddedTo) && (
               <button
@@ -981,7 +981,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               max={lastUpdatedTo || undefined}
               aria-label={`${t.board.labels.lastUpdated} ${t.board.filters.from}`}
               onChange={(e) => clampDateBound(setLastUpdatedFrom, setLastUpdatedTo, 'from', e.target.value, lastUpdatedTo)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
+              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
             />
             <span className="text-gray-400 text-xs">→</span>
             <input
@@ -990,7 +990,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               min={lastUpdatedFrom || undefined}
               aria-label={`${t.board.labels.lastUpdated} ${t.board.filters.to}`}
               onChange={(e) => clampDateBound(setLastUpdatedFrom, setLastUpdatedTo, 'to', e.target.value, lastUpdatedFrom)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
+              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
             />
             {(lastUpdatedFrom || lastUpdatedTo) && (
               <button
@@ -1047,7 +1047,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
         value={searchQuery}
         onChange={(e) => setSearchQuery(e.target.value)}
         placeholder={t.board.filters.searchPlaceholder}
-        className="w-full pl-10 pr-12 py-3 text-base rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-700 focus:border-transparent sm:py-2 sm:pl-9 sm:pr-8 sm:text-sm"
+        className="w-full pl-10 pr-12 py-3 text-base rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-800 focus:border-transparent sm:py-2 sm:pl-9 sm:pr-8 sm:text-sm"
         aria-label={t.board.filters.search}
       />
       {searchQuery && (
@@ -1151,7 +1151,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                       recordMove(job.id, status);
                     }}
                     className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${isCurrent
-                      ? 'bg-gray-50 dark:bg-slate-700/50 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-slate-600 cursor-default'
+                      ? 'bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-600 cursor-default'
                       : `${APPLICATION_STATUS_THEME[status].pill} hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`
                       }`}
                   >
@@ -1261,7 +1261,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             <div className="grid gap-3">
               {sortGroups.map((group) => (
                 <div key={group.label}>
-                  <div className="px-1 pb-1 text-xs font-semibold text-gray-400 dark:text-gray-500">
+                  <div className="px-1 pb-1 text-xs font-semibold text-gray-500 dark:text-slate-400">
                     {group.label}
                   </div>
                   <div className="grid gap-1">
@@ -1278,7 +1278,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                             setShowMobileSort(false);
                           }}
                           className={`w-full min-h-[44px] text-left px-3 text-sm transition-colors flex items-center justify-between rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${isSelected
-                            ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary font-medium'
+                            ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 font-medium'
                             : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700/50'
                             }`}
                         >
@@ -1306,7 +1306,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           {toast.kind === 'info' && toast.onAction && (
             <button
               onClick={toast.onAction}
-              className="text-sm font-medium text-primary dark:text-primary hover:underline shrink-0"
+              className="text-sm font-medium text-primary dark:text-blue-400 hover:underline shrink-0"
             >
               {toast.actionLabel}
             </button>
@@ -1354,7 +1354,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             type="button"
             onClick={toggleFilters}
             className={`min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium shadow-sm border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:w-auto sm:justify-start sm:py-2 ${showFilters || hasActiveFilters
-              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border-primary/30 dark:border-primary/30'
+              ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
               : 'bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-600 hover:bg-gray-50 dark:hover:bg-gray-600'
               }`}
             title={t.board.filters.status}
@@ -1377,7 +1377,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                 if (!showSort) setShowFilters(false);
               }}
               className={`min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium shadow-sm border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:w-auto sm:justify-start sm:py-2 ${showSort
-                ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border-primary/30 dark:border-primary/30'
+                ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
                 : 'bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-600 hover:bg-gray-50 dark:hover:bg-gray-600'
                 }`}
               title={t.board.filters.sortBy}
@@ -1391,7 +1391,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-64 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-gray-100 dark:border-slate-700 z-50 py-2">
                 {sortGroups.map((group) => (
                   <div key={group.label}>
-                    <div className="px-4 pt-2 pb-1 text-xs font-semibold text-gray-400 dark:text-gray-500">
+                    <div className="px-4 pt-2 pb-1 text-xs font-semibold text-gray-500 dark:text-slate-400">
                       {group.label}
                     </div>
                     {group.options.map((opt) => (
@@ -1405,13 +1405,13 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                           setShowSort(false);
                         }}
                         className={`w-full text-left px-4 py-1.5 text-sm transition-colors flex items-center justify-between ${`${sortField}_${sortDirection}` === opt.value
-                          ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary font-medium'
+                          ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 font-medium'
                           : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
                           }`}
                       >
                         {opt.label}
                         {`${sortField}_${sortDirection}` === opt.value && (
-                          <div className="w-1.5 h-1.5 rounded-full bg-primary" />
+                          <div className="w-1.5 h-1.5 rounded-full bg-primary dark:bg-blue-400" />
                         )}
                       </button>
                     ))}
@@ -1463,7 +1463,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             {t.board.filters.activeFilters}
           </span>
           {statusFilter !== 'ALL' && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
+            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
               {t.board.labels.status}: {statusFilter.map(s => t.board.status[s]).join(', ')}
               <button
                 type="button"
@@ -1476,7 +1476,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             </span>
           )}
           {debouncedSearchQuery.trim() && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
+            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
               {t.board.filters.search}: "{debouncedSearchQuery}"
               <button type="button" onClick={() => removeFilter('search')} aria-label={`${t.board.filters.search} ${t.board.filters.searchClear}`} className="hover:text-primary dark:hover:text-white">
                 <X className="w-3 h-3" />
@@ -1484,7 +1484,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             </span>
           )}
           {(dateAddedFrom || dateAddedTo) && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
+            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
               {t.board.labels.dateAdded}: {dateAddedFrom ? (formatLocalizedDateOnly(dateAddedFrom, language) || dateAddedFrom) : '...'} - {dateAddedTo ? (formatLocalizedDateOnly(dateAddedTo, language) || dateAddedTo) : '...'}
               <button
                 type="button"
@@ -1497,7 +1497,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             </span>
           )}
           {(lastUpdatedFrom || lastUpdatedTo) && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
+            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
               {t.board.labels.lastUpdated}: {lastUpdatedFrom ? (formatLocalizedDateOnly(lastUpdatedFrom, language) || lastUpdatedFrom) : '...'} - {lastUpdatedTo ? (formatLocalizedDateOnly(lastUpdatedTo, language) || lastUpdatedTo) : '...'}
               <button
                 type="button"
@@ -1528,7 +1528,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           {hasEmptyColumns && (
             <button
               onClick={() => setShowEmptyColumns(!showEmptyColumns)}
-              className="hidden sm:inline text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-primary hover:underline"
+              className="hidden sm:inline text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline"
             >
               {showEmptyColumns ? t.board.filters.hideEmptyColumns : t.board.filters.showEmptyColumns}
             </button>
@@ -1536,7 +1536,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           {hasActiveFilters && (
             <button
               onClick={resetFilters}
-              className="text-primary dark:text-primary hover:underline text-xs"
+              className="text-primary dark:text-blue-400 hover:underline text-xs"
             >
               {t.board.filters.clearAll}
             </button>
@@ -1722,7 +1722,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                               <button
                                 type="button"
                                 onClick={() => showNextMobileJobs(status, jobsByStatus[status].length)}
-                                className="flex-1 min-h-[44px] px-3 text-xs font-semibold text-primary dark:text-primary border border-primary/30 dark:border-primary/30 rounded-lg bg-primary/5 dark:bg-primary/10 hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                                className="flex-1 min-h-[44px] px-3 text-xs font-semibold text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30 rounded-lg bg-primary/5 dark:bg-primary/10 hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                               >
                                 {t.board.filters.showNext.replace('{count}', String(Math.min(MOBILE_PAGE_SIZE, remainingMobileCount)))}
                               </button>
@@ -1741,7 +1741,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                       )}
                       {/* Visual Placeholder for drop zone */}
           {dragOverColumn === status && (
-            <div className="h-20 sm:h-24 rounded-lg border-2 border-dashed border-primary/30 dark:border-primary/30 bg-primary/5 dark:bg-primary/20 flex items-center justify-center text-primary dark:text-primary text-xs font-medium animate-pulse">
+            <div className="h-20 sm:h-24 rounded-lg border-2 border-dashed border-primary/30 dark:border-primary/30 bg-primary/5 dark:bg-primary/20 flex items-center justify-center text-primary dark:text-blue-400 text-xs font-medium animate-pulse">
               {t.board.dropHere}
             </div>
           )}

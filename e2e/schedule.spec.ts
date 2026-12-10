@@ -57,4 +57,15 @@ test.describe('Schedule View', () => {
         await expect(focusButtons.first()).toBeVisible({ timeout: 10000 });
         expect(await focusButtons.count()).toBe(4);
     });
+
+    test('should use accessible dark-mode foreground blue on focus buttons and category pills', async ({ page }) => {
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await expect(page.locator('html')).toHaveClass(/dark/);
+
+        const focusButton = page.getByRole('button', { name: DE.schedule.getFocus }).first();
+        await expect(focusButton).toHaveCSS('color', 'rgb(96, 165, 250)');
+
+        const researchPill = page.getByText('Recherche', { exact: true }).first();
+        await expect(researchPill).toHaveCSS('color', 'rgb(96, 165, 250)');
+    });
 });

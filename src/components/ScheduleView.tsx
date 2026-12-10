@@ -11,7 +11,7 @@ interface ScheduleViewProps {
 
 const CategoryIcon = ({ category }: { category: string }) => {
   switch (category) {
-    case 'Research': return <Briefcase className="w-5 h-5 text-primary dark:text-primary" />;
+    case 'Research': return <Briefcase className="w-5 h-5 text-primary dark:text-blue-400" />;
     case 'Deep Work': return <Zap className="w-5 h-5 text-orange-500 dark:text-orange-400" />;
     case 'Break': return <Coffee className="w-5 h-5 text-green-500 dark:text-green-400" />;
     case 'Learning': return <BookOpen className="w-5 h-5 text-blue-500 dark:text-blue-400" />;
@@ -149,7 +149,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                   <span className={`text-xs px-2 py-1 rounded-full border ${
                       block.category === 'Break' ? 'bg-green-50 dark:bg-green-900/30 border-green-200 dark:border-green-800 text-green-700 dark:text-green-300' :
                       block.category === 'Deep Work' ? 'bg-orange-50 dark:bg-orange-900/30 border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300' :
-                      'bg-primary/10 dark:bg-primary/20 border-primary/30 dark:border-primary/30 text-primary dark:text-primary'
+                      'bg-primary/10 dark:bg-primary/20 border-primary/30 dark:border-blue-400/30 text-primary dark:text-blue-400'
                     }`}>
                     {t.categories[block.category]}
                   </span>
@@ -185,7 +185,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
 
                 {advice[block.id] && !advice[block.id].error && (
                   <div className="mt-4 p-4 bg-primary/5 dark:bg-primary/10 rounded-lg border border-primary/20 dark:border-primary/30 animate-fadeIn">
-                    <h3 className="text-sm font-bold text-primary dark:text-primary mb-2 flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-primary dark:text-blue-400 mb-2 flex items-center gap-2">
                       <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
                     </h3>
                     <div className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap leading-relaxed">
@@ -198,7 +198,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
               <div className="flex flex-row md:flex-col gap-2 shrink-0 md:self-start mt-2 md:mt-0">
                 <button
                   onClick={() => handleGoogleCalendar(block)}
-                  className="flex items-center justify-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-600 dark:text-gray-300 rounded-md text-sm font-medium hover:text-primary dark:hover:text-primary hover:border-primary/30 dark:hover:border-primary transition-colors w-full md:w-auto"
+                  className="flex items-center justify-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-600 dark:text-gray-300 rounded-md text-sm font-medium hover:text-primary dark:hover:text-blue-400 hover:border-primary/30 dark:hover:border-blue-400/50 transition-colors w-full md:w-auto"
                   title={t.schedule.addToCal}
                 >
                   <CalendarPlus className="w-4 h-4" />
@@ -212,7 +212,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                     // The visible label is hidden at the md breakpoint (md:hidden lg:inline);
                     // the explicit name keeps the action accessible and role-findable at tablet widths.
                     aria-label={t.schedule.getFocus}
-                    className="flex items-center justify-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-primary/40 dark:border-primary/40 text-primary dark:text-primary rounded-md text-sm font-medium hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors disabled:opacity-50 w-full md:w-auto"
+                    className="flex items-center justify-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-primary/40 dark:border-blue-400/40 text-primary dark:text-blue-400 rounded-md text-sm font-medium hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors disabled:opacity-50 w-full md:w-auto"
                   >
                     {loadingId === block.id ? (
                       <span className="animate-pulse">{t.schedule.thinking}</span>
