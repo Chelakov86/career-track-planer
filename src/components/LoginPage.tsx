@@ -28,7 +28,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-background-light dark:bg-background-dark p-4 transition-colors">
+    <main className="min-h-screen flex flex-col items-center justify-center bg-background-light dark:bg-background-dark p-4 transition-colors">
       <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-lg shadow-sm p-8 border border-gray-200 dark:border-slate-800 animate-fadeIn transition-colors">
         <div className="flex flex-col items-center text-center mb-8">
           <img src="/favicon.svg?v=2" alt="CareerTrack" width={64} height={64} className="w-16 h-16 rounded-lg shadow-lg mb-4" />
@@ -38,7 +38,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
 
         {sent ? (
           <div className="text-center p-4 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-900">
-            <h3 className="text-green-800 dark:text-green-200 font-semibold mb-2">{t.login.checkEmail}</h3>
+            <h2 className="text-green-800 dark:text-green-200 font-semibold mb-2">{t.login.checkEmail}</h2>
             <p className="text-sm text-green-700 dark:text-green-300">
               {t.login.checkEmailMessage} <strong>{email}</strong>. {t.login.checkEmailAction}
             </p>
@@ -46,8 +46,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
         ) : (
           <form onSubmit={handleLogin} className="flex flex-col gap-4 w-full">
             <div>
+              <label htmlFor="login-email" className="sr-only">
+                {t.login.emailLabel}
+              </label>
               <input
+                id="login-email"
                 type="email"
+                autoComplete="email"
                 placeholder={t.login.emailPlaceholder}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -95,6 +100,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
           </p>
         </div>
       </div>
-    </div>
+    </main>
   );
 };

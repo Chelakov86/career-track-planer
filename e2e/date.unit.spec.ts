@@ -1,7 +1,25 @@
 import { test, expect } from '@playwright/test';
-import { formatLocalizedDateTime, formatRelativeTime, getLastUpdatedTimestamp } from '../src/lib/date';
+import {
+    formatLocalizedDateOnly,
+    formatLocalizedDateTime,
+    formatLocalizedLongDate,
+    formatRelativeTime,
+    getLastUpdatedTimestamp
+} from '../src/lib/date';
 
 test.describe('Localized date formatting', () => {
+    test('formats date-only ISO strings for German and English viewers without UTC drift', () => {
+        expect(formatLocalizedDateOnly('2026-05-06', 'de')).toBe('06.05.2026');
+        expect(formatLocalizedDateOnly('2026-05-06', 'en')).toBe('05/06/2026');
+        expect(formatLocalizedDateOnly('2026-02-30', 'de')).toBeNull();
+        expect(formatLocalizedDateOnly('', 'en')).toBeNull();
+
+        expect(formatLocalizedLongDate('2026-05-06', 'de')).toBe('6. Mai 2026');
+        expect(formatLocalizedLongDate('2026-05-06', 'en')).toBe('May 6, 2026');
+        expect(formatLocalizedLongDate('2026-02-30', 'de')).toBeNull();
+        expect(formatLocalizedLongDate(null, 'en')).toBeNull();
+    });
+
     test('formats precise timestamps for German and English viewers', () => {
         const timestamp = '2026-08-06T14:32:00.000Z';
 

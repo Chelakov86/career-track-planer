@@ -13,7 +13,8 @@ test.describe('Dashboard', () => {
     });
 
     test('should display dashboard title and subtitle', async ({ page }) => {
-        await expect(page.getByText(DE.dashboard.title).first()).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('heading', { level: 1, name: DE.dashboard.title })).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('h1')).toHaveCount(1);
         await expect(page.getByText(DE.dashboard.subtitle)).toBeVisible();
     });
 
@@ -349,6 +350,26 @@ test.describe('Dashboard', () => {
     });
 
     test('should display recent activity section', async ({ page }) => {
-        await expect(page.getByText(DE.dashboard.recentActivity)).toBeVisible({ timeout: 10000 });
+        const heading = page.getByRole('heading', { level: 2, name: DE.dashboard.recentActivity });
+        await expect(heading).toBeVisible({ timeout: 10000 });
+        const card = heading.locator('..');
+        await expect(card).not.toContainText(/\b\d{4}-\d{2}-\d{2}\b/);
+    });
+});
+
+test.describe('Dashboard console hygiene', () => {
+    test('should mount /stats without console errors', async ({ page }) => {
+        const consoleErrors: string[] = [];
+        page.on('console', (msg) => {
+            if (msg.type() === 'error') {
+                consoleErrors.push(msg.text());
+            }
+        });
+
+        await navigateTo(page, '/stats');
+        await expect(page.getByRole('heading', { level: 1, name: DE.dashboard.title })).toBeVisible({ timeout: 10000 });
+        await expect(page.getByTestId('activity-chart')).toBeVisible({ timeout: 10000 });
+
+        expect(consoleErrors).toEqual([]);
     });
 });

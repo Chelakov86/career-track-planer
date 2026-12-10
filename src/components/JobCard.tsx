@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Pencil, Trash2, Calendar, Clock, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
 import { JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
-import { formatRelativeTime, formatUpdatedAt } from '../lib/date';
+import { formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
 import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 
 const AVATAR_PALETTES = [
@@ -257,7 +257,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                                             </span>
                                         </div>
                                         <div className="text-gray-500 dark:text-slate-400 text-xs mt-0.5">
-                                            {round.interviewDate}
+                                            {formatLocalizedDateOnly(round.interviewDate, language) || round.interviewDate}
                                         </div>
                                     </div>
                                 );

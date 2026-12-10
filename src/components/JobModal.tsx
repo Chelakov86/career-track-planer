@@ -8,7 +8,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { InterviewRoundItem } from './InterviewRoundItem';
 import { useAuth } from '../contexts/AuthContext';
 import { GoogleCalendarImportPicker } from './GoogleCalendarImportPicker';
-import { formatLocalDate, formatUpdatedAt } from '../lib/date';
+import { formatLocalDate, formatLocalizedDateOnly, formatUpdatedAt } from '../lib/date';
 
 interface JobModalProps {
     initialData: Partial<JobApplication>;
@@ -243,7 +243,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     <div className="col-span-2">
                                         <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{t.board.labels.dateAdded}</label>
                                         <div className="w-full p-2 bg-gray-50 dark:bg-slate-700/50 rounded-lg text-sm text-gray-800 dark:text-gray-200 min-h-[36px] flex items-center">
-                                            {formData.dateAdded}
+                                            {formatLocalizedDateOnly(formData.dateAdded, language) || formData.dateAdded}
                                         </div>
                                     </div>
                                 )}
@@ -282,7 +282,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                         </div>
                                                         <div className="grid grid-cols-2 gap-2 text-xs text-gray-600 dark:text-gray-400">
                                                             <div>
-                                                                <span className="font-medium">{t.interviewRound.interviewDate}:</span> {round.interviewDate}
+                                                                <span className="font-medium">{t.interviewRound.interviewDate}:</span> {formatLocalizedDateOnly(round.interviewDate, language) || round.interviewDate}
                                                             </div>
                                                             {(round.startTime || round.endTime) && (
                                                                 <div>

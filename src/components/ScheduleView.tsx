@@ -124,7 +124,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-800 dark:text-white">{t.schedule.title}</h2>
+          <h1 className="text-2xl font-bold text-gray-800 dark:text-white">{t.schedule.title}</h1>
           <p className="text-gray-600 dark:text-gray-400 text-sm">{t.schedule.subtitle}</p>
         </div>
         <button
@@ -155,10 +155,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                   </span>
                 </div>
 
-                <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-1 flex items-center gap-2">
+                <h2 className="text-lg font-semibold text-gray-800 dark:text-white mb-1 flex items-center gap-2">
                   <CategoryIcon category={block.category} />
                   {block.title}
-                </h3>
+                </h2>
                 <p className="text-gray-600 dark:text-gray-400 text-sm leading-relaxed max-w-prose">{block.description}</p>
 
                 {advice[block.id] && advice[block.id].error && (
@@ -166,9 +166,9 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                     role="alert"
                     className="mt-4 p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-900/50 animate-fadeIn"
                   >
-                    <h4 className="text-sm font-bold text-red-700 dark:text-red-300 mb-2 flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-red-700 dark:text-red-300 mb-2 flex items-center gap-2">
                       <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
-                    </h4>
+                    </h3>
                     <div className="text-sm text-red-700 dark:text-red-300 whitespace-pre-wrap leading-relaxed">
                       {t.schedule.coachAdviceFailed}
                     </div>
@@ -185,9 +185,9 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
 
                 {advice[block.id] && !advice[block.id].error && (
                   <div className="mt-4 p-4 bg-primary/5 dark:bg-primary/10 rounded-lg border border-primary/20 dark:border-primary/30 animate-fadeIn">
-                    <h4 className="text-sm font-bold text-primary dark:text-primary mb-2 flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-primary dark:text-primary mb-2 flex items-center gap-2">
                       <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
-                    </h4>
+                    </h3>
                     <div className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap leading-relaxed">
                       {advice[block.id].text}
                     </div>

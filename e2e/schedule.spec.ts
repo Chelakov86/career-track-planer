@@ -7,7 +7,8 @@ test.describe('Schedule View', () => {
     });
 
     test('should display schedule page title and subtitle', async ({ page }) => {
-        await expect(page.getByText(DE.schedule.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('h1')).toHaveCount(1);
         await expect(page.getByText(DE.schedule.subtitle)).toBeVisible();
     });
 

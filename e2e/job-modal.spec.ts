@@ -118,9 +118,11 @@ test.describe('Job Modal - CRUD Operations', () => {
         await card.getByText(DE.board.viewDetails).click();
 
         const modal = page.locator('.fixed.inset-0');
+        await expect(modal.getByText('Hinzugefügt', { exact: true })).toBeVisible();
         await expect(modal.getByText('Zuletzt aktualisiert', { exact: true })).toBeVisible();
         await expect(modal).toContainText(/\d{2}\.\d{2}\.\d{4}/);
         await expect(modal).toContainText(/\d{2}:\d{2}/);
+        await expect(modal).not.toContainText(/\b\d{4}-\d{2}-\d{2}\b/);
     });
 
     test('should switch from view to edit mode', async ({ page, isMobile }) => {

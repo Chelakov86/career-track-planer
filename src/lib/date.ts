@@ -9,19 +9,54 @@ export const formatLocalDate = (date: Date = new Date()): string => {
   return `${year}-${month}-${day}`;
 };
 
+const parseLocalDateOnly = (dateOnly: string | null | undefined): Date | null => {
+  if (!dateOnly) return null;
+
+  const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly);
+  if (isoDateMatch) {
+    const year = Number(isoDateMatch[1]);
+    const month = Number(isoDateMatch[2]);
+    const day = Number(isoDateMatch[3]);
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+    ) {
+      return date;
+    }
+    return null;
+  }
+
+  const date = new Date(`${dateOnly}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
 export const formatLocalizedDateOnly = (
   dateOnly: string | null | undefined,
   language: Language
 ): string | null => {
-  if (!dateOnly) return null;
-
-  const date = new Date(`${dateOnly}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return null;
+  const date = parseLocalDateOnly(dateOnly);
+  if (!date) return null;
 
   return new Intl.DateTimeFormat(language === 'de' ? 'de-DE' : 'en-US', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric'
+  }).format(date);
+};
+
+export const formatLocalizedLongDate = (
+  dateOnly: string | null | undefined,
+  language: Language
+): string | null => {
+  const date = parseLocalDateOnly(dateOnly);
+  if (!date) return null;
+
+  return new Intl.DateTimeFormat(language === 'de' ? 'de-DE' : 'en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
   }).format(date);
 };
 
