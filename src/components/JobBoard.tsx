@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { JobApplication, ApplicationStatus, Language } from '../types';
-import { TRANSLATIONS, STATUS_COLORS, STATUS_COUNT_COLORS } from '../constants';
+import { TRANSLATIONS } from '../constants';
+import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, MoreHorizontal, ArrowUp } from 'lucide-react';
 import { JobCard } from './JobCard';
 import { JobModal } from './JobModal';
@@ -892,7 +893,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                   onClick={() => toggleStatusInFilter(status)}
                   aria-pressed={isSelected}
                   className={`min-h-[44px] px-3 py-2 text-xs rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:px-2.5 sm:py-1 ${isSelected
-                    ? STATUS_COLORS[status]
+                    ? APPLICATION_STATUS_THEME[status].pill
                     : 'bg-gray-50 dark:bg-slate-900/50 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-slate-800 hover:text-gray-600 dark:hover:text-gray-300'
                     }`}
                 >
@@ -1151,7 +1152,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                     }}
                     className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${isCurrent
                       ? 'bg-gray-50 dark:bg-slate-700/50 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-slate-600 cursor-default'
-                      : `${STATUS_COLORS[status]} hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`
+                      : `${APPLICATION_STATUS_THEME[status].pill} hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`
                       }`}
                   >
                     <span>{t.board.status[status]}</span>
@@ -1659,7 +1660,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                 >
                   <span className="text-slate-700 dark:text-slate-200">{t.board.status[status]}</span>
                   <span className="flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${STATUS_COUNT_COLORS[status]}`}>
+                    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${APPLICATION_STATUS_THEME[status].countBadge}`}>
                       {statusCounts[status]}
                     </span>
                     {isOpen ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
@@ -1670,7 +1671,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                 <div className="hidden sm:flex items-center justify-between mb-4 sticky top-0 bg-background-light/80 dark:bg-background-dark/90 backdrop-blur-sm py-2 px-2 z-10">
                   <h2 className="font-bold text-lg flex items-center gap-2 text-slate-900 dark:text-slate-100">
                     {t.board.status[status]}
-                    <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${STATUS_COUNT_COLORS[status]}`}>
+                    <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${APPLICATION_STATUS_THEME[status].countBadge}`}>
                       {statusCounts[status]}
                     </span>
                   </h2>

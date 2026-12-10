@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { Pencil, Trash2, Calendar, Clock, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
-import { JobApplication, ApplicationStatus, Language } from '../types';
-import { TRANSLATIONS, INTERVIEW_ROUND_STATUS_COLORS } from '../constants';
+import { JobApplication, Language } from '../types';
+import { TRANSLATIONS } from '../constants';
 import { formatRelativeTime, formatUpdatedAt } from '../lib/date';
+import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 
 const AVATAR_PALETTES = [
     'bg-blue-700 border-blue-600',
@@ -119,10 +120,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
         }, 100);
     };
 
-    const accentBar =
-        job.status === ApplicationStatus.APPLIED ? 'bg-primary' :
-            job.status === ApplicationStatus.INTERVIEW ? 'bg-amber-400' :
-                job.status === ApplicationStatus.OFFER ? 'bg-emerald-500' : '';
+    const accentBar = APPLICATION_STATUS_THEME[job.status].cardAccent;
 
     return (
         <div
@@ -248,13 +246,13 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                     {showInterviews && (
                         <div className="mt-2 space-y-1 pl-4 border-l-2 border-slate-200 dark:border-slate-700">
                             {job.interviewRounds.map(round => {
-                                const statusColor = INTERVIEW_ROUND_STATUS_COLORS[round.status];
+                                const statusColor = INTERVIEW_ROUND_STATUS_THEME[round.status].pill;
 
                                 return (
                                     <div key={round.id} className="text-xs py-1">
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="text-slate-700 dark:text-slate-300 font-medium truncate">{round.roundName}</span>
-                                            <span className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap ${statusColor}`}>
+                                            <span className={`px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${statusColor}`}>
                                                 {t.interviewRound.statuses[round.status]}
                                             </span>
                                         </div>

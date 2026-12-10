@@ -3,6 +3,7 @@ import { Clock, Briefcase, Calendar, CheckCircle, MessageCircle, Search, Send, X
 import { JobApplication, Language, TimelineEvent, TimelineEventType, ApplicationStatus } from '../types';
 import { TRANSLATIONS, formatPositionAtCompany } from '../constants';
 import { getGoogleCalendarUrl } from '../lib/calendar';
+import { APPLICATION_STATUS_THEME, getTimelineEventTheme } from '../lib/statusTheme';
 
 interface TimelineViewProps {
   jobs: JobApplication[];
@@ -172,30 +173,6 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
     }
   };
 
-  const getIconColor = (type: TimelineEventType) => {
-    switch (type) {
-      case 'job_added': return 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400';
-      case 'job_applied': return 'bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400';
-      case 'interview_scheduled': return 'bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400';
-      case 'interview_completed': return 'bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400';
-      case 'interview_feedback': return 'bg-yellow-50 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400';
-      case 'job_rejected': return 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400';
-      default: return 'bg-gray-50 dark:bg-slate-700 text-gray-600 dark:text-gray-400';
-    }
-  };
-
-  const getEventPillColor = (type: TimelineEventType) => {
-    switch (type) {
-      case 'job_added': return 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300';
-      case 'job_applied': return 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300';
-      case 'interview_scheduled': return 'bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300';
-      case 'interview_completed': return 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300';
-      case 'interview_feedback': return 'bg-yellow-50 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300';
-      case 'job_rejected': return 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300';
-      default: return 'bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-gray-300';
-    }
-  };
-
   const getEventLabel = (type: TimelineEventType) => {
     switch (type) {
       case 'job_added': return t.timeline.eventTypes.jobAdded;
@@ -289,21 +266,23 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
 
                 {/* Events for this date */}
                 <div className="space-y-3">
-                  {groupedEvents[date].map(event => (
+                  {groupedEvents[date].map(event => {
+                    const eventTheme = getTimelineEventTheme(event.eventType, event.metadata?.newStatus);
+                    return (
                     <div
                       key={event.id}
                       className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-4 hover:shadow-sm transition-shadow"
                     >
                       <div className="flex items-start gap-3">
                         {/* Icon badge */}
-                        <div className={`flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center ${getIconColor(event.eventType)}`}>
+                        <div className={`flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center ${eventTheme.iconBadge}`}>
                           {getEventIcon(event.eventType)}
                         </div>
                         {/* Content */}
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="font-semibold text-sm text-gray-900 dark:text-white">{event.description}</p>
-                            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${getEventPillColor(event.eventType)}`}>
+                            <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${eventTheme.pill}`}>
                               {getEventLabel(event.eventType)}
                             </span>
                           </div>
@@ -332,7 +311,7 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
                               const url = getGoogleCalendarUrl(event.metadata!.interviewRound!);
                               window.open(url, '_blank');
                             }}
-                            className="flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/20 rounded-lg hover:bg-purple-100 dark:hover:bg-purple-900/40 transition-colors"
+                            className={`flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border rounded-lg hover:opacity-85 transition-opacity ${APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].pill}`}
                           >
                             <Calendar className="w-3.5 h-3.5" />
                             {t.interviewRound.addToCalendar}
@@ -340,7 +319,8 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
                         )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             ))}
