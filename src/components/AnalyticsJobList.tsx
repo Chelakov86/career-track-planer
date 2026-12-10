@@ -2,6 +2,7 @@ import React from 'react';
 import { JobActivity } from '../lib/analytics';
 import { ApplicationStatus, JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
+import { formatLocalizedDateOnly } from '../lib/date';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 
 export type ActivityType = 'added' | 'applied' | 'rejected' | 'interviews';
@@ -88,7 +89,7 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
                 ))}
               </div>
               <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
-                {item.lastActivity}
+                {formatLocalizedDateOnly(item.lastActivity, language) || item.lastActivity}
               </span>
             </button>
           </li>

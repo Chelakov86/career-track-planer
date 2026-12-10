@@ -12,8 +12,8 @@ test.describe('Mobile View', () => {
         await navigateTo(page, '/');
         await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
 
-        // Mobile header is visible (md:hidden)
-        const header = page.locator('.md\\:hidden').first();
+        // Mobile header uses a semantic <header> landmark
+        const header = page.getByRole('banner');
         await expect(header).toBeVisible();
 
         // CareerTrack branding in header
@@ -134,9 +134,9 @@ test.describe('Mobile View', () => {
         await navigateTo(page, '/');
         await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
 
-        const header = page.locator('.md\\:hidden').first();
-        // Language button shows current language as text ("de" or "en")
-        const langButton = header.locator('button').filter({ hasText: /^(de|en)$/i });
+        const header = page.getByRole('banner');
+        // Language button shows current language as text ("de" or "en") and has an accessible label
+        const langButton = header.getByRole('button', { name: /^(Sprache|Language): (DE|EN)$/i });
         await expect(langButton).toBeVisible();
     });
 });

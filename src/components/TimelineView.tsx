@@ -3,6 +3,7 @@ import { Clock, Briefcase, Calendar, CheckCircle, MessageCircle, Search, Send, X
 import { JobApplication, Language, TimelineEvent, TimelineEventType, ApplicationStatus } from '../types';
 import { TRANSLATIONS, formatPositionAtCompany } from '../constants';
 import { getGoogleCalendarUrl } from '../lib/calendar';
+import { formatLocalizedLongDate } from '../lib/date';
 import { APPLICATION_STATUS_THEME, getTimelineEventTheme } from '../lib/statusTheme';
 
 interface TimelineViewProps {
@@ -93,7 +94,7 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
     });
 
     return events;
-  }, [jobs]);
+  }, [jobs, language]);
 
   // Filter and sort events
   const filteredEvents = useMemo(() => {
@@ -186,12 +187,7 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
   };
 
   const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    return date.toLocaleDateString(language === 'de' ? 'de-DE' : 'en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
+    return formatLocalizedLongDate(dateStr, language) || dateStr;
   };
 
   const formatTime = (timeStr: string) => {
@@ -205,18 +201,19 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
         {/* Header */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6">
           <div>
-            <h2 className="text-2xl font-bold text-gray-800 dark:text-white">{t.timeline.title}</h2>
+            <h1 className="text-2xl font-bold text-gray-800 dark:text-white">{t.timeline.title}</h1>
             <p className="text-gray-600 dark:text-gray-400 text-sm">
               {t.timeline.eventCount.replace('{count}', String(filteredEvents.length))}
             </p>
           </div>
           <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
+            <Search aria-hidden="true" className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.board.filters.searchPlaceholder}
+              aria-label={t.board.filters.search}
               className="w-full pl-9 pr-4 py-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent"
             />
           </div>
@@ -259,9 +256,9 @@ export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
               <div key={date}>
                 {/* Date Header */}
                 <div className="sticky top-0 z-10 bg-background-light dark:bg-background-dark py-2 mb-3">
-                  <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                  <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">
                     {formatDate(date)}
-                  </h3>
+                  </h2>
                 </div>
 
                 {/* Events for this date */}

@@ -4,6 +4,7 @@ import { InterviewRound, JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { useAuth } from '../contexts/AuthContext';
 import { savePendingCalendarImport, SELECTED_CALENDAR_IDS_KEY } from '../lib/googleCalendarAuth';
+import { formatLocalizedDateOnly } from '../lib/date';
 
 interface GoogleCalendar {
   id: string;
@@ -290,12 +291,13 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
       )}
 
       <div className="relative">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
+        <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
         <input
           type="text"
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
           placeholder={t.searchPlaceholder}
+          aria-label={t.searchPlaceholder}
           className="w-full pl-8 pr-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary"
         />
       </div>
@@ -331,7 +333,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                    {event.interviewDate} {event.startTime}-{event.endTime}
+                    {formatLocalizedDateOnly(event.interviewDate, language) || event.interviewDate} {event.startTime}-{event.endTime}
                   </div>
                   <div className="text-sm font-semibold text-gray-800 dark:text-gray-100 truncate">{event.summary}</div>
                   <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{event.calendarSummary}</div>

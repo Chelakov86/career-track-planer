@@ -10,7 +10,7 @@ import { MobileStageDock } from './MobileStageDock';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
-import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
+import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
 
 // Debounce hook for search
 function useDebounce<T>(value: T, delay: number): T {
@@ -1485,7 +1485,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           )}
           {(dateAddedFrom || dateAddedTo) && (
             <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
-              {t.board.labels.dateAdded}: {dateAddedFrom || '...'} - {dateAddedTo || '...'}
+              {t.board.labels.dateAdded}: {dateAddedFrom ? (formatLocalizedDateOnly(dateAddedFrom, language) || dateAddedFrom) : '...'} - {dateAddedTo ? (formatLocalizedDateOnly(dateAddedTo, language) || dateAddedTo) : '...'}
               <button
                 type="button"
                 onClick={() => removeFilter('dateAdded')}
@@ -1498,7 +1498,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           )}
           {(lastUpdatedFrom || lastUpdatedTo) && (
             <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary border border-primary/30 dark:border-primary/30">
-              {t.board.labels.lastUpdated}: {lastUpdatedFrom || '...'} - {lastUpdatedTo || '...'}
+              {t.board.labels.lastUpdated}: {lastUpdatedFrom ? (formatLocalizedDateOnly(lastUpdatedFrom, language) || lastUpdatedFrom) : '...'} - {lastUpdatedTo ? (formatLocalizedDateOnly(lastUpdatedTo, language) || lastUpdatedTo) : '...'}
               <button
                 type="button"
                 onClick={() => removeFilter('lastUpdated')}
@@ -1597,9 +1597,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
         <div className="flex-1 flex flex-col items-center justify-center py-16 px-4">
           <div className="bg-gray-50 dark:bg-slate-800/50 rounded-2xl p-8 text-center max-w-md">
             <SearchX className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
-            <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-2">
+            <h2 className="text-lg font-semibold text-gray-700 dark:text-gray-300 mb-2">
               {t.board.filters.noResults}
-            </h3>
+            </h2>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
               {t.board.filters.noResultsMessage}
             </p>

@@ -20,7 +20,7 @@ export const Header: React.FC<HeaderProps> = ({
     const t = TRANSLATIONS[language];
 
     return (
-        <div
+        <header
             className="md:hidden bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 px-4 pb-4 flex justify-between items-center sticky top-0 z-[35]"
             style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}
         >
@@ -31,12 +31,15 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="flex items-center gap-2">
                 <ThemeSelector language={language} />
                 <button
+                    type="button"
                     onClick={() => setLanguage(language === 'en' ? 'de' : 'en')}
+                    aria-label={`${t.nav.language}: ${language.toUpperCase()}`}
                     className="text-xs font-semibold bg-gray-100 dark:bg-slate-800 px-2 py-1 rounded text-gray-600 dark:text-gray-300 uppercase"
                 >
                     {language}
                 </button>
                 <button
+                    type="button"
                     onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
                     aria-label={mobileMenuOpen ? t.nav.closeMenu : t.nav.openMenu}
                     aria-expanded={mobileMenuOpen}
@@ -46,6 +49,6 @@ export const Header: React.FC<HeaderProps> = ({
                     {mobileMenuOpen ? <X /> : <Menu />}
                 </button>
             </div>
-        </div>
+        </header>
     );
 };

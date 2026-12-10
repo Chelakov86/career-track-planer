@@ -7,11 +7,12 @@ test.describe('Timeline View', () => {
     });
 
     test('should display timeline page title', async ({ page }) => {
-        await expect(page.getByText(DE.timeline.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('heading', { level: 1, name: DE.timeline.title })).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('h1')).toHaveCount(1);
     });
 
     test('should have search input', async ({ page }) => {
-        const searchInput = page.getByPlaceholder(/Suche/);
+        const searchInput = page.getByRole('textbox', { name: 'Suche' });
         await expect(searchInput).toBeVisible({ timeout: 10000 });
     });
 

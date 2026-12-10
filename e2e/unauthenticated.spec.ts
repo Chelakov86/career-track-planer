@@ -40,10 +40,17 @@ test.describe('Unauthenticated user', () => {
       image.complete && image.naturalWidth > 0
     )).toBe(true);
 
+    // Landmark & main heading
+    await expect(page.getByRole('main')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: DE.login.title })).toBeVisible();
+
     // Subtitle
     await expect(page.getByText(DE.login.subtitle)).toBeVisible();
 
-    // Email input
+    // Email input with accessible label and autocomplete
+    const emailInput = page.getByLabel('E-Mail-Adresse');
+    await expect(emailInput).toBeVisible();
+    await expect(emailInput).toHaveAttribute('autocomplete', 'email');
     await expect(page.getByPlaceholder(DE.login.emailPlaceholder)).toBeVisible();
 
     // Submit button

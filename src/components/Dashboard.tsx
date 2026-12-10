@@ -23,7 +23,7 @@ import {
   PeriodRange,
   resolvePeriod,
 } from '../lib/analytics';
-import { getMillisecondsUntilNextLocalMidnight } from '../lib/date';
+import { formatLocalizedDateOnly, getMillisecondsUntilNextLocalMidnight } from '../lib/date';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { useTheme } from '../contexts/ThemeContext';
 import { AnalyticsJobList, ActivityType } from './AnalyticsJobList';
@@ -181,7 +181,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
 
     return recentEvents.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
-  }, [jobs]);
+  }, [jobs, language]);
 
   const periodPresetLabels: Record<PeriodPreset, string> = {
     this_week: t.dashboard.periodPresets.thisWeek,
@@ -205,13 +205,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
   return (
     <div className="space-y-6 animate-fadeIn">
       <div className="mb-6">
-        <h2 className="text-2xl font-bold text-gray-800 dark:text-white">{t.dashboard.title}</h2>
+        <h1 className="text-2xl font-bold text-gray-800 dark:text-white">{t.dashboard.title}</h1>
         <p className="text-gray-600 dark:text-gray-400 text-sm">{t.dashboard.subtitle}</p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700 h-[280px] md:h-[350px] transition-colors">
-          <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4 md:mb-6">{t.dashboard.funnel}</h3>
+          <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4 md:mb-6">{t.dashboard.funnel}</h2>
           <ResponsiveContainer width="100%" height="80%">
             <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#e5e7eb" className="dark:stroke-gray-700" />
@@ -332,7 +332,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
 
           <div className="mt-5 border-t border-gray-100 dark:border-slate-700 pt-4">
-            <h3 id="activity-title" className="text-lg font-bold text-gray-800 dark:text-white">{t.dashboard.analyticsTitle}</h3>
+            <h2 id="activity-title" className="text-lg font-bold text-gray-800 dark:text-white">{t.dashboard.analyticsTitle}</h2>
             {eventsLoading && (
               <div className="h-[245px] flex items-center justify-center text-sm text-gray-400 dark:text-gray-500" role="status">
                 {t.dashboard.loadingAnalytics}
@@ -380,7 +380,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {activityFilter && (
             <div className="mt-5 border-t border-gray-100 dark:border-slate-700 pt-4" data-testid="analytics-jobs">
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-200">{t.dashboard.jobsInPeriod}</h4>
+                <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200">{t.dashboard.jobsInPeriod}</h3>
                 <span className="text-xs text-gray-400 dark:text-gray-500">
                   {jobActivities.filter(item => item[activityFilter] > 0).length}
                 </span>
@@ -398,7 +398,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700 min-h-[220px] transition-colors" data-testid="rejection-depth">
-          <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.rejectionDepth}</h3>
+          <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.rejectionDepth}</h2>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
               { key: 'zero', label: t.dashboard.zeroRounds, value: rejectionDepth.zero, color: APPLICATION_STATUS_THEME[ApplicationStatus.RESEARCH].text },
@@ -436,9 +436,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {rejectionDepthFilter && (
             <div className="mt-5 border-t border-gray-100 dark:border-slate-700 pt-4" data-testid="rejection-depth-jobs">
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200">
                   {t.dashboard.jobsInPeriod}
-                </h4>
+                </h3>
                 <span className="text-xs text-gray-400 dark:text-gray-500">{filteredRejectionJobs.length}</span>
               </div>
               {filteredRejectionJobs.length === 0 ? (
@@ -464,7 +464,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           </p>
                         </div>
                         <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
-                          {item.rejectionDate}
+                          {formatLocalizedDateOnly(item.rejectionDate, language) || item.rejectionDate}
                         </span>
                       </button>
                     </li>
@@ -476,7 +476,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </section>
 
         <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700">
-          <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.recentActivity}</h3>
+          <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.recentActivity}</h2>
           {recentActivity.length === 0 ? (
             <p className="text-sm text-gray-400 dark:text-gray-500">{t.dashboard.noActivity}</p>
           ) : (
@@ -489,7 +489,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         APPLICATION_STATUS_THEME[ApplicationStatus.OFFER].dot
                     }`} />
                   <p className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">{event.description}</p>
-                  <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{event.date}</span>
+                  <span className="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">{formatLocalizedDateOnly(event.date, language) || event.date}</span>
                 </div>
               ))}
             </div>
