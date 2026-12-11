@@ -116,6 +116,7 @@ export const DE = {
 export const EN = {
     login: {
         title: 'Welcome Back',
+        languageLabel: 'Language',
     },
     nav: {
         board: 'Application Board',

@@ -117,4 +117,100 @@ test.describe('Settings - Language & Theme', () => {
             await sidebar.getByRole('button', { name: 'DE' }).click();
         }
     });
+
+    test('should persist selected language across page reloads', async ({ page, isMobile }) => {
+        await navigateTo(page, '/');
+        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+        await expect(page).toHaveTitle('CareerTrack Planer');
+
+        const toggleLanguage = async (target: 'en' | 'de') => {
+            if (isMobile) {
+                const header = page.locator('header');
+                await header.getByRole('button', { name: /^(Sprache|Language):/ }).click();
+            } else {
+                await page.locator('aside').getByRole('button', { name: target.toUpperCase(), exact: true }).click();
+            }
+        };
+
+        await toggleLanguage('en');
+        await expect(page.getByText(EN.board.title)).toBeVisible();
+        await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+        await expect(page).toHaveTitle('CareerTrack Planner');
+        await expect.poll(() => page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('en');
+
+        await page.reload();
+        await expect(page.getByText(EN.board.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+        await expect(page).toHaveTitle('CareerTrack Planner');
+        expect(await page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('en');
+
+        await toggleLanguage('de');
+        await expect(page.getByText(DE.board.title)).toBeVisible();
+        await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+        await expect(page).toHaveTitle('CareerTrack Planer');
+        await expect.poll(() => page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('de');
+
+        await page.reload();
+        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+        await expect(page).toHaveTitle('CareerTrack Planer');
+    });
+
+    test('should default to German for invalid stored language', async ({ page }) => {
+        await page.addInitScript(() => {
+            if (!sessionStorage.getItem('lang-invalid-seeded')) {
+                localStorage.setItem('career_track_language', 'fr');
+                sessionStorage.setItem('lang-invalid-seeded', 'true');
+            }
+        });
+
+        await navigateTo(page, '/');
+        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
+        await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+        await expect(page).toHaveTitle('CareerTrack Planer');
+        await expect.poll(() => page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('de');
+    });
+
+    test('should remain usable when language storage reads and writes throw', async ({ page, isMobile }) => {
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.message));
+
+        await page.addInitScript(() => {
+            const storage = window.localStorage;
+            const get = Storage.prototype.getItem;
+            const set = Storage.prototype.setItem;
+            Storage.prototype.getItem = function(name) {
+                if (this === storage && name === 'career_track_language') {
+                    throw new DOMException('Storage blocked', 'SecurityError');
+                }
+                return get.call(this, name);
+            };
+            Storage.prototype.setItem = function(name, value) {
+                if (this === storage && name === 'career_track_language') {
+                    throw new DOMException('Storage full', 'QuotaExceededError');
+                }
+                return set.call(this, name, value);
+            };
+        });
+
+        await navigateTo(page, '/');
+        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
+
+        if (isMobile) {
+            const header = page.locator('header');
+            await header.getByRole('button', { name: /^(Sprache|Language):/ }).click();
+            await expect(page.getByText(EN.board.title)).toBeVisible();
+            await header.getByRole('button', { name: /^(Sprache|Language):/ }).click();
+            await expect(page.getByText(DE.board.title)).toBeVisible();
+        } else {
+            const sidebar = page.locator('aside');
+            await sidebar.getByRole('button', { name: 'EN', exact: true }).click();
+            await expect(page.getByText(EN.board.title)).toBeVisible();
+            await sidebar.getByRole('button', { name: 'DE', exact: true }).click();
+            await expect(page.getByText(DE.board.title)).toBeVisible();
+        }
+
+        expect(errors).toEqual([]);
+    });
 });

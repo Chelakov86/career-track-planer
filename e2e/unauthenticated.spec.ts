@@ -68,9 +68,11 @@ test.describe('Unauthenticated user', () => {
     await expect(langSection).toBeVisible();
   });
 
-  test('should switch language on login page', async ({ page }) => {
+  test('should switch and persist language on login page across reloads', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByText(DE.login.title)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(page).toHaveTitle('CareerTrack Planer');
 
     // Scroll language buttons into view
     const langSection = page.getByText(DE.login.languageLabel);
@@ -79,10 +81,27 @@ test.describe('Unauthenticated user', () => {
     // Switch to English — use exact match to avoid matching submit button
     await page.getByRole('button', { name: 'EN', exact: true }).click();
     await expect(page.getByText(EN.login.title)).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page).toHaveTitle('CareerTrack Planner');
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('en');
 
-    // Switch back to German
+    // Reload and confirm English persists
+    await page.reload();
+    await expect(page.getByText(EN.login.title)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page).toHaveTitle('CareerTrack Planner');
+
+    // Switch back to German and confirm persistence
+    const enLangSection = page.getByText(EN.login.languageLabel);
+    await enLangSection.scrollIntoViewIfNeeded();
     await page.getByRole('button', { name: 'DE', exact: true }).click();
     await expect(page.getByText(DE.login.title)).toBeVisible();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('career_track_language'))).toBe('de');
+
+    await page.reload();
+    await expect(page.getByText(DE.login.title)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(page).toHaveTitle('CareerTrack Planer');
   });
 
   test('should maintain dark-mode contrast and input surfaces on login page', async ({ page }) => {
