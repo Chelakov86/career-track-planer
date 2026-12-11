@@ -109,6 +109,10 @@ export const DE = {
         export: 'Alles exportieren (.ics)',
         addToCal: 'Kalender',
         getFocus: 'Fokus starten',
+        coachAdvice: 'Coach Ratschlag',
+        coachAdviceFailed: 'Der KI-Coach konnte keinen Ratschlag erstellen. Bitte versuche es erneut.',
+        coachAdviceErrorRetry: 'Erneut versuchen',
+        dismissAdvice: 'Ratschlag schließen',
     },
     toggleTheme: 'Design wechseln',
 } as const;
@@ -139,6 +143,9 @@ export const EN = {
     },
     schedule: {
         title: 'Daily Routine',
+        getFocus: 'Get Focus',
+        coachAdvice: "Coach's Advice",
+        dismissAdvice: 'Dismiss advice',
     },
 } as const;
 

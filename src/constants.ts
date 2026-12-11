@@ -60,7 +60,8 @@ export const TRANSLATIONS = {
       coachAdvice: "Coach's Advice",
       thinking: "Thinking...",
       coachAdviceFailed: "The AI coach could not generate advice. Please try again.",
-      coachAdviceErrorRetry: "Try again"
+      coachAdviceErrorRetry: "Try again",
+      dismissAdvice: "Dismiss advice"
     },
     board: {
       title: "Job Tracker",
@@ -339,7 +340,8 @@ export const TRANSLATIONS = {
       coachAdvice: "Coach Ratschlag",
       thinking: "Nachdenken...",
       coachAdviceFailed: "Der KI-Coach konnte keinen Ratschlag erstellen. Bitte versuche es erneut.",
-      coachAdviceErrorRetry: "Erneut versuchen"
+      coachAdviceErrorRetry: "Erneut versuchen",
+      dismissAdvice: "Ratschlag schließen"
     },
     board: {
       title: "Bewerbungstracker",
