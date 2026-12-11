@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ScheduleBlock, Language } from '../types';
 import { generateTaskAdvice } from '../services/geminiService';
 import { TRANSLATIONS } from '../constants';
-import { Briefcase, Zap, Coffee, BookOpen, Share2, Clock, Sparkles, Download, CalendarPlus } from 'lucide-react';
+import { formatLocalDate } from '../lib/date';
+import { downloadFile } from '../lib/csvExport';
+import { Briefcase, Zap, Coffee, BookOpen, Share2, Clock, Sparkles, Download, CalendarPlus, X } from 'lucide-react';
 
 interface ScheduleViewProps {
   schedule: ScheduleBlock[];
@@ -27,59 +29,148 @@ interface AdviceState {
 
 const ADVICE_STORAGE_KEY = (lang: Language) => `careertrack.advice.${lang}`;
 
+const writeStoredAdvice = (lang: Language, advice: Record<string, AdviceState>) => {
+  try {
+    const persistable: Record<string, AdviceState> = {};
+    for (const [blockId, entry] of Object.entries(advice)) {
+      if (entry && !entry.error && typeof entry.text === 'string' && entry.text.trim().length > 0) {
+        persistable[blockId] = { text: entry.text, error: false };
+      }
+    }
+
+    if (Object.keys(persistable).length === 0) {
+      localStorage.removeItem(ADVICE_STORAGE_KEY(lang));
+      return;
+    }
+
+    localStorage.setItem(
+      ADVICE_STORAGE_KEY(lang),
+      JSON.stringify({
+        date: formatLocalDate(),
+        advice: persistable,
+      })
+    );
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+};
+
 const readStoredAdvice = (lang: Language): Record<string, AdviceState> => {
   try {
     const raw = localStorage.getItem(ADVICE_STORAGE_KEY(lang));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    if (parsed.date !== new Date().toISOString().split('T')[0]) return {};
-    return parsed.advice ?? {};
+    if (!parsed || typeof parsed !== 'object' || parsed.date !== formatLocalDate()) return {};
+    if (!parsed.advice || typeof parsed.advice !== 'object') return {};
+
+    const cleaned: Record<string, AdviceState> = {};
+    let hadInvalidEntries = false;
+
+    for (const [blockId, entry] of Object.entries(parsed.advice as Record<string, unknown>)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        !(entry as AdviceState).error &&
+        typeof (entry as AdviceState).text === 'string' &&
+        (entry as AdviceState).text.trim().length > 0
+      ) {
+        cleaned[blockId] = { text: (entry as AdviceState).text, error: false };
+      } else {
+        hadInvalidEntries = true;
+      }
+    }
+
+    if (hadInvalidEntries) {
+      writeStoredAdvice(lang, cleaned);
+    }
+
+    return cleaned;
   } catch {
     return {};
   }
 };
 
-const writeStoredAdvice = (lang: Language, advice: Record<string, AdviceState>) => {
-  localStorage.setItem(ADVICE_STORAGE_KEY(lang), JSON.stringify({
-    date: new Date().toISOString().split('T')[0],
-    advice,
-  }));
-};
-
 export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }) => {
-  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
   const [advice, setAdvice] = useState<Record<string, AdviceState>>(() => readStoredAdvice(language));
+  const generationRef = useRef(0);
+  const prevLanguageRef = useRef<Language>(language);
+  const blockRequestTokenRef = useRef<Record<string, number>>({});
   const t = TRANSLATIONS[language];
 
+  useEffect(() => {
+    if (prevLanguageRef.current !== language) {
+      prevLanguageRef.current = language;
+      blockRequestTokenRef.current = {};
+      setLoadingIds({});
+      setAdvice(readStoredAdvice(language));
+    }
+
+    return () => {
+      generationRef.current += 1;
+    };
+  }, [language]);
+
+  const handleDismissAdvice = (blockId: string) => {
+    blockRequestTokenRef.current[blockId] = (blockRequestTokenRef.current[blockId] ?? 0) + 1;
+    setLoadingIds(prev => {
+      if (!prev[blockId]) return prev;
+      const next = { ...prev };
+      delete next[blockId];
+      return next;
+    });
+    setAdvice(prev => {
+      if (!(blockId in prev)) return prev;
+      const next = { ...prev };
+      delete next[blockId];
+      writeStoredAdvice(language, next);
+      return next;
+    });
+  };
+
   const handleGetAdvice = async (block: ScheduleBlock) => {
-    setLoadingId(block.id);
+    const requestGen = generationRef.current;
+    const requestLanguage = language;
+    const requestToken = (blockRequestTokenRef.current[block.id] ?? 0) + 1;
+    blockRequestTokenRef.current[block.id] = requestToken;
+
+    const isCurrentRequest = () =>
+      generationRef.current === requestGen &&
+      blockRequestTokenRef.current[block.id] === requestToken;
+
+    setLoadingIds(prev => ({ ...prev, [block.id]: true }));
     try {
-      const result = await generateTaskAdvice(block, language);
+      const result = await generateTaskAdvice(block, requestLanguage);
+      if (!isCurrentRequest()) return;
       setAdvice(prev => {
         const next = { ...prev, [block.id]: { text: result, error: false } };
-        writeStoredAdvice(language, next);
+        writeStoredAdvice(requestLanguage, next);
         return next;
       });
     } catch (error) {
+      if (!isCurrentRequest()) return;
       console.error('Error generating advice:', error);
-      setAdvice(prev => {
-        const next = { ...prev, [block.id]: { text: '', error: true } };
-        writeStoredAdvice(language, next);
-        return next;
-      });
+      setAdvice(prev => ({
+        ...prev,
+        [block.id]: { text: '', error: true },
+      }));
     } finally {
-      setLoadingId(null);
+      if (isCurrentRequest()) {
+        setLoadingIds(prev => {
+          if (!prev[block.id]) return prev;
+          const next = { ...prev };
+          delete next[block.id];
+          return next;
+        });
+      }
     }
   };
 
   const handleGoogleCalendar = (block: ScheduleBlock) => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
+    const today = formatLocalDate().replace(/-/g, '');
     
-    const start = `${year}${month}${day}T${block.startTime.replace(':', '')}00`;
-    const end = `${year}${month}${day}T${block.endTime.replace(':', '')}00`;
+    const start = `${today}T${block.startTime.replace(':', '')}00`;
+    const end = `${today}T${block.endTime.replace(':', '')}00`;
     
     const url = new URL('https://calendar.google.com/calendar/render');
     url.searchParams.append('action', 'TEMPLATE');
@@ -93,8 +184,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
   const handleExportCalendar = () => {
     let icsContent = `BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//CareerTrack//Scheduler//${language.toUpperCase()}\n`;
     
-    const now = new Date();
-    const today = now.toISOString().split('T')[0].replace(/-/g, '');
+    const localDate = formatLocalDate();
+    const today = localDate.replace(/-/g, '');
     
     schedule.forEach(block => {
       const start = `${today}T${block.startTime.replace(':', '')}00`;
@@ -110,13 +201,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
     
     icsContent += "END:VCALENDAR";
 
-    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = window.URL.createObjectURL(blob);
-    link.setAttribute('download', `career_track_${new Date().toISOString().split('T')[0]}.ics`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadFile(icsContent, `career_track_${localDate}.ics`, 'text/calendar;charset=utf-8');
   };
 
   return (
@@ -166,15 +251,27 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                     role="alert"
                     className="mt-4 p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-900/50 animate-fadeIn"
                   >
-                    <h3 className="text-sm font-bold text-red-700 dark:text-red-300 mb-2 flex items-center gap-2">
-                      <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h3 className="text-sm font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
+                        <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => handleDismissAdvice(block.id)}
+                        aria-label={t.schedule.dismissAdvice}
+                        title={t.schedule.dismissAdvice}
+                        className="p-1 -m-1 rounded-md text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                     <div className="text-sm text-red-700 dark:text-red-300 whitespace-pre-wrap leading-relaxed">
                       {t.schedule.coachAdviceFailed}
                     </div>
                     <button
+                      type="button"
                       onClick={() => handleGetAdvice(block)}
-                      disabled={loadingId === block.id}
+                      disabled={Boolean(loadingIds[block.id])}
                       className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-sm font-medium hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
@@ -185,9 +282,20 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
 
                 {advice[block.id] && !advice[block.id].error && (
                   <div className="mt-4 p-4 bg-primary/5 dark:bg-primary/10 rounded-lg border border-primary/20 dark:border-primary/30 animate-fadeIn">
-                    <h3 className="text-sm font-bold text-primary dark:text-blue-400 mb-2 flex items-center gap-2">
-                      <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h3 className="text-sm font-bold text-primary dark:text-blue-400 flex items-center gap-2">
+                        <Sparkles className="w-3 h-3" /> {t.schedule.coachAdvice}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => handleDismissAdvice(block.id)}
+                        aria-label={t.schedule.dismissAdvice}
+                        title={t.schedule.dismissAdvice}
+                        className="p-1 -m-1 rounded-md text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                     <div className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap leading-relaxed">
                       {advice[block.id].text}
                     </div>
@@ -208,13 +316,13 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({ schedule, language }
                 {block.category !== 'Break' && (
                   <button
                     onClick={() => handleGetAdvice(block)}
-                    disabled={loadingId === block.id}
+                    disabled={Boolean(loadingIds[block.id])}
                     // The visible label is hidden at the md breakpoint (md:hidden lg:inline);
                     // the explicit name keeps the action accessible and role-findable at tablet widths.
                     aria-label={t.schedule.getFocus}
                     className="flex items-center justify-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-primary/40 dark:border-blue-400/40 text-primary dark:text-blue-400 rounded-md text-sm font-medium hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors disabled:opacity-50 w-full md:w-auto"
                   >
-                    {loadingId === block.id ? (
+                    {loadingIds[block.id] ? (
                       <span className="animate-pulse">{t.schedule.thinking}</span>
                     ) : (
                       <>
