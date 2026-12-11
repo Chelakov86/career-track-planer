@@ -15,6 +15,16 @@ import { Language } from './types';
 
 // Routes that consume the Event Log (extend when Timeline migrates to it).
 const EVENT_LOG_ROUTES = new Set(['/stats']);
+const LANGUAGE_STORAGE_KEY = 'career_track_language';
+
+const readStoredLanguage = (): Language => {
+  try {
+    const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return saved === 'en' || saved === 'de' ? saved : 'de';
+  } catch {
+    return 'de';
+  }
+};
 
 const normalizePathname = (pathname: string) =>
   pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -22,7 +32,7 @@ const normalizePathname = (pathname: string) =>
 const AppContent: React.FC = () => {
   const { user, isLoading } = useAuth();
   const location = useLocation();
-  const [language, setLanguage] = useState<Language>('de');
+  const [language, setLanguage] = useState<Language>(readStoredLanguage);
   const needsApplicationEvents = EVENT_LOG_ROUTES.has(normalizePathname(location.pathname));
 
   const {
@@ -46,6 +56,11 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     document.documentElement.lang = language === 'de' ? 'de' : 'en';
     document.title = language === 'de' ? 'CareerTrack Planer' : 'CareerTrack Planner';
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    } catch {
+      // Keep the app usable when browser storage is unavailable.
+    }
   }, [language]);
 
   if (isLoading) {
