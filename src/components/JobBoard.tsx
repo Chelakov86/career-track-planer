@@ -114,7 +114,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   const moveSheetRef = useRef<HTMLDivElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const mobileSortSheetRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(filterSheetRef, showFilters);
+  useFocusTrap(filterSheetRef, showFilters && isMobile);
   useFocusTrap(moveSheetRef, Boolean(moveToJob));
   useFocusTrap(mobileActionsRef, showMobileActions);
   useFocusTrap(mobileSortSheetRef, showMobileSort);
@@ -1027,7 +1027,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           </div>
         </div>
 
-      <div className="flex justify-end col-span-1 md:col-span-2 lg:col-span-4 pt-2 border-t border-gray-100 dark:border-slate-700">
+      <div className="flex justify-end col-span-1 md:col-span-2 lg:col-span-3 pt-2 border-t border-gray-100 dark:border-slate-700">
         <button
           type="button"
           onClick={resetFilters}
@@ -1358,6 +1358,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               : 'bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-slate-600 hover:bg-gray-50 dark:hover:bg-gray-600'
               }`}
             title={t.board.filters.status}
+            aria-expanded={showFilters}
+            aria-controls={showFilters ? 'desktop-filters-panel' : undefined}
           >
             <Filter className="w-4 h-4" />
             <span>{t.board.filters.status}</span>
@@ -1546,51 +1548,49 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
 
       {/* Mobile stage navigation is provided by the accordion headers below. */}
 
-      {/* Collapsible Panels */}
-      <div className="flex flex-col gap-3 shrink-0">
-        {/* Mobile Filters Sheet */}
-        {showFilters && (
-          <div
-            className="fixed inset-0 z-50 bg-black/30 dark:bg-black/50 backdrop-blur-sm sm:hidden"
-            onClick={() => setShowFilters(false)}
-          >
-            <div
-              ref={filterSheetRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="filter-sheet-title"
-              className="absolute inset-x-0 bottom-0 bg-white dark:bg-slate-800 rounded-t-xl border-t border-gray-200 dark:border-slate-700 p-4 max-h-[85vh] overflow-y-auto shadow-xl"
-              style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <h3 id="filter-sheet-title" className="text-sm font-semibold text-gray-700 dark:text-gray-200">
-                  {t.board.filters.status}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowFilters(false)}
-                  className="min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-                  aria-label={t.board.close}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              {filtersPanelContent}
-            </div>
-          </div>
-        )}
-
-        {/* Filters bar (desktop) */}
+      {/* Mobile Filters Sheet */}
+      {showFilters && isMobile && (
         <div
-          className={`hidden sm:flex rounded-xl border flex-col overflow-hidden transition-all duration-300 ${showFilters
-            ? 'p-4 bg-white dark:bg-slate-800 border-gray-100 dark:border-slate-700 shadow-sm opacity-100'
-            : 'h-0 opacity-0 border-transparent bg-transparent'
-            }`}
+          className="!mt-0 fixed inset-0 z-50 bg-black/30 dark:bg-black/50 backdrop-blur-sm sm:hidden"
+          onClick={() => setShowFilters(false)}
+        >
+          <div
+            ref={filterSheetRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="filter-sheet-title"
+            className="absolute inset-x-0 bottom-0 bg-white dark:bg-slate-800 rounded-t-xl border-t border-gray-200 dark:border-slate-700 p-4 max-h-[85vh] overflow-y-auto shadow-xl"
+            style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 id="filter-sheet-title" className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+                {t.board.filters.status}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowFilters(false)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                aria-label={t.board.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {filtersPanelContent}
+          </div>
+        </div>
+      )}
+
+      {/* Filters bar (desktop) */}
+      {showFilters && !isMobile && (
+        <div
+          id="desktop-filters-panel"
+          data-testid="desktop-filters-panel"
+          className="hidden sm:flex rounded-xl border flex-col overflow-hidden p-4 bg-white dark:bg-slate-800 border-gray-100 dark:border-slate-700 shadow-sm shrink-0"
         >
           {filtersPanelContent}
         </div>
-      </div>
+      )}
 
       {/* Empty state when filters return no results */}
       {visibleJobs.length === 0 && hasActiveFilters && (

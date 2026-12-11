@@ -19,7 +19,7 @@ test.describe('Job Board', () => {
             expect(await accordionButtons.count()).toBeGreaterThanOrEqual(1);
         } else {
             for (const column of DE.board.columns.slice(0, 4)) {
-                await expect(page.getByText(column).first()).toBeVisible();
+                await expect(page.getByRole('heading', { level: 2, name: column }).first()).toBeVisible();
             }
         }
     });
@@ -49,23 +49,92 @@ test.describe('Job Board', () => {
         await expect(searchInput).toBeVisible({ timeout: 5000 });
 
         const filterButton = page.locator('button[title="Filter"]:visible').first();
+        const desktopPanel = page.getByTestId('desktop-filters-panel');
+        const mobileSheet = page.locator('[role="dialog"][aria-labelledby="filter-sheet-title"]');
+
+        await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
+
         if (isMobile) {
             // On mobile the filter sheet only exists in the DOM once opened
-            await expect(page.locator('.fixed.inset-0 button.rounded-full:visible').filter({ hasText: 'Recherche' })).toHaveCount(0);
+            await expect(mobileSheet).toHaveCount(0);
+            await expect(desktopPanel).toHaveCount(0);
             await filterButton.click();
-            await expect(page.locator('.fixed.inset-0 button.rounded-full:visible').filter({ hasText: 'Recherche' })).toHaveCount(1);
+            await expect(filterButton).toHaveAttribute('aria-expanded', 'true');
+            await expect(mobileSheet).toHaveCount(1);
+            await expect(desktopPanel).toHaveCount(0);
+            await expect(mobileSheet.locator('button.rounded-full').filter({ hasText: 'Recherche' })).toHaveCount(1);
             await page.keyboard.press('Escape');
+            await expect(mobileSheet).toHaveCount(0);
+            await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
         } else {
-            // On desktop the panel is always in the DOM; collapsed it has zero height
-            const panel = page.locator('div.hidden.sm\\:flex.rounded-xl.flex-col').first();
-            expect(await panel.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(5);
+            // On desktop the collapsed panel is unmounted (not hidden in-flow)
+            await expect(desktopPanel).toHaveCount(0);
+            await expect(mobileSheet).toHaveCount(0);
+            await expect(page.getByRole('button', { name: 'Alle Filter zurücksetzen' })).toHaveCount(0);
+
             await filterButton.click();
-            await expect
-                .poll(() => panel.evaluate((el) => el.getBoundingClientRect().height))
-                .toBeGreaterThan(100);
+            await expect(filterButton).toHaveAttribute('aria-expanded', 'true');
+            await expect(desktopPanel).toBeVisible();
+            await expect(mobileSheet).toHaveCount(0);
+            await expect(page.getByRole('button', { name: 'Alle Filter zurücksetzen' })).toHaveCount(1);
+            expect(await desktopPanel.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(100);
+
+            // Desktop filter grid must match its responsive column track count (no implicit 4th track from col-span-4)
+            const viewportWidth = page.viewportSize()?.width ?? 1280;
+            const expectedColumns = viewportWidth >= 1024 ? 3 : viewportWidth >= 768 ? 2 : 1;
+            const gridColumns = await desktopPanel.locator('> div.grid').evaluate((el) => {
+                return window.getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length;
+            });
+            expect(gridColumns).toBe(expectedColumns);
+
             await filterButton.click();
+            await expect(desktopPanel).toHaveCount(0);
+            await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
         }
-        await page.waitForTimeout(400);
+    });
+
+    test('collapsed desktop filter panel leaks no focusable controls or vertical gap', async ({ page, isMobile }) => {
+        test.skip(isMobile, 'Desktop collapsed filter panel regression check');
+
+        // Confirm no filter panel inputs/buttons exist in the DOM when collapsed
+        await expect(page.getByTestId('desktop-filters-panel')).toHaveCount(0);
+        await expect(page.locator('input[type="date"]')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Letzte 7 Tage' })).toHaveCount(0);
+
+        // Verify Tab order from the Filter button skips directly past where the panel sits
+        const filterButton = page.locator('button[title="Filter"]:visible').first();
+        await filterButton.focus();
+        for (let step = 0; step < 8; step++) {
+            await page.keyboard.press('Tab');
+            const focusedInfo = await page.evaluate(() => {
+                const el = document.activeElement as HTMLElement | null;
+                return {
+                    tag: el?.tagName ?? '',
+                    type: el?.getAttribute('type') ?? '',
+                    text: (el?.textContent ?? '').trim(),
+                    inDesktopPanel: Boolean(el?.closest('[data-testid="desktop-filters-panel"]')),
+                    inMobileSheet: Boolean(el?.closest('[aria-labelledby="filter-sheet-title"]')),
+                };
+            });
+            expect(focusedInfo.inDesktopPanel).toBe(false);
+            expect(focusedInfo.inMobileSheet).toBe(false);
+            expect(focusedInfo.type).not.toBe('date');
+            expect(focusedInfo.text).not.toBe('Alle Filter zurücksetzen');
+        }
+
+        // Verify no phantom vertical gap between the results count row and the board (space-y-6 = 24px)
+        const board = page.locator('[data-testid="job-board"]').first();
+        await expect(board).toBeVisible({ timeout: 10000 });
+        const verticalGap = await page.evaluate(() => {
+            const resultsEl = Array.from(document.querySelectorAll('span'))
+                .find((el) => /Zeige \d+ von \d+ Bewerbungen/.test(el.textContent || ''))
+                ?.closest('div');
+            const boardEl = document.querySelector('[data-testid="job-board"]');
+            if (!resultsEl || !boardEl) return null;
+            return Math.round(boardEl.getBoundingClientRect().top - resultsEl.getBoundingClientRect().bottom);
+        });
+        expect(verticalGap).not.toBeNull();
+        expect(verticalGap!).toBeLessThanOrEqual(28);
     });
 
     test('should filter jobs by search text', async ({ page, isMobile }) => {
