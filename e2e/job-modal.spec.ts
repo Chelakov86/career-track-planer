@@ -37,12 +37,6 @@ test.describe('Job Modal - CRUD Operations', () => {
                 }
             }
 
-            for (let i = 0; i < 40; i++) {
-                const showNext = board.getByRole('button', { name: /Nächste/ }).first();
-                if (await showNext.count() === 0) break;
-                await showNext.click();
-                await page.waitForTimeout(50);
-            }
         }
     }
 
@@ -51,7 +45,7 @@ test.describe('Job Modal - CRUD Operations', () => {
         const board = visibleBoard(page, isMobile);
         const viewBtn = board.getByText(DE.board.viewDetails).first();
         await viewBtn.scrollIntoViewIfNeeded();
-        await viewBtn.click({ timeout: 10000 });
+        await viewBtn.press('Enter');
     }
 
     test('should open add job modal and show empty form', async ({ page, isMobile }) => {
@@ -70,6 +64,7 @@ test.describe('Job Modal - CRUD Operations', () => {
 
         await expect(page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true })).not.toBeVisible({ timeout: 5000 });
 
+        await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(uniqueCompany);
         await ensureCardsVisible(page, isMobile);
 
         const board = visibleBoard(page, isMobile);
@@ -90,7 +85,7 @@ test.describe('Job Modal - CRUD Operations', () => {
             await ensureCardsVisible(page, isMobile);
         }
 
-        await clickViewDetails(page, isMobile);
+        await board.locator('.job-card:visible').first().locator('p').first().click();
 
         // Use exact: true to avoid matching card-level "Job bearbeiten" buttons
         const editBtn = page.getByRole('button', { name: DE.board.edit, exact: true });
@@ -110,6 +105,7 @@ test.describe('Job Modal - CRUD Operations', () => {
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Timestamp Tester');
         await page.getByRole('button', { name: DE.board.save }).click();
         await page.waitForTimeout(1000);
+        await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(uniqueCompany);
         await ensureCardsVisible(page, isMobile);
 
         const board = visibleBoard(page, isMobile);
@@ -167,23 +163,17 @@ test.describe('Job Modal - CRUD Operations', () => {
         await page.getByRole('button', { name: DE.board.save }).click();
         await page.waitForTimeout(1000);
 
+        await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(deleteCompany);
         await ensureCardsVisible(page, isMobile);
 
         const board = visibleBoard(page, isMobile);
         await expect(board.getByText(deleteCompany).first()).toBeVisible();
 
-        await clickViewDetails(page, isMobile);
-        await page.waitForTimeout(500);
-
-        const trashButton = page.locator('svg.lucide-trash-2').locator('..');
-        if (await trashButton.first().isVisible({ timeout: 3000 }).catch(() => false)) {
-            await trashButton.first().click();
-
-            const deleteConfirmTitle = page.getByText(DE.board.deleteTitle);
-            if (await deleteConfirmTitle.isVisible({ timeout: 3000 }).catch(() => false)) {
-                await page.getByRole('button', { name: DE.board.confirmDelete }).click();
-                await expect(page.getByText(deleteCompany)).not.toBeVisible({ timeout: 5000 });
-            }
-        }
+        const card = board.locator('.job-card').filter({ hasText: deleteCompany });
+        await card.getByRole('button', { name: DE.board.deleteJob }).click();
+        const dialog = page.getByRole('dialog', { name: DE.board.deleteTitle });
+        await expect(dialog).toContainText(deleteCompany);
+        await dialog.getByRole('button', { name: DE.board.confirmDelete, exact: true }).click();
+        await expect(card).toHaveCount(0);
     });
 });

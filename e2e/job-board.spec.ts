@@ -122,7 +122,7 @@ test.describe('Job Board', () => {
             expect(focusedInfo.text).not.toBe('Alle Filter zurücksetzen');
         }
 
-        // Verify no phantom vertical gap between the results count row and the board (space-y-6 = 24px)
+        // Verify no phantom vertical gap between the results count row and the board (gap-6 = 24px)
         const board = page.locator('[data-testid="job-board"]').first();
         await expect(board).toBeVisible({ timeout: 10000 });
         const verticalGap = await page.evaluate(() => {
@@ -324,4 +324,67 @@ test.describe('Job Board', () => {
         expect(Math.abs(alignment!.leftFadeLeft - alignment!.boardLeft)).toBeLessThanOrEqual(1);
         expect(Math.abs(alignment!.rightFadeRight - alignment!.boardRight)).toBeLessThanOrEqual(1);
     });
+});
+
+test('desktop board fills the shell and pages each status after filtering', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'Desktop board');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const jobs = Array.from({ length: 420 }, (_, index) => ({
+        id: String(index).padStart(4, '0'),
+        company: `Company ${index}`, position: 'Developer',
+        status: index < 350 ? 'RESEARCH' : 'APPLIED',
+        date_added: '2026-01-01', last_updated: '2026-01-01',
+    }));
+    await page.route('**/rest/v1/jobs?*', route => {
+        if (route.request().method() === 'PATCH') {
+            return route.fulfill({ json: { updated_at: new Date().toISOString() } });
+        }
+        return route.fulfill({ json: jobs });
+    });
+    await navigateTo(page, '/');
+    const research = page.locator('#column-RESEARCH');
+    const cards = research.locator('.job-card');
+    await expect(cards).toHaveCount(25);
+    await expect(page.locator('#column-APPLIED .job-card')).toHaveCount(25);
+    const search = page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true });
+    const add = page.getByRole('button', { name: DE.board.addJob, exact: true });
+    expect(Math.abs((await search.boundingBox())!.y - (await add.boundingBox())!.y)).toBeLessThan(10);
+    const board = await page.getByTestId('job-board').boundingBox();
+    expect(board!.y + board!.height).toBeCloseTo(900 - 32, 0);
+    await research.getByRole('button', { name: /Nächste 25/ }).click();
+    await expect(cards).toHaveCount(50);
+    await expect(page.locator('#column-APPLIED .job-card')).toHaveCount(25);
+    await search.fill('Company 349');
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText('Company 349');
+    await search.clear();
+    await expect(cards).toHaveCount(25);
+
+    const first = cards.first();
+    const company = await first.locator('p').first().innerText();
+    await first.dragTo(page.locator('[data-column-id="TO_APPLY"]'));
+    await expect(page.locator('#column-TO_APPLY .job-card')).toContainText(company);
+    await expect(cards).toHaveCount(25);
+});
+
+test('Move closes when scrolling hides its trigger on either axis', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'Desktop popover');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const jobs = Array.from({ length: 30 }, (_, i) => ({
+        id: String(i), company: `Example ${i}`, position: 'Developer', status: 'RESEARCH',
+        date_added: '2026-01-01', last_updated: '2026-01-01',
+    }));
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: jobs }));
+    await navigateTo(page, '/');
+    const column = page.locator('#column-RESEARCH');
+    const trigger = column.getByRole('button', { name: DE.board.moveTo }).first();
+    const panel = page.getByRole('dialog', { name: /Verschieben/ });
+    for (const scroller of [column, page.getByTestId('job-board')]) {
+        await trigger.click();
+        await expect(panel).toBeVisible();
+        await scroller.evaluate(el => el.scrollTo(el.scrollWidth, el.scrollHeight));
+        await expect(trigger).not.toBeInViewport();
+        await expect(panel).toBeHidden();
+        await scroller.evaluate(el => el.scrollTo(0, 0));
+    }
 });

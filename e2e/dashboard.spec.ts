@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { DE, EN, navigateTo } from './helpers';
+import { DE, EN, navigateTo, openSettings, closeSettings } from './helpers';
 
 async function saveJob(page: Page) {
     await page.getByRole('button', { name: DE.board.save }).click();
@@ -59,8 +59,10 @@ test.describe('Dashboard', () => {
         const themeButton = page.locator(`button[title="${DE.toggleTheme}"]:visible`).first();
         const isDark = (await html.getAttribute('class'))?.includes('dark') ?? false;
         if (!isDark) {
+            await openSettings(page);
             await themeButton.click();
             await page.getByRole('menuitemradio', { name: 'Dunkel', exact: true }).click();
+            await closeSettings(page);
         }
 
         await expect(html).toHaveClass(/dark/);
@@ -86,6 +88,7 @@ test.describe('Dashboard', () => {
         }
 
         if (!isDark) {
+            await openSettings(page);
             await themeButton.click();
             await page.getByRole('menuitemradio', { name: 'Hell', exact: true }).click();
         }
@@ -93,8 +96,10 @@ test.describe('Dashboard', () => {
 
     test('should update chart colors when the system theme changes', async ({ page }) => {
         await page.emulateMedia({ colorScheme: 'light' });
+        await openSettings(page);
         await page.locator(`button[title="${DE.toggleTheme}"]:visible`).first().click();
         await page.getByRole('menuitemradio', { name: 'System', exact: true }).click();
+        await closeSettings(page);
 
         const chart = page.getByTestId('activity-chart');
         const grid = chart.locator('.recharts-cartesian-grid line').first();

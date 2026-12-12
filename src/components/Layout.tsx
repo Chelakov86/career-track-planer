@@ -55,7 +55,6 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="h-screen min-h-screen flex flex-col md:flex-row bg-[#f6f6f8] dark:bg-[#101622] transition-colors duration-200">
             <Header
                 language={language}
-                setLanguage={setLanguage}
                 mobileMenuOpen={mobileMenuOpen}
                 setMobileMenuOpen={setMobileMenuOpen}
             />
@@ -78,7 +77,7 @@ export const Layout: React.FC<LayoutProps> = ({
             {/* Overlay for mobile menu */}
             {mobileMenuOpen && (
                 <div
-                    className="fixed inset-0 bg-black/50 dark:bg-black/80 z-[25] md:hidden"
+                    className="fixed inset-0 bg-black/50 dark:bg-black/80 z-40 md:hidden"
                     onClick={() => setMobileMenuOpen(false)}
                 />
             )}

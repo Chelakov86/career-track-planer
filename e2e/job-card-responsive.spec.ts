@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DE, navigateTo } from './helpers';
+import { DE, navigateTo, selectLanguage } from './helpers';
 
 test.describe('JobCard Responsive Behavior', () => {
     test.beforeEach(async ({ page }) => {
@@ -38,12 +38,6 @@ test.describe('JobCard Responsive Behavior', () => {
                 }
             }
 
-            for (let i = 0; i < 40; i++) {
-                const showNext = board.getByRole('button', { name: /Nächste/ }).first();
-                if (await showNext.count() === 0) break;
-                await showNext.click();
-                await page.waitForTimeout(50);
-            }
         }
     }
 
@@ -64,7 +58,8 @@ test.describe('JobCard Responsive Behavior', () => {
         await page.getByRole('textbox', { name: DE.board.placeholders.location, exact: true }).fill('Remote');
         await page.getByRole('textbox', { name: DE.board.placeholders.notes, exact: true }).fill('This is a test note for responsive behavior verification.');
         await page.getByRole('button', { name: DE.board.save }).click();
-        await page.waitForTimeout(1000);
+        await expect(page.getByRole('button', { name: DE.board.save })).toBeHidden();
+        await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(company);
         await ensureCardsVisible(page);
 
         const board = visibleBoard(page);
@@ -125,7 +120,8 @@ test.describe('JobCard Responsive Behavior', () => {
             if (width < 640) {
                 const moveButton = footer.getByRole('button', { name: DE.board.moveTo });
                 await expect(moveButton.getByText('Verschieben', { exact: true })).toBeVisible();
-                await expect(moveButton.locator('svg')).toBeVisible();
+                await expect(moveButton.locator('svg')).toHaveCount(0);
+                await expect(footer.getByRole('button', { name: /^→/ })).toHaveText(/^→ .+/);
             }
         }
     });
@@ -146,26 +142,63 @@ test.describe('JobCard Responsive Behavior', () => {
         await expect(updatedAt).toBeVisible();
     });
 
-    test('tags live behind the view layer and expand on wide screens', async ({ page }) => {
-        await page.setViewportSize({ width: 375, height: 667 });
-        await ensureCardsVisible(page);
-
-        const board = visibleBoard(page);
-        let taggedCard = board.locator('.job-card').filter({ has: page.locator('span.bg-emerald-50').first() }).first();
-        if (await taggedCard.count() === 0) {
-            await createJobWithNotes(page, `Responsive Tag ${Date.now()}`);
-            taggedCard = board.locator('.job-card').filter({ has: page.locator('span.bg-emerald-50').first() }).first();
+    test('salary and remote tags stay visible at every width', async ({ page }) => {
+        const card = await createJobWithNotes(page, `Responsive Tag ${Date.now()}`);
+        for (const width of [375, 768, 1600]) {
+            await page.setViewportSize({ width, height: 900 });
+            for (const label of ['100k', 'Remote']) {
+                const tag = card.getByText(label, { exact: true });
+                await expect(tag).toBeVisible();
+                await expect(tag).toHaveCSS('text-transform', 'uppercase');
+                await expect(tag).toHaveCSS('letter-spacing', '0.55px');
+            }
         }
-        const tag = taggedCard.locator('span.font-bold.uppercase').first();
-
-        // Salary/remote tags are hidden at rest below the 2xl dossier layer
-        await expect(tag).toBeHidden();
-
-        // The tags expand with the dossier on 2xl screens
-        await page.setViewportSize({ width: 1600, height: 1000 });
-        await page.waitForTimeout(300);
-        await expect(tag).toBeVisible();
-        const className = await tag.getAttribute('class');
-        expect(className).toContain('text-[11px]');
     });
+
+    test('Move uses an anchored desktop dialog and a mobile sheet', async ({ page }) => {
+        for (const width of [1280, 390]) {
+            await page.setViewportSize({ width, height: 844 });
+            await ensureCardsVisible(page);
+            const trigger = visibleBoard(page).getByRole('button', { name: DE.board.moveTo }).first();
+            await trigger.click();
+            const panel = page.getByRole('dialog', { name: /Verschieben/ });
+            await expect(panel).toBeVisible();
+            const box = (await panel.boundingBox())!;
+            if (width >= 640) {
+                const anchor = (await trigger.boundingBox())!;
+                expect(box.x).toBeCloseTo(anchor.x + anchor.width + 8, 0);
+                await page.getByRole('heading', { level: 1 }).click();
+                await expect(panel).toBeHidden();
+                await trigger.click();
+            } else {
+                expect(box.y + box.height).toBeCloseTo(844, 0);
+            }
+            await page.keyboard.press('Escape');
+            await expect(panel).toBeHidden();
+        }
+    });
+});
+
+test('card shows the earliest upcoming scheduled round and localized quick advance', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: [{
+        id: 'one', company: 'Example', position: 'Developer', status: 'RESEARCH',
+        date_added: '2026-01-01', last_updated: '2026-01-01',
+    }] }));
+    const rounds = [
+        ['2099-12-03', 'scheduled'], ['2099-12-01', 'completed'],
+        ['2099-12-02', 'scheduled'], ['2001-01-01', 'scheduled'],
+    ];
+    await page.route('**/rest/v1/interview_rounds?*', route => route.fulfill({
+        json: rounds.map(([interview_date, status], id) => ({
+            id, job_id: 'one', interview_date, status, start_time: '10:30:00',
+        })),
+    }));
+    await navigateTo(page, '/');
+    const card = page.locator('.job-card');
+    await expect(card).toContainText('02.12.2099 10:30');
+    await expect(card.getByRole('button', { name: /^→/ })).toHaveText('→ ' + DE.board.columns[1]);
+    await selectLanguage(page, 'en');
+    await expect(card).toContainText('12/02/2099 10:30');
+    await expect(card.getByRole('button', { name: /^→/ })).toHaveText('→ To Apply');
 });
