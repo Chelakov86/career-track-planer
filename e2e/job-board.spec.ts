@@ -197,8 +197,9 @@ test.describe('Job Board', () => {
         test.skip(isMobile, 'Precise ordering is exercised on the desktop board');
 
         const board = page.locator('[data-testid="job-board"]').first();
-        const firstCompany = `Sort Earlier ${Date.now()}`;
-        const secondCompany = `Sort Later ${Date.now()}`;
+        const prefix = `Sort ${Date.now()}`;
+        const firstCompany = `${prefix} Earlier`;
+        const secondCompany = `${prefix} Later`;
 
         const createApplication = async (company: string) => {
             await page.getByRole('button', { name: DE.board.addJob }).click();
@@ -211,12 +212,14 @@ test.describe('Job Board', () => {
 
         await createApplication(firstCompany);
         await createApplication(secondCompany);
+        await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(prefix);
+        await expect(board.locator('.job-card')).toHaveCount(2);
 
         const firstCard = board.locator('.job-card').filter({ hasText: firstCompany }).first();
         await firstCard.getByRole('button', { name: DE.board.editJob }).click();
         await page.getByRole('textbox', { name: TRANSLATIONS.de.board.labels.notes, exact: true }).fill('Edited after the second application.');
         await page.getByRole('button', { name: DE.board.save }).click();
-        await page.waitForTimeout(1000);
+        await expect(page.getByRole('dialog')).toBeHidden();
 
         await page.getByTitle(DE.board.sort).first().click();
         await page.getByText('Aktualisiert (neueste)', { exact: true }).click();
