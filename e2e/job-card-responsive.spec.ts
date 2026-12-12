@@ -1,3 +1,4 @@
+import { TRANSLATIONS } from '../src/constants';
 import { test, expect } from '@playwright/test';
 import { DE, navigateTo, selectLanguage } from './helpers';
 
@@ -54,9 +55,9 @@ test.describe('JobCard Responsive Behavior', () => {
 
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('QA Engineer');
-        await page.getByRole('textbox', { name: DE.board.placeholders.salary, exact: true }).fill('100k');
-        await page.getByRole('textbox', { name: DE.board.placeholders.location, exact: true }).fill('Remote');
-        await page.getByRole('textbox', { name: DE.board.placeholders.notes, exact: true }).fill('This is a test note for responsive behavior verification.');
+        await page.getByRole('textbox', { name: TRANSLATIONS.de.board.labels.salary, exact: true }).fill('100k');
+        await page.getByRole('textbox', { name: TRANSLATIONS.de.board.labels.location, exact: true }).fill('Remote');
+        await page.getByRole('textbox', { name: TRANSLATIONS.de.board.labels.notes, exact: true }).fill('This is a test note for responsive behavior verification.');
         await page.getByRole('button', { name: DE.board.save }).click();
         await expect(page.getByRole('button', { name: DE.board.save })).toBeHidden();
         await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(company);

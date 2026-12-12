@@ -2,18 +2,17 @@ import { useEffect } from 'react';
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-export function useFocusTrap(containerRef: { current: HTMLElement | null }, active: boolean) {
+export function useFocusTrap(containerRef: { current: HTMLElement | null }, active: boolean, initialFocus?: { current: HTMLElement | null }) {
     useEffect(() => {
         const container = containerRef.current;
         if (!active || !container) return;
 
         const previouslyFocused = document.activeElement as HTMLElement | null;
 
-        const getFocusable = () => Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE));
-        const first = () => getFocusable()[0];
-        const last = () => getFocusable()[getFocusable().length - 1];
+        const getFocusable = () => Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
+            .filter(el => !el.matches(':disabled'));
 
-        first()?.focus();
+        (initialFocus?.current ?? getFocusable()[0])?.focus();
 
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key !== 'Tab') return;
@@ -35,5 +34,5 @@ export function useFocusTrap(containerRef: { current: HTMLElement | null }, acti
             container.removeEventListener('keydown', onKeyDown);
             previouslyFocused?.focus?.();
         };
-    }, [active, containerRef]);
+    }, [active, containerRef, initialFocus]);
 }

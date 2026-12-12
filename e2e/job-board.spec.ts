@@ -1,3 +1,4 @@
+import { TRANSLATIONS } from '../src/constants';
 import { test, expect } from '@playwright/test';
 import { DE, navigateTo } from './helpers';
 
@@ -213,7 +214,7 @@ test.describe('Job Board', () => {
 
         const firstCard = board.locator('.job-card').filter({ hasText: firstCompany }).first();
         await firstCard.getByRole('button', { name: DE.board.editJob }).click();
-        await page.getByRole('textbox', { name: DE.board.placeholders.notes, exact: true }).fill('Edited after the second application.');
+        await page.getByRole('textbox', { name: TRANSLATIONS.de.board.labels.notes, exact: true }).fill('Edited after the second application.');
         await page.getByRole('button', { name: DE.board.save }).click();
         await page.waitForTimeout(1000);
 
