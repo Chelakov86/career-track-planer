@@ -127,6 +127,8 @@ const AppContent: React.FC = () => {
           element={
             <Dashboard
               jobs={jobs}
+              jobsLoading={loading}
+              jobsError={loadFailed}
               events={applicationEvents}
               eventsLoading={loading || applicationEventsLoading}
               eventsError={loadFailed || Boolean(applicationEventsError)}
