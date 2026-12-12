@@ -102,6 +102,8 @@ export function getTimelineEventTheme(
       return APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY];
     case 'job_applied':
       return APPLICATION_STATUS_THEME[ApplicationStatus.APPLIED];
+    case 'job_offer':
+      return APPLICATION_STATUS_THEME[ApplicationStatus.OFFER];
     case 'job_rejected':
       return APPLICATION_STATUS_THEME[ApplicationStatus.REJECTED];
     case 'interview_scheduled':

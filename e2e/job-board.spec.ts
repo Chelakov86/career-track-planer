@@ -1,3 +1,4 @@
+import { rangeHeaders } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 import { test, expect } from '@playwright/test';
 import { DE, navigateTo } from './helpers';
@@ -343,7 +344,7 @@ test('desktop board fills the shell and pages each status after filtering', asyn
         if (route.request().method() === 'PATCH') {
             return route.fulfill({ json: { updated_at: new Date().toISOString() } });
         }
-        return route.fulfill({ json: jobs });
+        return route.fulfill({ headers: rangeHeaders(jobs.length), json: jobs });
     });
     await navigateTo(page, '/');
     const research = page.locator('#column-RESEARCH');
@@ -378,7 +379,7 @@ test('Move closes when scrolling hides its trigger on either axis', async ({ pag
         id: String(i), company: `Example ${i}`, position: 'Developer', status: 'RESEARCH',
         date_added: '2026-01-01', last_updated: '2026-01-01',
     }));
-    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: jobs }));
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ headers: rangeHeaders(jobs.length), json: jobs }));
     await navigateTo(page, '/');
     const column = page.locator('#column-RESEARCH');
     const trigger = column.getByRole('button', { name: DE.board.moveTo }).first();

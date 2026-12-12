@@ -1,3 +1,4 @@
+import { rangeHeaders } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 import { test, expect } from '@playwright/test';
 import { DE, navigateTo, selectLanguage } from './helpers';
@@ -182,7 +183,7 @@ test.describe('JobCard Responsive Behavior', () => {
 
 test('card shows the earliest upcoming scheduled round and localized quick advance', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: [{
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ headers: rangeHeaders(1), json: [{
         id: 'one', company: 'Example', position: 'Developer', status: 'RESEARCH',
         date_added: '2026-01-01', last_updated: '2026-01-01',
     }] }));
@@ -191,6 +192,7 @@ test('card shows the earliest upcoming scheduled round and localized quick advan
         ['2099-12-02', 'scheduled'], ['2001-01-01', 'scheduled'],
     ];
     await page.route('**/rest/v1/interview_rounds?*', route => route.fulfill({
+        headers: rangeHeaders(rounds.length),
         json: rounds.map(([interview_date, status], id) => ({
             id, job_id: 'one', interview_date, status, start_time: '10:30:00',
         })),

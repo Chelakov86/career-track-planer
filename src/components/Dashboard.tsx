@@ -24,7 +24,8 @@ import {
   resolvePeriod,
 } from '../lib/analytics';
 import { formatLocalizedDateOnly, getMillisecondsUntilNextLocalMidnight } from '../lib/date';
-import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
+import { useActivity } from '../hooks/useActivity';
+import { APPLICATION_STATUS_THEME, getTimelineEventTheme } from '../lib/statusTheme';
 import { useTheme } from '../contexts/ThemeContext';
 import { AnalyticsJobList, ActivityType } from './AnalyticsJobList';
 import { JobModal } from './JobModal';
@@ -33,7 +34,7 @@ interface DashboardProps {
   jobs: JobApplication[];
   events: ApplicationEvent[];
   eventsLoading: boolean;
-  eventsError: string | null;
+  eventsError: boolean;
   language: Language;
 }
 
@@ -156,33 +157,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
     boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
   };
 
-  // Recent activity feed
-  const recentActivity = useMemo(() => {
-    const recentEvents: { id: string; description: string; date: string; type: string }[] = [];
-
-    jobs.forEach(job => {
-      recentEvents.push({
-        id: `job-${job.id}`,
-        description: formatPositionAtCompany(job.position, job.company, language),
-        date: job.dateAdded,
-        type: 'job_added',
-      });
-
-      if (job.interviewRounds) {
-        job.interviewRounds.forEach(round => {
-          recentEvents.push({
-            id: `interview-${round.id}`,
-            description: `${round.roundName} - ${job.company}`,
-            date: round.interviewDate,
-            type: round.status === 'completed' ? 'interview_completed' : 'interview_scheduled',
-          });
-        });
-      }
-    });
-
-    return recentEvents.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
-  }, [jobs, language]);
-
+  const { history } = useActivity(jobs, events);
+  const recentActivity = history.slice(0, 5).map(({ id, type, job, date, event, round }) => ({
+    id, date,
+    dot: getTimelineEventTheme(type, event?.toStatus).dot,
+    description: round
+      ? `${round.roundName} · ${t.interviewRound.statuses[round.status]} · ${job.company}`
+      : `${formatPositionAtCompany(job.position, job.company, language)} · ${t.board.status[event.toStatus]}`,
+  }));
   const periodPresetLabels: Record<PeriodPreset, string> = {
     this_week: t.dashboard.periodPresets.thisWeek,
     last_4_weeks: t.dashboard.periodPresets.last4Weeks,
@@ -343,7 +325,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             {!eventsLoading && eventsError && (
               <div className="mt-3 text-sm text-red-500 dark:text-red-400" role="alert">{t.dashboard.analyticsError}</div>
             )}
-            {!eventsLoading && (
+            {!eventsLoading && !eventsError && (
               <>
                 <div
                   className="h-[245px] mt-2"
@@ -486,17 +468,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700">
           <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.recentActivity}</h2>
-          {recentActivity.length === 0 ? (
+          {eventsLoading || eventsError ? (
+            <p className="text-sm">{eventsLoading ? t.dashboard.loadingAnalytics : t.dashboard.analyticsError}</p>
+          ) : recentActivity.length === 0 ? (
             <p className="text-sm text-gray-500 dark:text-slate-400">{t.dashboard.noActivity}</p>
           ) : (
             <div className="space-y-3">
               {recentActivity.map(event => (
                 <div key={event.id} className="flex items-center gap-3">
-                  <div className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                    event.type === 'job_added' ? APPLICATION_STATUS_THEME[ApplicationStatus.TO_APPLY].dot :
-                      event.type === 'interview_scheduled' ? APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].dot :
-                        APPLICATION_STATUS_THEME[ApplicationStatus.OFFER].dot
-                    }`} />
+                  <div className={`w-2 h-2 rounded-full flex-shrink-0 ${event.dot}`} />
                   <p className="text-sm text-gray-700 dark:text-gray-300 flex-1 truncate">{event.description}</p>
                   <span className="text-xs text-gray-500 dark:text-slate-400 flex-shrink-0">{formatLocalizedDateOnly(event.date, language) || event.date}</span>
                 </div>

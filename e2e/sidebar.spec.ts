@@ -1,3 +1,4 @@
+import { rangeHeaders } from './mockSupabase';
 import { test, expect, request, Page } from '@playwright/test';
 
 // Exercise the real app and routing without credentials or writes to a live project.
@@ -69,6 +70,7 @@ test.beforeEach(async ({ page }) => {
     }));
     await page.route('**/rest/v1/**', route => route.fulfill({
         contentType: 'application/json',
+        headers: rangeHeaders(new URL(route.request().url()).pathname.endsWith('/jobs') ? 1 : 0),
         body: JSON.stringify(new URL(route.request().url()).pathname.endsWith('/jobs') ? [{
             id: '00000000-0000-4000-8000-000000000001',
             company: 'Beispiel GmbH', position: 'Projektmanager', status: 'RESEARCH',

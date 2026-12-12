@@ -1,329 +1,189 @@
-import { useState, useMemo } from 'react';
-import { Clock, Briefcase, Calendar, CheckCircle, MessageCircle, Search, Send, XCircle } from 'lucide-react';
-import { JobApplication, Language, TimelineEvent, TimelineEventType, ApplicationStatus } from '../types';
-import { TRANSLATIONS, formatPositionAtCompany } from '../constants';
+import { useState } from 'react';
+import { Calendar, ChevronDown, Search } from 'lucide-react';
+import { ApplicationEvent, ApplicationStatus, JobApplication, Language, TimelineEventType } from '../types';
+import { TRANSLATIONS } from '../constants';
+import { useActivity } from '../hooks/useActivity';
+import { Activity } from '../lib/activity';
+import { bucketKey } from '../lib/analytics';
 import { getGoogleCalendarUrl } from '../lib/calendar';
-import { formatLocalizedLongDate } from '../lib/date';
+import { formatLocalDate, formatLocalizedDateOnly } from '../lib/date';
 import { APPLICATION_STATUS_THEME, getTimelineEventTheme } from '../lib/statusTheme';
+import { JobModal } from './JobModal';
 
 interface TimelineViewProps {
   jobs: JobApplication[];
+  events: ApplicationEvent[];
   language: Language;
+  loading: boolean;
+  failed: boolean;
 }
 
-export const TimelineView = ({ jobs, language }: TimelineViewProps) => {
+const PAGE_SIZE = 50;
+const focus = 'focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary';
+
+function ActivityRow({ item, language, open }: {
+  item: Activity;
+  language: Language;
+  open: (job: JobApplication) => void;
+}) {
+  const { event, round, job, date, type } = item;
   const t = TRANSLATIONS[language];
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedEventTypes, setSelectedEventTypes] = useState<TimelineEventType[]>([]);
-
-  // Build timeline events from jobs data
-  const timelineEvents = useMemo(() => {
-    const events: TimelineEvent[] = [];
-
-    jobs.forEach(job => {
-      // Job added event
-      events.push({
-        id: `job-${job.id}-added`,
-        jobId: job.id,
-        company: job.company,
-        position: job.position,
-        eventType: 'job_added',
-        eventDate: job.dateAdded,
-        description: formatPositionAtCompany(job.position, job.company, language),
-        metadata: {}
-      });
-
-      // Job applied event
-      if (
-        job.status === ApplicationStatus.APPLIED ||
-        job.status === ApplicationStatus.INTERVIEW ||
-        job.status === ApplicationStatus.OFFER ||
-        job.status === ApplicationStatus.REJECTED
-      ) {
-        const appliedDate = job.status === ApplicationStatus.APPLIED ? job.lastUpdated : job.dateAdded;
-        events.push({
-          id: `job-${job.id}-applied`,
-          jobId: job.id,
-          company: job.company,
-          position: job.position,
-          eventType: 'job_applied',
-          eventDate: appliedDate,
-          description: formatPositionAtCompany(job.position, job.company, language),
-          metadata: { newStatus: ApplicationStatus.APPLIED }
-        });
-      }
-
-      // Job rejected event
-      if (job.status === ApplicationStatus.REJECTED) {
-        events.push({
-          id: `job-${job.id}-rejected`,
-          jobId: job.id,
-          company: job.company,
-          position: job.position,
-          eventType: 'job_rejected',
-          eventDate: job.lastUpdated,
-          description: formatPositionAtCompany(job.position, job.company, language),
-          metadata: { newStatus: ApplicationStatus.REJECTED }
-        });
-      }
-
-      // Interview events
-      if (job.interviewRounds && job.interviewRounds.length > 0) {
-        job.interviewRounds.forEach(round => {
-          let eventType: TimelineEventType;
-          if (round.status === 'scheduled') {
-            eventType = 'interview_scheduled';
-          } else if (round.status === 'completed') {
-            eventType = 'interview_completed';
-          } else {
-            eventType = 'interview_feedback';
-          }
-
-          events.push({
-            id: `interview-${round.id}`,
-            jobId: job.id,
-            company: job.company,
-            position: job.position,
-            eventType,
-            eventDate: round.interviewDate,
-            description: `${round.roundName} - ${job.company}`,
-            metadata: { interviewRound: round }
-          });
-        });
-      }
-    });
-
-    return events;
-  }, [jobs, language]);
-
-  // Filter and sort events
-  const filteredEvents = useMemo(() => {
-    let filtered = timelineEvents;
-
-    // Filter by search query
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(event =>
-        event.company.toLowerCase().includes(query) ||
-        event.position.toLowerCase().includes(query) ||
-        event.description.toLowerCase().includes(query)
-      );
-    }
-
-    // Filter by event types
-    if (selectedEventTypes.length > 0) {
-      filtered = filtered.filter(event => selectedEventTypes.includes(event.eventType));
-    }
-
-    // Sort by date (newest first), then by time (earliest first within same day)
-    return filtered.sort((a, b) => {
-      // First sort by date (newest first)
-      const dateCompare = b.eventDate.localeCompare(a.eventDate);
-      if (dateCompare !== 0) return dateCompare;
-
-      // If same date, sort by start time (earliest first)
-      const aTime = a.metadata?.interviewRound?.startTime || '99:99';
-      const bTime = b.metadata?.interviewRound?.startTime || '99:99';
-      return aTime.localeCompare(bTime);
-    });
-  }, [timelineEvents, searchQuery, selectedEventTypes]);
-
-  // Group events by date
-  const groupedEvents = useMemo(() => {
-    const groups: { [date: string]: TimelineEvent[] } = {};
-    filteredEvents.forEach(event => {
-      if (!groups[event.eventDate]) {
-        groups[event.eventDate] = [];
-      }
-      groups[event.eventDate].push(event);
-    });
-    return groups;
-  }, [filteredEvents]);
-
-  const eventTypeOptions: { type: TimelineEventType; label: string }[] = [
-    { type: 'job_added', label: t.timeline.eventTypes.jobAdded },
-    { type: 'job_applied', label: t.timeline.eventTypes.jobApplied },
-    { type: 'job_rejected', label: t.timeline.eventTypes.jobRejected },
-    { type: 'interview_scheduled', label: t.timeline.eventTypes.interviewScheduled },
-    { type: 'interview_completed', label: t.timeline.eventTypes.interviewCompleted },
-    { type: 'interview_feedback', label: t.timeline.eventTypes.awaitingFeedback }
-  ];
-
-  const toggleEventType = (type: TimelineEventType) => {
-    setSelectedEventTypes(prev =>
-      prev.includes(type) ? prev.filter(t => t !== type) : [...prev, type]
-    );
-  };
-
-  const getEventIcon = (type: TimelineEventType) => {
-    switch (type) {
-      case 'job_added':
-        return <Briefcase className="w-4 h-4" />;
-      case 'job_applied':
-        return <Send className="w-4 h-4" />;
-      case 'interview_scheduled':
-        return <Calendar className="w-4 h-4" />;
-      case 'interview_completed':
-        return <CheckCircle className="w-4 h-4" />;
-      case 'interview_feedback':
-        return <MessageCircle className="w-4 h-4" />;
-      case 'job_rejected':
-        return <XCircle className="w-4 h-4" />;
-      default:
-        return <Clock className="w-4 h-4" />;
-    }
-  };
-
-  const getEventLabel = (type: TimelineEventType) => {
-    switch (type) {
-      case 'job_added': return t.timeline.eventTypes.jobAdded;
-      case 'job_applied': return t.timeline.eventTypes.jobApplied;
-      case 'interview_scheduled': return t.timeline.eventTypes.interviewScheduled;
-      case 'interview_completed': return t.timeline.eventTypes.interviewCompleted;
-      case 'interview_feedback': return t.timeline.eventTypes.awaitingFeedback;
-      case 'job_rejected': return t.timeline.eventTypes.jobRejected;
-      default: return '';
-    }
-  };
-
-  const formatDate = (dateStr: string) => {
-    return formatLocalizedLongDate(dateStr, language) || dateStr;
-  };
-
-  const formatTime = (timeStr: string) => {
-    // Remove seconds from time (e.g., "11:30:00" -> "11:30")
-    return timeStr.substring(0, 5);
-  };
+  const theme = getTimelineEventTheme(type, event?.toStatus);
+  const pill = 'rounded-full border px-2 py-0.5 text-xs font-medium';
+  const status = (value: ApplicationStatus) => (
+    <span className={`${pill} ${APPLICATION_STATUS_THEME[value].pill}`}>{t.board.status[value]}</span>
+  );
 
   return (
-    <div className="flex-1 p-4 md:p-6 overflow-y-auto">
-      <div className="max-w-4xl mx-auto">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800 dark:text-white">{t.timeline.title}</h1>
-            <p className="text-gray-600 dark:text-gray-400 text-sm">
-              {t.timeline.eventCount.replace('{count}', String(filteredEvents.length))}
-            </p>
-          </div>
-          <div className="relative w-full sm:w-64">
-            <Search aria-hidden="true" className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.board.filters.searchPlaceholder}
-              aria-label={t.board.filters.search}
-              className="w-full pl-9 pr-4 py-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent"
-            />
-          </div>
-        </div>
-
-        {/* Filters */}
-        <div className="flex flex-wrap items-center gap-2 mb-6">
-          {eventTypeOptions.map(option => (
-            <button
-              key={option.type}
-              onClick={() => toggleEventType(option.type)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
-                selectedEventTypes.includes(option.type)
-                  ? 'bg-primary text-white border-primary'
-                  : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-slate-700 hover:border-primary/50'
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-          {selectedEventTypes.length > 0 && (
-            <button
-              onClick={() => setSelectedEventTypes([])}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-            >
-              {t.board.filters.clearAll}
-            </button>
-          )}
-        </div>
-
-        {/* Timeline */}
-        {Object.keys(groupedEvents).length === 0 ? (
-          <div className="text-center py-12">
-            <Clock className="w-10 h-10 text-gray-300 dark:text-slate-600 mx-auto mb-3" />
-            <p className="text-gray-500 dark:text-gray-400">{t.timeline.noEvents}</p>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            {Object.keys(groupedEvents).map(date => (
-              <div key={date}>
-                {/* Date Header */}
-                <div className="sticky top-0 z-10 bg-background-light dark:bg-background-dark py-2 mb-3">
-                  <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                    {formatDate(date)}
-                  </h2>
-                </div>
-
-                {/* Events for this date */}
-                <div className="space-y-3">
-                  {groupedEvents[date].map(event => {
-                    const eventTheme = getTimelineEventTheme(event.eventType, event.metadata?.newStatus);
-                    return (
-                    <div
-                      key={event.id}
-                      className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-4 hover:shadow-sm transition-shadow"
-                    >
-                      <div className="flex items-start gap-3">
-                        {/* Icon badge */}
-                        <div className={`flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center ${eventTheme.iconBadge}`}>
-                          {getEventIcon(event.eventType)}
-                        </div>
-                        {/* Content */}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-semibold text-sm text-gray-900 dark:text-white">{event.description}</p>
-                            <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${eventTheme.pill}`}>
-                              {getEventLabel(event.eventType)}
-                            </span>
-                          </div>
-
-                          {/* Time Range */}
-                          {event.metadata?.interviewRound?.startTime && event.metadata?.interviewRound?.endTime && (
-                            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1 flex items-center gap-1.5">
-                              <Clock className="w-3.5 h-3.5" />
-                              {formatTime(event.metadata.interviewRound.startTime)} - {formatTime(event.metadata.interviewRound.endTime)}
-                            </p>
-                          )}
-
-                          {/* Notes */}
-                          {event.metadata?.interviewRound?.notes && (
-                            <p className="text-sm text-gray-500 dark:text-gray-400 mt-2 italic">
-                              {event.metadata.interviewRound.notes}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Calendar button for scheduled interviews */}
-                        {event.eventType === 'interview_scheduled' && event.metadata?.interviewRound && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const url = getGoogleCalendarUrl(event.metadata!.interviewRound!);
-                              window.open(url, '_blank');
-                            }}
-                            className={`flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border rounded-lg hover:opacity-80 transition-opacity ${APPLICATION_STATUS_THEME[ApplicationStatus.INTERVIEW].pill}`}
-                          >
-                            <Calendar className="w-3.5 h-3.5" />
-                            {t.interviewRound.addToCalendar}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+    <>
+      <span className={`absolute -left-1.5 top-6 w-3 h-3 rounded-full ring-4 ring-background-light dark:ring-background-dark ${theme.dot}`} />
+      <div className="flex items-center rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary dark:hover:border-primary">
+        <button data-testid="activity-row" className={`flex-1 min-w-0 text-left p-4 rounded-xl [overflow-wrap:anywhere] ${focus}`}
+          onClick={e => {
+            e.currentTarget.focus({ preventScroll: true });
+            open(job);
+          }}>
+          <span className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
+            <span className="font-bold">{job.company}</span>
+            <time dateTime={date} className="text-xs tabular-nums text-gray-600 dark:text-slate-400">
+              {event?.backfilled && <span className="mr-2">{t.timeline.approximate}</span>}
+              {formatLocalizedDateOnly(date, language)} {round?.startTime?.slice(0, 5)}
+            </time>
+          </span>
+          <span className="block text-gray-600 dark:text-slate-300">{job.position}</span>
+          <span className="mt-2 flex flex-wrap items-center gap-2">
+            {event ? <>
+              {event.fromStatus === null ? t.timeline.eventTypes.jobAdded : <>{status(event.fromStatus)} →</>}
+              {status(event.toStatus)}
+            </> : <>
+              <span className={`${pill} ${theme.pill}`}>{t.interviewRound.statuses[round.status]}</span>
+              {round.roundName}
+            </>}
+          </span>
+        </button>
+        {round?.status === 'scheduled' && (
+          <a className={`p-3 mr-1 rounded-lg text-primary dark:text-blue-400 ${focus}`}
+            href={getGoogleCalendarUrl(round)} target="_blank" rel="noopener noreferrer"
+            aria-label={t.interviewRound.addToCalendar} title={t.interviewRound.addToCalendar}>
+            <Calendar size={20} />
+          </a>
         )}
       </div>
+    </>
+  );
+}
+
+export function TimelineView({ jobs, events, language, loading, failed }: TimelineViewProps) {
+  const t = TRANSLATIONS[language];
+  const labels = t.timeline;
+  const types = labels.eventTypes;
+  const filters: Record<TimelineEventType, string> = {
+    job_added: types.jobAdded,
+    job_applied: types.jobApplied,
+    job_offer: t.board.status.OFFER,
+    job_rejected: types.jobRejected,
+    status_changed: types.statusChanged,
+    interview_scheduled: types.interviewScheduled,
+    interview_completed: types.interviewCompleted,
+    interview_feedback: types.awaitingFeedback,
+  };
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<TimelineEventType[]>([]);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [viewing, setViewing] = useState<JobApplication | null>(null);
+  const { upcoming, history, now } = useActivity(jobs, events);
+  const search = query.trim().toLocaleLowerCase(language);
+  const counts = new Map<TimelineEventType, number>();
+  const matching = [...upcoming, ...history].filter(({ job, type }) => {
+    if (search && ![job.position, job.company].some(value => value.toLocaleLowerCase(language).includes(search))) return false;
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+    return true;
+  });
+  const results = matching.filter(item => !selected.length || selected.includes(item.type));
+  const today = formatLocalDate(now);
+  const monday = bucketKey(today, 'week');
+  const pinned = new Set(upcoming);
+  const groups = new Map<string, Activity[]>();
+  for (const item of results.slice(0, limit)) {
+    const key = pinned.has(item) ? 'upcoming' : item.date === today ? 'today'
+      : item.date >= monday && item.date < today ? 'week' : item.date.slice(0, 7);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  function jump() {
+    const key = groups.has('today') ? 'today' : [...groups.keys()].find(k => k !== 'upcoming') ?? 'upcoming';
+    setCollapsed(previous => previous.filter(k => k !== key));
+    const heading = document.getElementById('heading-' + key);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: 'start' });
+  }
+
+  function chip(type: TimelineEventType | null) {
+    const active = type ? selected.includes(type) : !selected.length;
+    return (
+      <button key={type ?? 'all'} aria-pressed={active} onClick={() => {
+        setSelected(!type ? [] : active ? selected.filter(value => value !== type) : [...selected, type]);
+        setLimit(PAGE_SIZE);
+      }} className={`shrink-0 flex items-center gap-2 rounded-full px-3 py-2 text-xs font-semibold ${focus} ${active
+        ? 'bg-primary text-white' : 'bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 hover:border-primary'}`}>
+        {type ? filters[type] : labels.allEvents}
+        <span className="tabular-nums rounded-full px-1.5 bg-black/10 dark:bg-white/10">{type ? counts.get(type) ?? 0 : matching.length}</span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="max-w-4xl mx-auto pb-10 text-sm text-gray-900 dark:text-white">
+      <div className="flex flex-wrap gap-4 items-center justify-between mb-4">
+        <h1 className="text-2xl font-bold">{labels.title}</h1>
+        <label className="relative w-full lg:w-80">
+          <Search size={16} className="absolute left-3 top-3 text-gray-500 dark:text-slate-400" />
+          <input value={query} aria-label={t.board.filters.search} placeholder={labels.search}
+            onChange={e => { setQuery(e.target.value); setLimit(PAGE_SIZE); }}
+            className={`h-10 w-full pl-10 pr-3 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 ${focus}`} />
+        </label>
+      </div>
+      {loading ? <p role="status">{labels.loading}</p> : failed ? <p role="alert">{labels.error}</p> : <>
+        <div role="group" aria-label={labels.filters} className="flex gap-2 p-1 overflow-x-auto md:flex-wrap">
+          {chip(null)}
+          {(Object.keys(filters) as TimelineEventType[]).map(chip)}
+        </div>
+        <div className="flex justify-between items-center py-4">
+          <span role="status" className="text-gray-600 dark:text-slate-400">
+            {results.length ? labels.eventCount.replace('{count}', String(results.length))
+              : query.trim() || selected.length ? labels.noMatches : labels.noEvents}
+          </span>
+          {!!results.length && <button className={`font-semibold text-primary dark:text-blue-400 py-2 ${focus}`} onClick={jump}>{labels.jump}</button>}
+        </div>
+        {[...groups].map(([key, items]) => {
+          const expanded = !collapsed.includes(key);
+          const title = key === 'today' || key === 'week' || key === 'upcoming' ? labels[key]
+            : new Date(key + '-01T00:00:00').toLocaleDateString(language, { month: 'long', year: 'numeric' });
+          return (
+            <section key={key} className="mb-5">
+              <h2>
+                <button id={'heading-' + key} aria-expanded={expanded} aria-controls={'group-' + key}
+                  className={`flex items-center gap-2 py-2 text-lg font-bold scroll-mt-4 ${focus}`}
+                  onClick={() => setCollapsed(expanded ? [...collapsed, key] : collapsed.filter(k => k !== key))}>
+                  <ChevronDown size={18} className={expanded ? '' : '-rotate-90'} />{title}
+                </button>
+              </h2>
+              <ul id={'group-' + key} hidden={!expanded} className="ml-2 border-l-2 border-gray-300 dark:border-slate-700">
+                {items.map(item => (
+                  <li key={item.id} className="relative pl-5 py-1.5">
+                    <ActivityRow item={item} language={language} open={setViewing} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+        {limit < results.length && <button onClick={() => setLimit(limit + PAGE_SIZE)}
+          className={`block mx-auto px-5 py-3 bg-primary text-white font-semibold rounded-lg ${focus}`}>{labels.more}</button>}
+      </>}
+      {viewing && <JobModal initialData={viewing} language={language} mode="view" onSave={() => {}} onCancel={() => setViewing(null)} />}
     </div>
   );
-};
+}

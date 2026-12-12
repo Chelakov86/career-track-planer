@@ -13,8 +13,8 @@ import { useApplicationEvents } from './hooks/useApplicationEvents';
 import { getSchedule } from './constants';
 import { Language } from './types';
 
-// Routes that consume the Event Log (extend when Timeline migrates to it).
-const EVENT_LOG_ROUTES = new Set(['/stats']);
+// Routes that consume the Event Log.
+const EVENT_LOG_ROUTES = new Set(['/stats', '/timeline']);
 const LANGUAGE_STORAGE_KEY = 'career_track_language';
 
 const readStoredLanguage = (): Language => {
@@ -38,6 +38,7 @@ const AppContent: React.FC = () => {
   const {
     jobs,
     jobsRevision,
+    loadFailed,
     addJob,
     editJob,
     updateStatus,
@@ -104,6 +105,9 @@ const AppContent: React.FC = () => {
           path="/timeline"
           element={
             <TimelineView
+              events={applicationEvents}
+              loading={loading || applicationEventsLoading}
+              failed={loadFailed || Boolean(applicationEventsError)}
               jobs={jobs}
               language={language}
             />
@@ -124,8 +128,8 @@ const AppContent: React.FC = () => {
             <Dashboard
               jobs={jobs}
               events={applicationEvents}
-              eventsLoading={applicationEventsLoading}
-              eventsError={applicationEventsError}
+              eventsLoading={loading || applicationEventsLoading}
+              eventsError={loadFailed || Boolean(applicationEventsError)}
               language={language}
             />
           }
