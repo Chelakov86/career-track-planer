@@ -131,7 +131,7 @@ export const InterviewRoundItem: React.FC<InterviewRoundItemProps> = ({ round, l
             <button
               type="button"
               onClick={addToCalendar}
-              className="flex items-center gap-1 text-xs px-2 py-1 border border-primary/50 text-primary dark:text-blue-300 dark:border-blue-400/60 rounded hover:bg-primary/10 transition-colors"
+              className="flex items-center gap-1 text-sm font-medium px-2 py-1 rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors"
             >
               <Calendar className="w-3 h-3" />
               {t.interviewRound.addToCalendar}

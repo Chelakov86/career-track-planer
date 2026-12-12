@@ -24,7 +24,7 @@ async function openModal(page: Page, language: 'de' | 'en', mode: 'create' | 'vi
                 initialData: '${mode}' === 'create' ? {} :
                     { id: 'existing', company: 'Example', position: 'Developer', status: '${mode === 'edit' ? 'INTERVIEW' : 'APPLIED'}' },
                 language: '${language}', mode, onEdit: () => render('edit'),
-                onSave: data => root.render(JSON.stringify(data)), onCancel: () => root.render('closed'),
+                onSave: data => window.saveJob ? window.saveJob(data) : root.render(JSON.stringify(data)), onCancel: () => root.render('closed'),
             }));
             render('${mode}' === 'view' ? 'view' : 'edit');
         `,
@@ -70,6 +70,7 @@ for (const language of ['de', 'en'] as const) {
             await page.keyboard.press('Escape');
             await expect(prompt).toBeHidden();
             await expect(notes).toHaveValue('draft');
+            await expect(page.getByRole('dialog').locator(':focus')).toHaveCount(1);
         }
         await page.keyboard.press('Escape');
         await prompt.getByText(modal.discard, { exact: true }).click();
@@ -91,8 +92,33 @@ for (const language of ['de', 'en'] as const) {
         await openModal(page, language, 'view');
         await expect(page.getByText('—', { exact: true })).toHaveCount(4);
         await page.getByRole('button', { name: board.edit, exact: true }).click();
-        await expect(page.getByLabel(board.labels.notes)).toBeVisible();
+        await expect(page.getByRole('textbox', { name: board.placeholders.company, exact: true })).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(page.locator('#root')).toHaveText('closed');
     });
 }
+
+test('pending save prevents duplicate submissions, changes and dismissal until the request settles', async ({ page }) => {
+    await openModal(page, 'en', 'edit');
+    await page.evaluate(() => {
+        Object.assign(window, {
+            saveJob: () => new Promise<void>(resolve => {
+                document.body.appendChild(document.createElement('span')).className = 'save-call';
+                window.addEventListener('finish-save', () => resolve(), { once: true });
+            }),
+        });
+    });
+    const company = page.getByRole('textbox', { name: 'Company', exact: true });
+    await company.fill('Updated');
+    await company.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.save-call')).toHaveCount(1);
+    await expect(company).not.toBeEditable();
+    await page.keyboard.press('Escape');
+    await page.mouse.click(4, 4);
+    await expect(page.getByRole('dialog', { name: TRANSLATIONS.en.board.editJob })).toBeVisible();
+    await expect(page.locator('dialog')).toBeHidden();
+    await page.evaluate(() => window.dispatchEvent(new Event('finish-save')));
+    await expect(company).toBeEditable();
+    await expect(company).toHaveValue('Updated');
+});

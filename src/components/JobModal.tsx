@@ -43,11 +43,12 @@ export const JobModal: React.FC<JobModalProps> = ({
         return `https://${url}`;
     };
 
+    const [saving, setSaving] = useState(false);
     const [formData, setFormData] = useState(initialData);
     const dialogRef = useRef<HTMLDivElement>(null);
     const discardRef = useRef<HTMLDialogElement>(null);
     const companyRef = useRef<HTMLInputElement>(null);
-    useFocusTrap(dialogRef, true, formData.id ? undefined : companyRef);
+    useFocusTrap(dialogRef, true, mode === 'edit' ? companyRef : undefined);
     const t = TRANSLATIONS[language];
     const columns = Object.values(ApplicationStatus);
     const currentStatus = formData.status || ApplicationStatus.RESEARCH;
@@ -71,9 +72,10 @@ export const JobModal: React.FC<JobModalProps> = ({
             .some(key => (formData[key] ?? '') !== (initialData[key] ?? ''))
     );
     const requestClose = useCallback(() => {
+        if (saving) return;
         if (dirty) discardRef.current?.showModal();
         else onCancel();
-    }, [dirty, onCancel]);
+    }, [dirty, onCancel, saving]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -88,9 +90,15 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     const company = formData.company?.trim();
     const position = formData.position?.trim();
-    const handleSave = (event: React.FormEvent) => {
+    const handleSave = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (company && position) onSave({ ...formData, company, position });
+        if (saving || !company || !position) return;
+        setSaving(true);
+        try {
+            await onSave({ ...formData, company, position });
+        } finally {
+            setSaving(false);
+        }
     };
 
     const handleAddRound = async (round: Omit<InterviewRound, 'id' | 'createdAt' | 'updatedAt'>) => {
@@ -111,9 +119,11 @@ export const JobModal: React.FC<JobModalProps> = ({
     const renderField = (label: string, value?: string) => (
         <div className="col-span-2">
             <div className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</div>
-            <div className="text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words">
-                {value?.trim() ? value : '—'}
-            </div>
+            {value?.trim() ? (
+                <div className="p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words">
+                    {value}
+                </div>
+            ) : <div className="text-sm text-gray-800 dark:text-gray-200">—</div>}
         </div>
     );
 
@@ -129,6 +139,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 <input
                     id={`job-${key}`}
                     ref={key === 'company' ? companyRef : undefined}
+                    readOnly={saving}
                     required={required}
                     placeholder={example}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
@@ -146,7 +157,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         return (
             <div>
                 <label htmlFor="job-status" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
-                <select id="job-status"
+                <select id="job-status" disabled={saving}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                     value={value}
                     onChange={e => onChange(e.target.value)}
@@ -163,7 +174,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         return (
             <div className="col-span-2">
                 <label htmlFor="job-notes" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
-                <textarea id="job-notes"
+                <textarea id="job-notes" readOnly={saving}
                     placeholder={placeholder}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all min-h-[80px]"
                     value={value}
@@ -175,6 +186,10 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     return (
         <div
+            onMouseDown={event => {
+                // Keep the active field as the return target for the discard dialog.
+                if (event.target === event.currentTarget) event.preventDefault();
+            }}
             onClick={event => {
                 if (event.target === event.currentTarget) requestClose();
             }}
@@ -195,12 +210,12 @@ export const JobModal: React.FC<JobModalProps> = ({
                     </button>
                 </div>
             </dialog>
-            <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="job-modal-title" className="bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-gray-200 dark:border-slate-700 w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+            <div ref={dialogRef} role="dialog" aria-busy={saving} aria-modal="true" aria-labelledby="job-modal-title" className="bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-gray-200 dark:border-slate-700 w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
                 <div className="p-4 border-b border-gray-200 dark:border-slate-800 flex justify-between items-center">
                     <h3 id="job-modal-title" className="font-bold text-gray-800 dark:text-white">
                         {mode === 'view' ? t.board.viewJob : (formData.id ? t.board.editJob : t.board.newOpp)}
                     </h3>
-                    <button onClick={requestClose} aria-label={t.board.closeDialog} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                    <button disabled={saving} onClick={requestClose} aria-label={t.board.closeDialog} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
                         <X className="w-5 h-5" />
                     </button>
                 </div>
@@ -227,7 +242,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 <div className="col-span-2">
                                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{t.board.labels.link}</label>
                                     {formData.link?.trim() ? (
-                                        <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm text-primary dark:text-blue-400 break-all">
+                                        <a href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 text-sm text-primary dark:text-blue-400 break-all">
                                             {formData.link}
                                             <ExternalLink className="w-4 h-4 shrink-0" />
                                         </a>
@@ -320,6 +335,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <div className="flex gap-2">
                                             <input
                                                 id="job-link"
+                                                readOnly={saving}
                                                 placeholder={t.board.placeholders.link}
                                                 className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
                                                 value={formData.link || ''}
@@ -402,6 +418,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     {mode === 'view' ? (
                         <>
                             <button
+                                disabled={saving}
                                 onClick={requestClose}
                                 className="px-4 py-2 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-white dark:hover:bg-gray-700 hover:border-gray-300 transition-colors"
                             >
@@ -421,6 +438,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     ) : (
                         <>
                             <button
+                                disabled={saving}
                                 onClick={requestClose}
                                 className="px-4 py-2 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-white dark:hover:bg-gray-700 hover:border-gray-300 transition-colors"
                             >
@@ -431,7 +449,9 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 type="submit"
                                 form="job-form"
                                 disabled={!company || !position}
-                                className="px-6 py-2 bg-primary dark:bg-primary text-white rounded-lg text-sm font-medium hover:bg-blue-700 dark:hover:bg-blue-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                                aria-disabled={saving}
+                                aria-busy={saving}
+                                className="px-6 py-2 bg-primary dark:bg-primary text-white rounded-lg text-sm font-medium hover:bg-blue-700 dark:hover:bg-blue-700 transition-colors shadow-sm aria-busy:opacity-50 aria-busy:cursor-wait disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 {t.board.save}
                             </button>
