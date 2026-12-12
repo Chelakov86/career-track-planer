@@ -164,3 +164,21 @@ export async function navigateTo(page: Page, path: string) {
     await page.goto(path);
     await waitForAppLoad(page);
 }
+
+export async function openSettings(page: Page) {
+    const opener = page.getByRole('banner').getByRole('button', { name: /Menü öffnen|Open menu/ });
+    await expect(page.locator('#app-sidebar')).toBeAttached();
+    if (await opener.isVisible()) await opener.click();
+    return page.locator('#app-sidebar');
+}
+
+export async function closeSettings(page: Page) {
+    const close = page.locator('#app-sidebar').getByRole('button', { name: /Menü schließen|Close menu/ });
+    if (await close.isVisible()) await close.click();
+}
+
+export async function selectLanguage(page: Page, target: 'en' | 'de') {
+    const sidebar = await openSettings(page);
+    await sidebar.getByRole('button', { name: target.toUpperCase(), exact: true }).click();
+    await closeSettings(page);
+}

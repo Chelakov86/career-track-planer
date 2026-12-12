@@ -1,15 +1,6 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import fs from 'fs/promises';
-import { DE, EN, navigateTo } from './helpers';
-
-const toggleLanguage = async (page: Page, isMobile: boolean, target: 'en' | 'de') => {
-    if (isMobile) {
-        const header = page.locator('header');
-        await header.getByRole('button', { name: /^(Sprache|Language):/ }).click();
-    } else {
-        await page.locator('aside').getByRole('button', { name: target.toUpperCase(), exact: true }).click();
-    }
-};
+import { DE, EN, navigateTo, selectLanguage } from './helpers';
 
 test.describe('Schedule View', () => {
     test.beforeEach(async ({ page }) => {
@@ -151,7 +142,7 @@ test.describe('Schedule View', () => {
         await expect(page.getByText('Vorhandener gültiger Ratschlag')).toHaveCount(0);
     });
 
-    test('should sync advice on language switch and ignore stale in-flight responses', async ({ page, isMobile }) => {
+    test('should sync advice on language switch and ignore stale in-flight responses', async ({ page }) => {
         await page.evaluate(() => {
             const now = new Date();
             const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -176,7 +167,7 @@ test.describe('Schedule View', () => {
         await expect(page.getByText('English focus tip')).toHaveCount(0);
 
         // Switch DE -> EN: cached English advice replaces German advice
-        await toggleLanguage(page, isMobile, 'en');
+        await selectLanguage(page, 'en');
         await expect(page.getByRole('heading', { level: 1, name: EN.schedule.title })).toBeVisible();
         await expect(page.getByText('English focus tip')).toBeVisible();
         await expect(page.getByText('Deutscher Fokus-Tipp')).toHaveCount(0);
@@ -200,7 +191,7 @@ test.describe('Schedule View', () => {
         await page.getByRole('button', { name: EN.schedule.getFocus }).nth(1).click();
         await requestStarted;
 
-        await toggleLanguage(page, isMobile, 'de');
+        await selectLanguage(page, 'de');
         await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
         await expect(page.getByText('Deutscher Fokus-Tipp')).toBeVisible();
 

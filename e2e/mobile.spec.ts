@@ -121,22 +121,31 @@ test.describe('Mobile View', () => {
         await expect(page.getByRole('textbox', { name: DE.board.placeholders.company })).toBeVisible({ timeout: 5000 });
     });
 
-    test('should show theme toggle in mobile header', async ({ page }) => {
+    test('keeps settings in the drawer and covers both header and FAB', async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
         await navigateTo(page, '/');
-        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
-
-        const header = page.locator('.md\\:hidden').first();
-        const themeButton = header.getByTitle(DE.toggleTheme).or(header.getByLabel(DE.toggleTheme));
-        await expect(themeButton).toBeVisible();
-    });
-
-    test('should show language toggle in mobile header', async ({ page }) => {
-        await navigateTo(page, '/');
-        await expect(page.getByText(DE.board.title)).toBeVisible({ timeout: 10000 });
-
         const header = page.getByRole('banner');
-        // Language button shows current language as text ("de" or "en") and has an accessible label
-        const langButton = header.getByRole('button', { name: /^(Sprache|Language): (DE|EN)$/i });
-        await expect(langButton).toBeVisible();
+        const open = header.getByRole('button', { name: 'Menü öffnen' });
+        const drawer = page.locator('#app-sidebar');
+        const fab = page.getByLabel(DE.board.addJob);
+        await expect(fab).toBeInViewport();
+        await expect(header.getByRole('button')).toHaveCount(1);
+        await open.click();
+        const close = drawer.getByRole('button', { name: 'Menü schließen' });
+        await expect(close).toBeFocused();
+        await expect(drawer.getByTitle(DE.toggleTheme)).toBeInViewport();
+        await expect(drawer.getByRole('button', { name: 'EN', exact: true })).toBeInViewport();
+        await expect.poll(() => drawer.evaluate(el => el.contains(document.elementFromPoint(32, 32)))).toBe(true);
+        await close.click();
+        await expect(open).toHaveAttribute('aria-expanded', 'false');
+
+        await open.click();
+        const point = await fab.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        });
+        await page.touchscreen.tap(point.x, point.y);
+        await expect(open).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByRole('textbox', { name: DE.board.placeholders.company })).toBeHidden();
     });
 });
