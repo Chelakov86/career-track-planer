@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useLayoutEffect, useEffect, useMemo, useCallback } from 'react';
 import { JobApplication, ApplicationStatus, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
@@ -115,8 +115,46 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   const moveSheetRef = useRef<HTMLDivElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const mobileSortSheetRef = useRef<HTMLDivElement>(null);
+  const moveTrigger = useRef<HTMLButtonElement | null>(null);
   useFocusTrap(filterSheetRef, showFilters && isMobile);
-  useFocusTrap(moveSheetRef, Boolean(moveToJob));
+  useFocusTrap(moveSheetRef, Boolean(moveToJob) && isMobile);
+
+  useLayoutEffect(() => {
+    const trigger = moveTrigger.current;
+    const panel = moveSheetRef.current;
+    if (!moveToJob || isMobile || !trigger || !panel) return;
+
+    const position = () => {
+      const rect = trigger.getBoundingClientRect();
+      const left = rect.right + panel.offsetWidth + 16 <= window.innerWidth
+        ? rect.right + 8 : rect.left - panel.offsetWidth - 8;
+      panel.style.left = `${Math.max(8, left)}px`;
+      panel.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - panel.offsetHeight - 8))}px`;
+    };
+    const dismiss = (event: Event) => {
+      const target = event.target as Node;
+      if (!panel.contains(target) && !trigger.contains(target)) setMoveToJob(null);
+    };
+    // CDN styles and translated text can change the panel after the first layout.
+    const observer = new ResizeObserver(position);
+    observer.observe(panel);
+    observer.observe(trigger);
+    position();
+    panel.querySelector('button')?.focus({ preventScroll: true });
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      if (panel.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+    };
+  }, [moveToJob, isMobile]);
+
   useFocusTrap(mobileActionsRef, showMobileActions);
   useFocusTrap(mobileSortSheetRef, showMobileSort);
 
@@ -1075,7 +1113,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   );
 
   return (
-    <div className="space-y-5 sm:space-y-6 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
+    <div className="gap-5 sm:gap-6 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
 
       {/* Ghost Element for both Mouse (via state if needed, but using browser default for now) and Touch Drag */}
       {isTouchDragging && touchPos && draggedItemId && (
@@ -1124,19 +1162,19 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
       {/* Move to... status sheet */}
       {moveToJob && (
         <div
-          className="fixed inset-0 z-50 bg-black/30 dark:bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          className={isMobile ? 'fixed inset-0 z-50 bg-black/30 dark:bg-black/50 backdrop-blur-sm flex items-end' : 'contents'}
           onClick={() => setMoveToJob(null)}
         >
           <div
             ref={moveSheetRef}
             role="dialog"
-            aria-modal="true"
+            aria-modal={isMobile}
             aria-labelledby="move-to-title"
-            className="w-full sm:max-w-sm bg-white dark:bg-slate-800 rounded-t-xl sm:rounded-2xl shadow-xl p-4 sm:p-5 sm:border border-gray-200 dark:border-slate-700"
+            className="w-full sm:fixed sm:z-50 sm:w-64 max-h-[calc(100dvh-1rem)] overflow-y-auto bg-white dark:bg-slate-800 rounded-t-xl sm:rounded-xl shadow-xl p-4 sm:p-2 sm:border border-gray-200 dark:border-slate-700"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-3">
-              <h3 id="move-to-title" className="text-sm font-semibold text-gray-700 dark:text-gray-200">
+              <h3 id="move-to-title" className="break-words min-w-0 text-sm font-semibold text-gray-700 dark:text-gray-200">
                 {t.board.moveTo} <span className="font-normal text-gray-400">{moveToJob.company}</span>
               </h3>
               <button
@@ -1161,7 +1199,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                       setMoveToJob(null);
                       recordMove(job.id, status);
                     }}
-                    className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${isCurrent
+                    className={`w-full min-h-[44px] sm:min-h-8 flex items-center justify-between px-3 py-2 sm:py-1 rounded-lg border text-sm font-medium transition-colors ${isCurrent
                       ? 'bg-gray-50 dark:bg-slate-700/50 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-600 cursor-default'
                       : `${APPLICATION_STATUS_THEME[status].pill} hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`
                       }`}
@@ -1712,7 +1750,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                             const next = getNextStatus(job.status);
                             return next ? t.board.status[next] : undefined;
                           })()}
-                          onMoveTo={() => setMoveToJob(job)}
+                          onMoveTo={(target, trigger) => {
+                            moveTrigger.current = trigger;
+                            setMoveToJob(moveToJob === target ? null : target);
+                          }}
                           onDragStart={handleDragStart}
                           onDragEnd={handleDragEnd}
                           onTouchStart={handleTouchStart}

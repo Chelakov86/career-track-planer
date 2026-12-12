@@ -165,10 +165,10 @@ A near-monochrome working palette with a single committed accent and a closed se
 
 ## Layout
 
-- **Shell:** fixed 256px left sidebar (`md:` and up) with brand header, nav, and a settings footer; below `md` the sidebar becomes an off-canvas slide-over (300ms ease-in-out) behind a compact mobile header.
-- **Board:** horizontally scrolling status columns; cards stack with 16px gaps; empty columns show a dashed rounded-2xl drop silhouette.
+- **Shell:** fixed 256px left sidebar (`md:` and up) with brand header, nav, and a settings footer; below `md` the sidebar becomes an off-canvas slide-over (300ms ease-in-out) above a dimmed mobile header, with its own close button and settings.
+- **Board:** horizontally scrolling status columns with edge fades and 16px card gaps. Each status initially shows 25 applications on desktop or 8 on mobile.
 - **Content pages (Timeline, Schedule, Stats):** single-column feeds of bordered cards, `space-y` stacking, generous page padding (16–24px).
-- **Density bump at `2xl`:** card padding 12px→16px, avatars 32px→40px, view-details text 12px→14px. The log expands on wide monitors instead of stretching.
+- **Wide screens** — At `2xl`, cards also show a two-line notes preview and expandable interview rounds.
 - **Spacing rhythm:** multiples of 4px; 8/12/16px inside components, 24/32px between regions.
 - **Breakpoints:** Tailwind defaults — sm 640, md 768, lg 1024, xl 1280, 2xl 1536.
 
@@ -217,8 +217,8 @@ The entry form of the log.
 - **Background:** white / slate-800 (board cards) or slate-900 (page surfaces).
 - **Shadow Strategy:** shadow-sm at rest, shadow-md on hover (see Elevation).
 - **Border:** 1px gray-200 / slate-700; status accent optionally replaces the left edge on active statuses (4px amber/purple/emerald).
-- **Internal Padding:** 12px, 16px at `2xl`.
-- **JobCard anatomy:** avatar tile → title (truncate) → company·location line → fact tags → optional notes (italic, 2-line clamp) → collapsible interview rounds (2px left rail) → full-width neutral view-details button (`slate-100` / `dark:slate-700/80` with hairline border so it separates cleanly from `dark:slate-800` cards) that inverts to Signal Blue on hover → timestamp footer with next-status chevron.
+- **Internal padding** — Job cards keep 12px at every breakpoint.
+- **JobCard anatomy** — A 28px company monogram sits beside the position and company. Compact tags show salary, remote work and the next scheduled interview when available. Clicking the card opens details, with a keyboard-accessible View Details button near the timestamp. Move opens an anchored desktop popover or a mobile bottom sheet. Mobile quick advance names the destination status.
 
 ### Inputs / Fields
 - **Style:** 1px gray-300 / slate-600 stroke, white / slate-800 (`#1e293b`) fill, 8px radius, 14px text; `.dark { color-scheme: dark; }` keeps native date/time picker icons legible.

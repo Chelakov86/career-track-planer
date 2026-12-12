@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Pencil, Trash2, Calendar, Clock, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
 import { JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
-import { formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
+import { formatLocalDate, formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
 import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 
 const AVATAR_PALETTES = [
@@ -32,7 +32,7 @@ interface JobCardProps {
     onDelete: (job: JobApplication) => void;
     onNextStatus?: (job: JobApplication) => void;
     nextStatusLabel?: string;
-    onMoveTo?: (job: JobApplication) => void;
+    onMoveTo?: (job: JobApplication, trigger: HTMLButtonElement) => void;
 
     onDragStart: (e: React.DragEvent, id: string) => void;
     onDragEnd: () => void;
@@ -67,6 +67,17 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     const relativeUpdatedAt = formatRelativeTime(job.updatedAt, job.lastUpdated, language, currentTime);
     const exactUpdatedAt = formatUpdatedAt(job.updatedAt, job.lastUpdated, language);
     const updatedAtLabel = `${t.board.labels.lastUpdatedDetails}: ${exactUpdatedAt}`;
+
+    const remote = job.location?.toLowerCase().includes('remote');
+    const today = formatLocalDate(currentTime);
+    const now = currentTime.toTimeString().slice(0, 5);
+    const nextRound = job.interviewRounds
+        ?.filter(round => round.status === 'scheduled' && (
+            round.interviewDate > today ||
+            (round.interviewDate === today && (!round.startTime || round.startTime.slice(0, 5) >= now))
+        ))
+        .sort((a, b) => a.interviewDate.localeCompare(b.interviewDate)
+            || (a.startTime || '').localeCompare(b.startTime || ''))[0];
 
     const ensureAbsoluteUrl = (url: string) => {
         if (!url) return '';
@@ -124,7 +135,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
 
     return (
         <div
-            className={`job-card relative bg-white dark:bg-slate-800 p-3 2xl:p-4 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm transition-[transform,box-shadow,border-color,background-color,opacity] w-full max-w-full overflow-hidden ${isGhost ? 'shadow-2xl ring-2 ring-primary rotate-3 z-50 opacity-90' :
+            className={`job-card relative bg-white dark:bg-slate-800 p-3 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm transition-[transform,box-shadow,border-color,background-color,opacity] w-full max-w-full overflow-hidden ${isGhost ? 'shadow-2xl ring-2 ring-primary rotate-3 z-50 opacity-90' :
                     draggedItemId === job.id && !isGhost ? 'opacity-30 grayscale' :
                         'hover:shadow-md dark:hover:border-slate-700'
             } ${!isGhost ? 'cursor-grab active:cursor-grabbing touch-manipulation group' : ''}`}
@@ -141,10 +152,36 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             {accentBar && (
                 <div aria-hidden="true" className={`absolute left-0 top-0 bottom-0 w-1 rounded-l-xl ${accentBar}`} />
             )}
-            {/* Top row: Avatar + Actions */}
-            <div className="flex justify-between items-start mb-2 2xl:mb-3">
-                <div className={`w-8 h-8 2xl:w-10 2xl:h-10 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 border ${getAvatarClasses(job.company)}`}>
+            {/* Company, role and actions */}
+            <div className="flex gap-2 items-start mb-2">
+                <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 border ${getAvatarClasses(job.company)}`}>
                     {job.company.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                    {job.link ? (
+                        <a
+                            href={ensureAbsoluteUrl(job.link)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-bold text-slate-900 dark:text-white text-sm truncate hover:text-primary dark:hover:text-blue-400 transition-colors block"
+                            draggable={false}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                window.open(ensureAbsoluteUrl(job.link!), '_blank', 'noopener,noreferrer');
+                            }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onDragStart={(e) => e.preventDefault()}
+                            title={t.board.openLink}
+                        >
+                            {job.position}
+                        </a>
+                    ) : (
+                        <h3 className="font-bold text-slate-900 dark:text-white text-sm truncate">{job.position}</h3>
+                    )}
+                    <p className="text-xs text-gray-500 dark:text-slate-400 truncate">
+                        {job.company}{job.location ? ` · ${job.location}` : ''}
+                    </p>
                 </div>
                 {!isGhost && (
                     <div className="flex items-center gap-1">
@@ -174,47 +211,27 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                 )}
             </div>
 
-            {/* Title */}
-            {job.link ? (
-                <a
-                    href={ensureAbsoluteUrl(job.link)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-bold text-slate-900 dark:text-white mb-1 text-sm truncate hover:text-primary dark:hover:text-blue-400 transition-colors block"
-                    draggable={false}
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        window.open(ensureAbsoluteUrl(job.link!), '_blank', 'noopener,noreferrer');
-                    }}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDragStart={(e) => e.preventDefault()}
-                    title={t.board.openLink}
-                >
-                    {job.position}
-                </a>
-            ) : (
-                <h3 className="font-bold text-slate-900 dark:text-white mb-1 text-sm truncate">{job.position}</h3>
+            {(job.salary || remote || nextRound) && (
+                <div className="flex flex-wrap gap-1 mb-2">
+                    {job.salary && (
+                        <span className="px-1.5 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold rounded break-all">
+                            {job.salary}
+                        </span>
+                    )}
+                    {remote && (
+                        <span className="px-1.5 py-0.5 bg-primary/10 text-primary dark:text-blue-400 text-[11px] font-bold rounded">
+                            {t.board.remote}
+                        </span>
+                    )}
+                    {nextRound && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 text-[11px] rounded">
+                            <Calendar aria-hidden="true" className="w-3 h-3" />
+                            <span className="sr-only">{t.board.nextInterview} </span>
+                            {formatLocalizedDateOnly(nextRound.interviewDate, language)} {nextRound.startTime?.slice(0, 5)}
+                        </span>
+                    )}
+                </div>
             )}
-
-            {/* Company + Location */}
-            <p className="text-sm text-gray-500 dark:text-slate-400 mb-2 2xl:mb-3 truncate">
-                {job.company}{job.location ? ` · ${job.location}` : ''}
-            </p>
-
-            {/* Tags - dossier content expands on wide screens */}
-            <div className="hidden 2xl:flex flex-wrap gap-2 mb-2 2xl:mb-3">
-                {job.salary && (
-                    <span className="px-1.5 py-0.5 md:px-2 md:py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold uppercase tracking-wider rounded">
-                        {job.salary}
-                    </span>
-                )}
-                {job.location && job.location.toLowerCase().includes('remote') && (
-                    <span className="px-1.5 py-0.5 md:px-2 md:py-1 bg-primary/10 text-primary dark:text-blue-400 text-[11px] font-bold uppercase tracking-wider rounded dark:border dark:border-primary/20">
-                        Remote
-                    </span>
-                )}
-            </div>
 
             {/* Notes preview - dossier content expands on wide screens */}
             {job.notes && (
@@ -267,20 +284,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                 </div>
             )}
 
-            {/* View Details Button */}
-            {!isGhost && onView && (
-                <button
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        onView(job);
-                    }}
-                    className="w-full min-h-[44px] py-2.5 text-sm 2xl:py-2 2xl:text-sm bg-slate-100 dark:bg-slate-700/80 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-100 rounded-lg font-medium hover:bg-primary hover:border-primary hover:text-white dark:hover:bg-primary dark:hover:border-primary dark:hover:text-white transition-all mb-2 2xl:mb-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:py-1.5 sm:text-xs"
-                >
-                    {t.board.viewDetails}
-                </button>
-            )}
-
-            <div data-testid="job-card-updated-at" className="flex items-center gap-1.5 pt-2 text-xs text-gray-500 dark:text-slate-400 min-w-0">
+            <div data-testid="job-card-updated-at" className="flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-slate-400 min-w-0">
                 <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <time
                     dateTime={job.updatedAt || undefined}
@@ -291,25 +295,31 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                 >
                     {relativeUpdatedAt}
                 </time>
+                {!isGhost && onView && (
+                    <button
+                        type="button"
+                        onClick={() => onView(job)}
+                        className="ml-auto min-h-11 sm:min-h-8 rounded text-xs font-medium text-primary dark:text-blue-400 hover:underline focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                        {t.board.viewDetails}
+                    </button>
+                )}
             </div>
 
-            <div data-testid="job-card-footer" className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pt-2 border-t border-gray-100 dark:border-slate-700 min-w-0">
-                <div className="flex items-center shrink-0 min-w-0 w-full sm:w-auto">
+            <div data-testid="job-card-footer" className="flex items-center pt-1 border-t border-gray-100 dark:border-slate-700 min-w-0">
+                <div className="flex items-center justify-between min-w-0 w-full">
                     {!isGhost && onMoveTo && (
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();
-                                onMoveTo(job);
+                                onMoveTo(job, e.currentTarget);
                             }}
-                            className="min-h-[44px] sm:min-h-8 flex-1 sm:flex-none px-2 -mx-2 sm:mx-0 sm:px-2.5 text-xs font-medium text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors rounded-lg sm:py-1 whitespace-nowrap"
+                            className="min-h-[44px] sm:min-h-8 px-2 -mx-2 sm:mx-0 sm:px-2.5 text-xs font-medium text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors rounded-lg sm:py-1 whitespace-nowrap"
                             title={t.board.moveTo}
                             aria-label={t.board.moveTo}
                         >
                             <span className="hidden sm:inline">{t.board.moveTo}</span>
-                            <span className="sm:hidden inline-flex items-center gap-1">
-                                <span>{t.board.moveCompact}</span>
-                                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                            </span>
+                            <span className="sm:hidden">{t.board.moveCompact}</span>
                         </button>
                     )}
                     {!isGhost && onNextStatus && (
@@ -318,11 +328,12 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                                 e.stopPropagation();
                                 onNextStatus(job);
                             }}
-                            className="p-2 -m-1 sm:p-1 sm:m-0 rounded-full hover:bg-primary/10 dark:hover:bg-slate-700 text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors min-w-[44px] min-h-[44px] sm:min-w-8 sm:min-h-8 flex items-center justify-center shrink-0"
+                            className="min-h-11 sm:min-h-8 px-2 sm:p-1 text-xs font-semibold rounded-lg hover:bg-primary/10 dark:hover:bg-slate-700 text-gray-500 dark:text-slate-400 hover:text-primary dark:hover:text-blue-400 transition-colors min-w-[44px] min-h-[44px] sm:min-w-8 sm:min-h-8 flex items-center justify-center shrink-0"
                             title={nextStatusLabel ? `→ ${nextStatusLabel}` : undefined}
                             aria-label={nextStatusLabel ? `→ ${nextStatusLabel}` : undefined}
                         >
-                            <ChevronRight className="w-4 h-4 sm:w-4 sm:h-4 shrink-0" />
+                            <span className="sm:hidden">→ {nextStatusLabel}</span>
+                            <ChevronRight className="hidden sm:block w-4 h-4 shrink-0" aria-hidden="true" />
                         </button>
                     )}
                 </div>

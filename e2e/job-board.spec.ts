@@ -122,7 +122,7 @@ test.describe('Job Board', () => {
             expect(focusedInfo.text).not.toBe('Alle Filter zurücksetzen');
         }
 
-        // Verify no phantom vertical gap between the results count row and the board (space-y-6 = 24px)
+        // Verify no phantom vertical gap between the results count row and the board (gap-6 = 24px)
         const board = page.locator('[data-testid="job-board"]').first();
         await expect(board).toBeVisible({ timeout: 10000 });
         const verticalGap = await page.evaluate(() => {
@@ -335,7 +335,12 @@ test('desktop board fills the shell and pages each status after filtering', asyn
         status: index < 350 ? 'RESEARCH' : 'APPLIED',
         date_added: '2026-01-01', last_updated: '2026-01-01',
     }));
-    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: jobs }));
+    await page.route('**/rest/v1/jobs?*', route => {
+        if (route.request().method() === 'PATCH') {
+            return route.fulfill({ json: { updated_at: new Date().toISOString() } });
+        }
+        return route.fulfill({ json: jobs });
+    });
     await navigateTo(page, '/');
     const research = page.locator('#column-RESEARCH');
     const cards = research.locator('.job-card');
@@ -353,5 +358,11 @@ test('desktop board fills the shell and pages each status after filtering', asyn
     await expect(cards).toHaveCount(1);
     await expect(cards.first()).toContainText('Company 349');
     await search.clear();
+    await expect(cards).toHaveCount(25);
+
+    const first = cards.first();
+    const company = await first.locator('p').first().innerText();
+    await first.dragTo(page.locator('[data-column-id="TO_APPLY"]'));
+    await expect(page.locator('#column-TO_APPLY .job-card')).toContainText(company);
     await expect(cards).toHaveCount(25);
 });
