@@ -162,7 +162,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     id, date,
     dot: getTimelineEventTheme(type, event?.toStatus).dot,
     description: round
-      ? `${round.roundName} · ${t.interviewRound.statuses[round.status]} · ${job.company}`
+      ? [round.roundName, t.interviewRound.statuses[round.status], job.company].filter(Boolean).join(' · ')
       : `${formatPositionAtCompany(job.position, job.company, language)} · ${t.board.status[event.toStatus]}`,
   }));
   const periodPresetLabels: Record<PeriodPreset, string> = {
@@ -468,8 +468,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         <div className="bg-white dark:bg-slate-800 p-4 md:p-6 rounded-lg border border-gray-200 dark:border-slate-700">
           <h2 className="text-lg font-bold text-gray-800 dark:text-white mb-4">{t.dashboard.recentActivity}</h2>
-          {eventsLoading || eventsError ? (
-            <p className="text-sm">{eventsLoading ? t.dashboard.loadingAnalytics : t.dashboard.analyticsError}</p>
+          {eventsLoading ? (
+            <p role="status" className="text-sm text-gray-500 dark:text-slate-400">{t.dashboard.loadingAnalytics}</p>
+          ) : eventsError ? (
+            <p role="alert" className="text-sm text-red-500 dark:text-red-400">{t.dashboard.analyticsError}</p>
           ) : recentActivity.length === 0 ? (
             <p className="text-sm text-gray-500 dark:text-slate-400">{t.dashboard.noActivity}</p>
           ) : (

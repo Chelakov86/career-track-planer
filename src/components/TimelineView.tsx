@@ -38,7 +38,7 @@ function ActivityRow({ item, language, open }: {
     <>
       <span className={`absolute -left-1.5 top-6 w-3 h-3 rounded-full ring-4 ring-background-light dark:ring-background-dark ${theme.dot}`} />
       <div className="flex items-center rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary dark:hover:border-primary">
-        <button data-testid="activity-row" className={`flex-1 min-w-0 text-left p-4 rounded-xl [overflow-wrap:anywhere] ${focus}`}
+        <button type="button" data-testid="activity-row" className={`flex-1 min-w-0 text-left p-4 rounded-xl [overflow-wrap:anywhere] ${focus}`}
           onClick={e => {
             e.currentTarget.focus({ preventScroll: true });
             open(job);
@@ -123,7 +123,7 @@ export function TimelineView({ jobs, events, language, loading, failed }: Timeli
   function chip(type: TimelineEventType | null) {
     const active = type ? selected.includes(type) : !selected.length;
     return (
-      <button key={type ?? 'all'} aria-pressed={active} onClick={() => {
+      <button type="button" key={type ?? 'all'} aria-pressed={active} onClick={() => {
         setSelected(!type ? [] : active ? selected.filter(value => value !== type) : [...selected, type]);
         setLimit(PAGE_SIZE);
       }} className={`shrink-0 flex items-center gap-2 rounded-full px-3 py-2 text-xs font-semibold ${focus} ${active
@@ -145,7 +145,7 @@ export function TimelineView({ jobs, events, language, loading, failed }: Timeli
             className={`h-10 w-full pl-10 pr-3 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 ${focus}`} />
         </label>
       </div>
-      {loading ? <p role="status">{labels.loading}</p> : failed ? <p role="alert">{labels.error}</p> : <>
+      {loading ? <p role="status" className="text-gray-600 dark:text-slate-400">{labels.loading}</p> : failed ? <p role="alert" className="text-red-600 dark:text-red-400">{labels.error}</p> : <>
         <div role="group" aria-label={labels.filters} className="flex gap-2 p-1 overflow-x-auto md:flex-wrap">
           {chip(null)}
           {(Object.keys(filters) as TimelineEventType[]).map(chip)}
@@ -155,7 +155,7 @@ export function TimelineView({ jobs, events, language, loading, failed }: Timeli
             {results.length ? labels.eventCount.replace('{count}', String(results.length))
               : query.trim() || selected.length ? labels.noMatches : labels.noEvents}
           </span>
-          {!!results.length && <button className={`font-semibold text-primary dark:text-blue-400 py-2 ${focus}`} onClick={jump}>{labels.jump}</button>}
+          {!!results.length && <button type="button" className={`font-semibold text-primary dark:text-blue-400 py-2 ${focus}`} onClick={jump}>{labels.jump}</button>}
         </div>
         {[...groups].map(([key, items]) => {
           const expanded = !collapsed.includes(key);
@@ -164,7 +164,7 @@ export function TimelineView({ jobs, events, language, loading, failed }: Timeli
           return (
             <section key={key} className="mb-5">
               <h2>
-                <button id={'heading-' + key} aria-expanded={expanded} aria-controls={'group-' + key}
+                <button type="button" id={'heading-' + key} aria-expanded={expanded} aria-controls={'group-' + key}
                   className={`flex items-center gap-2 py-2 text-lg font-bold scroll-mt-4 ${focus}`}
                   onClick={() => setCollapsed(expanded ? [...collapsed, key] : collapsed.filter(k => k !== key))}>
                   <ChevronDown size={18} className={expanded ? '' : '-rotate-90'} />{title}
@@ -180,7 +180,7 @@ export function TimelineView({ jobs, events, language, loading, failed }: Timeli
             </section>
           );
         })}
-        {limit < results.length && <button onClick={() => setLimit(limit + PAGE_SIZE)}
+        {limit < results.length && <button type="button" onClick={() => setLimit(limit + PAGE_SIZE)}
           className={`block mx-auto px-5 py-3 bg-primary text-white font-semibold rounded-lg ${focus}`}>{labels.more}</button>}
       </>}
       {viewing && <JobModal initialData={viewing} language={language} mode="view" onSave={() => {}} onCancel={() => setViewing(null)} />}

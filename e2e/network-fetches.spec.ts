@@ -95,7 +95,7 @@ test('Event Log lazy-loads on /stats, caches across visits, and refreshes only o
     await sidebar.getByRole('link', { name: DE.nav.timeline }).click();
     await expect(page.getByTestId('activity-row')).toHaveCount(3);
     await sidebar.getByRole('link', { name: DE.nav.stats }).click();
-    await expect(page.getByTestId('activity-chart')).toBeVisible();
+    await expect(page.getByTestId('activity-chart')).toHaveAttribute('data-added-count', '2');
     expect(state.getCounts.application_events).toBe(3);
 });
 
@@ -106,7 +106,11 @@ test('direct Timeline reuses the Event Log on Analytics and back', async ({ page
     for (const name of [DE.nav.stats, DE.nav.timeline]) {
         if (isMobile) await page.locator('header button[aria-controls="app-sidebar"]').click();
         await page.locator('aside').getByRole('link', { name }).click();
-        await expect(page.getByTestId(name === DE.nav.stats ? 'activity-chart' : 'activity-row')).toBeVisible();
+        if (name === DE.nav.stats) {
+            await expect(page.getByTestId('activity-chart')).toHaveAttribute('data-added-count', '1');
+        } else {
+            await expect(page.getByTestId('activity-row')).toHaveCount(1);
+        }
     }
     expect(state.getCounts).toEqual({ jobs: 1, interview_rounds: 1, application_events: 1 });
 });

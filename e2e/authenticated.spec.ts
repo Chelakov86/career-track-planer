@@ -19,7 +19,7 @@ test.describe('Authenticated user', () => {
       expect(await accordionButtons.count()).toBeGreaterThanOrEqual(1);
     } else {
       for (const column of DE.board.columns.slice(0, 4)) {
-        await expect(page.getByText(column).first()).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('heading', { level: 2, name: column }).first()).toBeVisible({ timeout: 10000 });
       }
     }
   });
