@@ -325,3 +325,33 @@ test.describe('Job Board', () => {
         expect(Math.abs(alignment!.rightFadeRight - alignment!.boardRight)).toBeLessThanOrEqual(1);
     });
 });
+
+test('desktop board fills the shell and pages each status after filtering', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'Desktop board');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const jobs = Array.from({ length: 420 }, (_, index) => ({
+        id: String(index).padStart(4, '0'),
+        company: `Company ${index}`, position: 'Developer',
+        status: index < 350 ? 'RESEARCH' : 'APPLIED',
+        date_added: '2026-01-01', last_updated: '2026-01-01',
+    }));
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: jobs }));
+    await navigateTo(page, '/');
+    const research = page.locator('#column-RESEARCH');
+    const cards = research.locator('.job-card');
+    await expect(cards).toHaveCount(25);
+    await expect(page.locator('#column-APPLIED .job-card')).toHaveCount(25);
+    const search = page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true });
+    const add = page.getByRole('button', { name: DE.board.addJob, exact: true });
+    expect(Math.abs((await search.boundingBox())!.y - (await add.boundingBox())!.y)).toBeLessThan(10);
+    const board = await page.getByTestId('job-board').boundingBox();
+    expect(board!.y + board!.height).toBeCloseTo(900 - 32, 0);
+    await research.getByRole('button', { name: /Nächste 25/ }).click();
+    await expect(cards).toHaveCount(50);
+    await expect(page.locator('#column-APPLIED .job-card')).toHaveCount(25);
+    await search.fill('Company 349');
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText('Company 349');
+    await search.clear();
+    await expect(cards).toHaveCount(25);
+});

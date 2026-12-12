@@ -44,6 +44,7 @@ function useIsMobile(): boolean {
 
 const BOARD_STATE_KEY = 'careertrack.boardState';
 const MOBILE_PAGE_SIZE = 8;
+const DESKTOP_PAGE_SIZE = 25;
 
 interface BoardPersistState {
   statusFilter: ApplicationStatus[] | 'ALL';
@@ -106,7 +107,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   const [mobileOpenStatuses, setMobileOpenStatuses] = useState<ApplicationStatus[]>(
     hasRestoredMobileOpen.current ? restoredBoardState.current.mobileOpenStatuses! : []
   );
-  const [mobileVisibleCounts, setMobileVisibleCounts] = useState<Partial<Record<ApplicationStatus, number>>>({});
+  const [visibleCounts, setVisibleCounts] = useState<Partial<Record<ApplicationStatus, number>>>({});
   const [showBackToTop, setShowBackToTop] = useState(false);
   const isMobile = useIsMobile();
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -637,22 +638,31 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     return { statusCounts: counts, jobsByStatus: byStatus };
   }, [columns, visibleJobs]);
 
-  const showNextMobileJobs = useCallback((status: ApplicationStatus, total: number) => {
-    setMobileVisibleCounts((prev) => ({
-      ...prev,
-      [status]: Math.min((prev[status] ?? MOBILE_PAGE_SIZE) + MOBILE_PAGE_SIZE, total),
-    }));
-  }, []);
+  const pageSize = isMobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
+  useEffect(() => {
+    setVisibleCounts({});
+  }, [pageSize, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
 
-  const showLessMobileJobs = useCallback((status: ApplicationStatus) => {
-    setMobileVisibleCounts((prev) => {
+  const showNextJobs = useCallback((status: ApplicationStatus, total: number) => {
+    setVisibleCounts((prev) => ({
+      ...prev,
+      [status]: Math.min((prev[status] ?? pageSize) + pageSize, total),
+    }));
+  }, [pageSize]);
+
+  const showLessJobs = useCallback((status: ApplicationStatus) => {
+    setVisibleCounts((prev) => {
       const next = { ...prev };
       delete next[status];
       return next;
     });
     const section = document.querySelector(`[data-column-id="${status}"]`);
+    if (!isMobile) {
+      document.getElementById(`column-${status}`)?.scrollTo({ top: 0 });
+      return;
+    }
     section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
+  }, [isMobile]);
 
   const hasEmptyColumns = columns.some((status) => statusCounts[status] === 0);
   const columnsForDesktop = useMemo(() => {
@@ -663,8 +673,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   // Re-measure scroll affordance whenever the board layout changes
   useEffect(() => {
     updateScrollFades();
-    window.addEventListener('resize', updateScrollFades);
-    return () => window.removeEventListener('resize', updateScrollFades);
+    const observer = new ResizeObserver(updateScrollFades);
+    if (scrollContainerRef.current) observer.observe(scrollContainerRef.current);
+    return () => observer.disconnect();
   }, [updateScrollFades, visibleJobs, columnsForDesktop]);
 
   useEffect(() => {
@@ -1040,7 +1051,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   );
 
   const searchField = (
-    <div className="relative w-full sm:w-56">
+    <div className="relative w-full sm:w-44 2xl:w-56">
       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
       <input
         type="text"
@@ -1064,7 +1075,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
   );
 
   return (
-    <div className="space-y-5 sm:space-y-6 min-h-full sm:min-h-0 sm:h-[calc(100vh-140px)] flex flex-col relative">
+    <div className="space-y-5 sm:space-y-6 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
 
       {/* Ghost Element for both Mouse (via state if needed, but using browser default for now) and Touch Drag */}
       {isTouchDragging && touchPos && draggedItemId && (
@@ -1427,10 +1438,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             onClick={handleExportCSV}
             className="col-span-2 sm:col-span-1 min-h-[44px] w-full sm:w-auto flex items-center justify-center gap-2 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-200 px-3 py-2.5 sm:py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-600 transition-colors text-sm font-medium shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             title={t.board.exportCSV}
+            aria-label={t.board.exportCSV}
           >
             <Download className="w-4 h-4" />
             <span className="sm:hidden">{t.board.exportCSV}</span>
-            <span className="hidden lg:inline">{t.board.exportCSV}</span>
+            <span className="hidden 2xl:inline">{t.board.exportCSV}</span>
           </button>
           <button
             type="button"
@@ -1622,7 +1634,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
         </div>
       ) : (
       <div
-        className={`relative flex-1 min-h-0 flex flex-col ${visibleJobs.length === 0 && hasActiveFilters ? 'hidden' : ''}`}
+        className={`relative flex-1 min-h-0 sm:min-h-64 flex flex-col ${visibleJobs.length === 0 && hasActiveFilters ? 'hidden' : ''}`}
       >
         <div
           data-testid="job-board"
@@ -1634,11 +1646,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
           <div className="flex flex-col sm:flex-row gap-4 min-w-full pb-32 sm:h-full sm:pb-2">
           {columnsForDesktop.map(status => {
             const isOpen = mobileOpenStatuses.includes(status);
-            const mobileVisibleCount = Math.min(mobileVisibleCounts[status] ?? MOBILE_PAGE_SIZE, jobsByStatus[status].length);
-            const jobsToRender = isMobile
-              ? jobsByStatus[status].slice(0, mobileVisibleCount)
-              : jobsByStatus[status];
-            const remainingMobileCount = jobsByStatus[status].length - mobileVisibleCount;
+            const visibleCount = Math.min(visibleCounts[status] ?? pageSize, jobsByStatus[status].length);
+            const jobsToRender = jobsByStatus[status].slice(0, visibleCount);
+            const remainingCount = jobsByStatus[status].length - visibleCount;
             return (
               <section
                 key={status}
@@ -1710,27 +1720,27 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
                           onTouchEnd={handleTouchEnd}
                         />
                       ))}
-                      {isMobile && jobsByStatus[status].length > MOBILE_PAGE_SIZE && (
+                      {jobsByStatus[status].length > pageSize && (
                         <div className="space-y-2 pt-1">
                           <p className="text-xs text-gray-500 dark:text-gray-400">
                             {t.board.filters.showingCount
-                              .replace('{shown}', String(mobileVisibleCount))
+                              .replace('{shown}', String(visibleCount))
                               .replace('{total}', String(jobsByStatus[status].length))}
                           </p>
                           <div className="flex gap-2">
-                            {remainingMobileCount > 0 && (
+                            {remainingCount > 0 && (
                               <button
                                 type="button"
-                                onClick={() => showNextMobileJobs(status, jobsByStatus[status].length)}
+                                onClick={() => showNextJobs(status, jobsByStatus[status].length)}
                                 className="flex-1 min-h-[44px] px-3 text-xs font-semibold text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30 rounded-lg bg-primary/5 dark:bg-primary/10 hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                               >
-                                {t.board.filters.showNext.replace('{count}', String(Math.min(MOBILE_PAGE_SIZE, remainingMobileCount)))}
+                                {t.board.filters.showNext.replace('{count}', String(Math.min(pageSize, remainingCount)))}
                               </button>
                             )}
-                            {mobileVisibleCount > MOBILE_PAGE_SIZE && (
+                            {visibleCount > pageSize && (
                               <button
                                 type="button"
-                                onClick={() => showLessMobileJobs(status)}
+                                onClick={() => showLessJobs(status)}
                                 className="flex-1 min-h-[44px] px-3 text-xs font-semibold text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                               >
                                 {t.board.filters.showLess}
@@ -1758,12 +1768,12 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
             container so they stay at the board's viewport edges while scrolling */}
         <div
           data-testid="job-board-fade-left"
-          className={`hidden sm:block absolute left-0 top-0 bottom-0 w-10 z-10 pointer-events-none bg-gradient-to-r from-background-light dark:from-background-dark to-transparent transition-opacity duration-200 ${showLeftFade ? 'opacity-100' : 'opacity-0'}`}
+          className={`hidden sm:block absolute left-0 top-0 bottom-0 w-14 z-10 pointer-events-none bg-gradient-to-r from-slate-300 dark:from-slate-950 to-transparent transition-opacity duration-200 ${showLeftFade ? 'opacity-100' : 'opacity-0'}`}
           aria-hidden="true"
         />
         <div
           data-testid="job-board-fade-right"
-          className={`hidden sm:block absolute right-0 top-0 bottom-0 w-10 z-10 pointer-events-none bg-gradient-to-r from-transparent to-background-light dark:to-background-dark transition-opacity duration-200 ${showRightFade ? 'opacity-100' : 'opacity-0'}`}
+          className={`hidden sm:block absolute right-0 top-0 bottom-0 w-14 z-10 pointer-events-none bg-gradient-to-r from-transparent to-slate-300 dark:to-slate-950 transition-opacity duration-200 ${showRightFade ? 'opacity-100' : 'opacity-0'}`}
           aria-hidden="true"
         />
       </div>
