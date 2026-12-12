@@ -38,6 +38,45 @@ export interface JobActivity {
   lastActivity: string;
 }
 
+export interface SnapshotKpi {
+  count: number;
+  jobIds: string[];
+}
+
+export interface PipelineSnapshotKpis {
+  activePipeline: SnapshotKpi;
+  activeInterviews: SnapshotKpi;
+}
+
+export interface CohortConversionRate {
+  numerator: number;
+  denominator: number;
+  rate: number | undefined;
+  numeratorJobIds: string[];
+  cohortJobIds: string[];
+  hasIncompleteBackfilledHistory: boolean;
+}
+
+export interface CohortConversionKpis {
+  cohortSize: number;
+  cohortJobIds: string[];
+  hasIncompleteBackfilledHistory: boolean;
+  interviewRate: CohortConversionRate;
+  offerRate: CohortConversionRate;
+}
+
+const ACTIVE_PIPELINE_STATUSES = new Set<ApplicationStatus>([
+  ApplicationStatus.TO_APPLY,
+  ApplicationStatus.APPLIED,
+  ApplicationStatus.INTERVIEW,
+  ApplicationStatus.OFFER,
+]);
+
+const LEGACY_INTERVIEW_ROUND_EVIDENCE_STATUSES = new Set<InterviewRound['status']>([
+  'completed',
+  'awaiting_feedback',
+]);
+
 const parseLocalDate = (dateString: string): Date | null => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateString);
   if (!match) return null;
@@ -395,4 +434,145 @@ export const listJobActivities = (
       activity.interviews > 0
     )
     .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
+};
+
+/**
+ * Current pipeline snapshot counts over Job Application status.
+ * Independent of Selected Period and Grain.
+ */
+export const computePipelineSnapshotKpis = (
+  jobs: JobApplication[]
+): PipelineSnapshotKpis => {
+  const seen = new Set<string>();
+  const activePipelineJobIds: string[] = [];
+  const activeInterviewJobIds: string[] = [];
+
+  jobs.forEach(job => {
+    if (seen.has(job.id)) return;
+    seen.add(job.id);
+
+    if (ACTIVE_PIPELINE_STATUSES.has(job.status)) {
+      activePipelineJobIds.push(job.id);
+    }
+    if (job.status === ApplicationStatus.INTERVIEW) {
+      activeInterviewJobIds.push(job.id);
+    }
+  });
+
+  return {
+    activePipeline: {
+      count: activePipelineJobIds.length,
+      jobIds: activePipelineJobIds,
+    },
+    activeInterviews: {
+      count: activeInterviewJobIds.length,
+      jobIds: activeInterviewJobIds,
+    },
+  };
+};
+
+/**
+ * Cohort conversion KPIs for Job Applications with an APPLIED Application Event
+ * in the inclusive Selected Period (including creation directly in APPLIED).
+ * Outcomes are evaluated from each job's first qualifying application date in
+ * that period through local today, including outcomes after the period ends.
+ */
+export const computeCohortConversionRates = (
+  events: ApplicationEvent[],
+  jobs: JobApplication[],
+  period: PeriodRange,
+  today: Date = new Date()
+): CohortConversionKpis => {
+  const todayString = formatDate(startOfToday(today));
+  const jobsById = new Map<string, JobApplication>();
+  jobs.forEach(job => {
+    if (!jobsById.has(job.id)) jobsById.set(job.id, job);
+  });
+
+  const cohort = new Map<string, { firstAppliedOn: string; hasBackfilledApplied: boolean }>();
+
+  events.forEach(event => {
+    if (event.toStatus !== ApplicationStatus.APPLIED) return;
+    if (!isInPeriod(event.occurredOn, period)) return;
+    if (!jobsById.has(event.jobId)) return;
+
+    const existing = cohort.get(event.jobId);
+    if (!existing) {
+      cohort.set(event.jobId, {
+        firstAppliedOn: event.occurredOn,
+        hasBackfilledApplied: event.backfilled,
+      });
+      return;
+    }
+
+    if (event.occurredOn < existing.firstAppliedOn) {
+      existing.firstAppliedOn = event.occurredOn;
+    }
+    if (event.backfilled) {
+      existing.hasBackfilledApplied = true;
+    }
+  });
+
+  const isInOutcomeWindow = (dateString: string, firstAppliedOn: string): boolean => (
+    isValidDateString(dateString) &&
+    dateString >= firstAppliedOn &&
+    dateString <= todayString
+  );
+
+  const interviewedJobIds = new Set<string>();
+  const offeredJobIds = new Set<string>();
+
+  events.forEach(event => {
+    const member = cohort.get(event.jobId);
+    if (!member) return;
+    if (!isInOutcomeWindow(event.occurredOn, member.firstAppliedOn)) return;
+
+    if (event.toStatus === ApplicationStatus.INTERVIEW) {
+      interviewedJobIds.add(event.jobId);
+    } else if (event.toStatus === ApplicationStatus.OFFER) {
+      offeredJobIds.add(event.jobId);
+    }
+  });
+
+  cohort.forEach((member, jobId) => {
+    if (!member.hasBackfilledApplied || interviewedJobIds.has(jobId)) return;
+
+    const job = jobsById.get(jobId);
+    const hasLegacyRoundEvidence = job?.interviewRounds?.some(round =>
+      LEGACY_INTERVIEW_ROUND_EVIDENCE_STATUSES.has(round.status) &&
+      isInOutcomeWindow(round.interviewDate, member.firstAppliedOn)
+    );
+
+    if (hasLegacyRoundEvidence) {
+      interviewedJobIds.add(jobId);
+    }
+  });
+
+  const cohortEntries = [...cohort.entries()].sort(([idA, a], [idB, b]) =>
+    b.firstAppliedOn.localeCompare(a.firstAppliedOn) || idA.localeCompare(idB)
+  );
+  const cohortJobIds = cohortEntries.map(([jobId]) => jobId);
+  const denominator = cohortJobIds.length;
+  const hasIncompleteBackfilledHistory = cohortEntries.some(([, member]) => member.hasBackfilledApplied);
+
+  const buildMetric = (matchedIds: Set<string>): CohortConversionRate => {
+    const numeratorJobIds = cohortJobIds.filter(jobId => matchedIds.has(jobId));
+    const numerator = numeratorJobIds.length;
+    return {
+      numerator,
+      denominator,
+      rate: denominator > 0 ? (numerator / denominator) * 100 : undefined,
+      numeratorJobIds,
+      cohortJobIds: [...cohortJobIds],
+      hasIncompleteBackfilledHistory,
+    };
+  };
+
+  return {
+    cohortSize: denominator,
+    cohortJobIds,
+    hasIncompleteBackfilledHistory,
+    interviewRate: buildMetric(interviewedJobIds),
+    offerRate: buildMetric(offeredJobIds),
+  };
 };

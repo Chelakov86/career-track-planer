@@ -13,7 +13,7 @@ The current pipeline state of a Job Application: RESEARCH, TO_APPLY, APPLIED, IN
 _Avoid_: stage, phase, column
 
 **Application Event**:
-An immutable record of one status transition of a Job Application: `(job, from_status, to_status, occurred_on)`. A `from_status` of NULL means creation, and only creation. Analytics counts Application Events, never current state.
+An immutable record of one status transition of a Job Application: `(job, from_status, to_status, occurred_on)`. A `from_status` of NULL means creation, and only creation. Period Activity and Application Cohort analytics count Application Events rather than deriving history from current state; only Pipeline Snapshots read current Application Status.
 _Avoid_: activity, history entry, log line
 
 **Event Log**:
@@ -42,3 +42,15 @@ _Avoid_: interview event, meeting
 **Rejection Depth**:
 The number of Interview Rounds a Job Application had reached at the time of a rejection (rounds dated on or before the rejection's `occurred_on`). Bucketed as 0 / 1 / 2 / 3+.
 _Avoid_: interview stage, rounds count
+
+**Pipeline Snapshot**:
+Current-state counts read directly from each Job Application's mutable Application Status, independent of Selected Period and Grain. Active Pipeline counts current TO_APPLY, APPLIED, INTERVIEW, and OFFER; Active Interviews counts current INTERVIEW. Snapshots describe the board right now and never measure historical progression or conversion.
+_Avoid_: funnel conversion, period pipeline
+
+**Period Activity**:
+Raw counts of Application Event facts (added, applied, rejected) and Interview Round appointments occurring inside the Selected Period, grouped by Grain (plus Rejection Depth for rejections in the period). Follows Events are Facts strictly: re-applications and repeated rejections each count separately.
+_Avoid_: conversion count, cohort totals
+
+**Application Cohort**:
+The set of distinct Job Applications with an APPLIED Application Event (including creation directly in APPLIED) in the inclusive Selected Period, anchored on each job's first qualifying APPLIED date in that period. Cohort Interview Rate and Offer Rate divide distinct cohort members with an observed INTERVIEW or OFFER Application Event on or after that anchor date through local today (including outcomes after the Selected Period ends) by cohort size, so rates stay bounded in 0–100% and can mature over time. For legacy jobs with backfilled APPLIED events, a completed or awaiting_feedback Interview Round in that window also counts as interview evidence; offers are never inferred from current Application Status, and cohorts containing backfilled APPLIED events are flagged as having incomplete or approximate legacy history. An empty cohort has an undefined rate, distinct from 0% when submissions exist with no observed outcomes.
+_Avoid_: period conversion rate, funnel rate
