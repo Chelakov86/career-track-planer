@@ -1,3 +1,4 @@
+import { fetchAllRows } from '../lib/fetchAllRows';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { JobApplication, ApplicationStatus, User } from '../types';
 import { supabase } from '../lib/supabase';
@@ -42,9 +43,12 @@ const mapJobsWithRounds = (jobsData: any[], roundsData: any[] | null): JobApplic
         };
     });
 
+type JobsResult = { jobs: JobApplication[]; roundsFailed: boolean };
+
 export const useJobs = (user: User | null) => {
     const userId = user?.id ?? null;
     const [jobs, setJobs] = useState<JobApplication[]>([]);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [loading, setLoading] = useState(false);
     const [jobsRevision, setJobsRevision] = useState(0);
     const lastUserIdRef = useRef<string | null>(null);
@@ -52,7 +56,7 @@ export const useJobs = (user: User | null) => {
     const requestIdRef = useRef(0);
     const inFlightRef = useRef<{
         userId: string;
-        promise: Promise<JobApplication[] | null>;
+        promise: Promise<JobsResult | null>;
     } | null>(null);
 
     const markJobsPersisted = useCallback(() => {
@@ -73,44 +77,35 @@ export const useJobs = (user: User | null) => {
         };
     }, []);
 
-    const loadJobsData = useCallback((targetUserId: string, force: boolean): Promise<JobApplication[] | null> => {
+    const loadJobsData = useCallback((targetUserId: string, force: boolean): Promise<JobsResult | null> => {
         if (!force && inFlightRef.current?.userId === targetUserId) {
             return inFlightRef.current.promise;
         }
 
-        const promise = (async (): Promise<JobApplication[] | null> => {
+        const promise = (async (): Promise<JobsResult | null> => {
             try {
-                const [
-                    { data: jobsData, error: jobsError },
-                    { data: roundsData, error: roundsError },
-                ] = await Promise.all([
-                    supabase
+                const [jobsData, roundsData] = await Promise.all([
+                    fetchAllRows((from, to) => supabase
                         .from('jobs')
-                        .select('*')
+                        .select('*', { count: 'exact' })
                         .eq('user_id', targetUserId)
                         .order('date_added', { ascending: false })
-                        .order('id', { ascending: true }),
-                    supabase
+                        .order('id', { ascending: true })
+                        .range(from, to)),
+                    fetchAllRows((from, to) => supabase
                         .from('interview_rounds')
-                        .select('*')
+                        .select('*', { count: 'exact' })
                         .eq('user_id', targetUserId)
-                        .order('interview_date', { ascending: true }),
+                        .order('interview_date')
+                        .order('id')
+                        .range(from, to)).catch(error => {
+                            // The board can still show applications, but the activity feed is incomplete.
+                            console.error('Error fetching interview rounds:', error);
+                            return null;
+                        }),
                 ]);
 
-                if (jobsError) {
-                    console.error('Error fetching jobs:', jobsError);
-                    return null;
-                }
-
-                if (roundsError) {
-                    console.error('Error fetching interview rounds:', roundsError);
-                }
-
-                if (!jobsData) {
-                    return null;
-                }
-
-                return mapJobsWithRounds(jobsData, roundsData);
+                return { jobs: mapJobsWithRounds(jobsData, roundsData), roundsFailed: !roundsData };
             } catch (error) {
                 console.error('Error fetching jobs:', error);
                 return null;
@@ -136,14 +131,15 @@ export const useJobs = (user: User | null) => {
             setLoading(true);
         }
 
-        const mappedJobs = await loadJobsData(targetUserId, force);
+        const result = await loadJobsData(targetUserId, force);
 
         if (!isMountedRef.current || requestIdRef.current !== requestId) {
             return;
         }
 
-        if (mappedJobs) {
-            setJobs(mappedJobs);
+        setLoadFailed(!result || result.roundsFailed);
+        if (result) {
+            setJobs(result.jobs);
             if (bumpRevisionOnSuccess) {
                 markJobsPersisted();
             }
@@ -157,6 +153,7 @@ export const useJobs = (user: User | null) => {
             lastUserIdRef.current = userId;
             inFlightRef.current = null;
             requestIdRef.current += 1;
+            setLoadFailed(false);
             setJobs([]);
             setLoading(false);
         }
@@ -344,6 +341,7 @@ export const useJobs = (user: User | null) => {
     return {
         jobs,
         loading,
+        loadFailed,
         jobsRevision,
         addJob,
         editJob,

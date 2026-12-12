@@ -58,6 +58,7 @@ export interface ApplicationEvent {
   fromStatus: ApplicationStatus | null;
   toStatus: ApplicationStatus;
   occurredOn: string; // ISO YYYY-MM-DD
+  createdAt: string;
   backfilled: boolean;
 }
 
@@ -72,22 +73,7 @@ export type PeriodPreset =
   | 'all_time'
   | 'custom';
 
-export type TimelineEventType = 'job_added' | 'job_applied' | 'job_rejected' | 'status_changed' | 'interview_scheduled' | 'interview_completed' | 'interview_feedback';
-
-export interface TimelineEvent {
-  id: string;
-  jobId: string;
-  company: string;
-  position: string;
-  eventType: TimelineEventType;
-  eventDate: string;
-  description: string;
-  metadata?: {
-    oldStatus?: ApplicationStatus;
-    newStatus?: ApplicationStatus;
-    interviewRound?: InterviewRound;
-  };
-}
+export type TimelineEventType = 'job_added' | 'job_applied' | 'job_rejected' | 'job_offer' | 'status_changed' | 'interview_scheduled' | 'interview_completed' | 'interview_feedback';
 
 export interface ScheduleBlock {
   id: string;

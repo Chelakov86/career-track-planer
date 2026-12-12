@@ -14,6 +14,7 @@ import { getMillisecondsUntilNextLocalMidnight } from '../src/lib/date';
 
 const makeEvent = (overrides: Partial<ApplicationEvent> = {}): ApplicationEvent => ({
   id: 'event-1',
+  createdAt: '2026-07-27T00:00:00Z',
   jobId: 'job-1',
   fromStatus: null,
   toStatus: ApplicationStatus.RESEARCH,

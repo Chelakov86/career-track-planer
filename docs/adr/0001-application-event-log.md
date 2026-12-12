@@ -6,11 +6,12 @@ The analytics section needs counts of applications added, applied, and rejected 
 
 ## Considered Options
 
-- **Derive events from current job fields** (as `TimelineView` does) — rejected: applied dates are approximate, and historical charts silently change when a user edits unrelated fields.
+- **Derive events from current job fields** — rejected: applied dates are approximate, and historical charts silently change when a user edits unrelated fields.
 - **Dedicated `applied_date` / `rejected_date` columns** — rejected: accurate going forward for exactly two event types, but no re-applications, no interview/offer extensibility, and every future event type needs another column.
 
 ## Consequences
 
 - A mis-drag (e.g. accidental APPLIED → TO_APPLY → APPLIED) pollutes the stats until a manual "void event" escape hatch is built (deferred).
-- `TimelineView` still derives events heuristically; migrating it to the log additionally requires logging interview-round events (rounds are not status transitions) and is a separate, deferred piece of work.
+- Timeline and Analytics join Application Events to Job Applications by ID and merge Interview Rounds in memory. An appointment displays its current status on its local interview date, with an optional start time. It never creates a transition or reconstructs past round statuses. No schema change is needed.
+- History shows newest dates first. Within a day, creations precede transitions, then timestamps and IDs break ties. Appointments follow in local time order. Upcoming scheduled appointments appear separately, including untimed appointments throughout their date.
 - Backfilled rows make pre-launch charts immediately useful, but their applied/rejected dates are best-effort; the `backfilled` flag keeps that distinguishable.

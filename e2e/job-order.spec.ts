@@ -1,3 +1,4 @@
+import { rangeHeaders } from './mockSupabase';
 import { test, expect, Page } from '@playwright/test';
 
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -90,7 +91,10 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
             } else if (url.pathname === '/auth/v1/user') {
                 body = user;
             }
-            await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+            await route.fulfill({
+                headers: Array.isArray(body) ? rangeHeaders(body.length) : {},
+                json: body,
+            });
         } else if (url.hostname === 'example.invalid') {
             await route.fulfill({ contentType: 'text/html', body: '<p>External job link</p>' });
         } else {
@@ -101,7 +105,7 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
     return state;
 }
 
-const links = (page: Page) => page.locator('[data-testid="job-board"] .job-card > a');
+const links = (page: Page) => page.locator('[data-testid="job-board"] .job-card a');
 
 async function expectOrder(page: Page, expected: string[]) {
     await expect.poll(() => links(page).evaluateAll(elements => elements.map(element =>

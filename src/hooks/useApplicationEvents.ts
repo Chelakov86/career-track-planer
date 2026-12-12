@@ -1,3 +1,4 @@
+import { fetchAllRows } from '../lib/fetchAllRows';
 import { useEffect, useRef, useState } from 'react';
 import { ApplicationEvent, ApplicationStatus, User } from '../types';
 import { supabase } from '../lib/supabase';
@@ -9,6 +10,7 @@ interface DbApplicationEvent {
   from_status: ApplicationStatus | null;
   to_status: ApplicationStatus;
   occurred_on: string;
+  created_at: string;
   backfilled: boolean;
 }
 
@@ -27,6 +29,7 @@ const mapDbToUi = (event: DbApplicationEvent): ApplicationEvent => ({
   fromStatus: event.from_status,
   toStatus: event.to_status,
   occurredOn: event.occurred_on,
+  createdAt: event.created_at,
   backfilled: event.backfilled,
 });
 
@@ -83,21 +86,15 @@ export const useApplicationEvents = (
 
       const promise: Promise<FetchResult> = (async () => {
         try {
-          const { data, error: fetchError } = await supabase
+          const data = await fetchAllRows<DbApplicationEvent>((from, to) => supabase
             .from('application_events')
-            .select('id, job_id, user_id, from_status, to_status, occurred_on, backfilled')
+            .select('id, job_id, user_id, from_status, to_status, occurred_on, created_at, backfilled', { count: 'exact' })
             .eq('user_id', userId)
-            .order('occurred_on', { ascending: true });
-
-          if (fetchError) {
-            console.error('Error fetching application events:', fetchError);
-            return { events: null, error: fetchError.message };
-          }
-
-          return {
-            events: (data as DbApplicationEvent[] | null)?.map(mapDbToUi) || [],
-            error: null,
-          };
+            .order('occurred_on')
+            .order('created_at')
+            .order('id')
+            .range(from, to));
+          return { events: data.map(mapDbToUi), error: null };
         } catch (err) {
           console.error('Error fetching application events:', err);
           return {
@@ -141,5 +138,8 @@ export const useApplicationEvents = (
     };
   }, [userId, jobsRevision, enabled]);
 
-  return { events, loading, error };
+  const pending = enabled && userId && !error && (
+    lastFetchedRef.current?.userId !== userId || lastFetchedRef.current.revision !== jobsRevision
+  );
+  return { events, loading: loading || Boolean(pending), error };
 };
