@@ -38,8 +38,8 @@ for (const language of ['de', 'en'] as const) {
                     import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
                     import { JobModal } from '/src/components/JobModal.tsx';
                     ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(JobModal, {
-                        initialData: { id: 'layout-job', company: 'Example', position: 'Engineer', status: 'INTERVIEW' },
-                        language: '${language}', initialShowInterviews: true,
+                        initialData: { id: 'layout-job', company: 'Example', position: 'Engineer', status: 'APPLIED' },
+                        language: '${language}',
                         onSave: () => {}, onCancel: () => {},
                     }));
                 `,

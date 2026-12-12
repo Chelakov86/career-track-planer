@@ -1,10 +1,27 @@
 import { test, expect, type Page } from '@playwright/test';
 import { DE, EN, navigateTo, openSettings, closeSettings } from './helpers';
 
-async function saveJob(page: Page) {
+async function findApplication(page: Page, company: string) {
+    // Same-day applications may be beyond the first page of the board.
+    await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill(company);
+    const card = page.getByTestId('job-board').locator('.job-card').filter({ hasText: company });
+    await expect(card).toBeVisible({ timeout: 10000 });
+    return card;
+}
+
+async function saveJob(page: Page, company: string) {
     await page.getByRole('button', { name: DE.board.save }).click();
     // The card appears optimistically; modal dismissal waits for persistence and refetch.
     await expect(page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true })).not.toBeVisible({ timeout: 10000 });
+    await findApplication(page, company);
+}
+
+async function deleteTestApplication(page: Page, company: string) {
+    await navigateTo(page, '/');
+    const card = await findApplication(page, company);
+    await card.getByRole('button', { name: DE.board.deleteJob }).click();
+    await page.getByRole('dialog').getByRole('button', { name: DE.board.confirmDelete }).click();
+    await expect(card).toHaveCount(0, { timeout: 10000 });
 }
 
 test.describe('Dashboard', () => {
@@ -143,8 +160,7 @@ test.describe('Dashboard', () => {
         await page.getByRole('button', { name: DE.board.addJob }).click();
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Analytics Smoke Test');
-        await saveJob(page);
-        await expect(page.getByText(company).first()).toBeVisible({ timeout: 10000 });
+        await saveJob(page, company);
 
         await navigateTo(page, '/stats');
         const updatedChart = page.getByTestId('activity-chart');
@@ -153,12 +169,7 @@ test.describe('Dashboard', () => {
             { timeout: 10000 }
         ).toBeGreaterThanOrEqual(initialCount + 1);
 
-        await navigateTo(page, '/');
-        const board = page.locator('[data-testid="job-board"]').first();
-        const jobCard = board.locator('.job-card').filter({ hasText: company });
-        await jobCard.getByRole('button', { name: DE.board.deleteJob }).click();
-        await page.locator('.fixed.inset-0').getByRole('button', { name: DE.board.confirmDelete }).click();
-        await expect(page.getByText(company)).not.toBeVisible({ timeout: 10000 });
+        await deleteTestApplication(page, company);
     });
 
     test('should list a newly created Job Application when filtered and omit activity badges', async ({ page, isMobile }) => {
@@ -169,8 +180,7 @@ test.describe('Dashboard', () => {
         await page.getByRole('button', { name: DE.board.addJob }).click();
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Analytics Row Test');
-        await saveJob(page);
-        await expect(page.getByText(company).first()).toBeVisible({ timeout: 10000 });
+        await saveJob(page, company);
 
         await navigateTo(page, '/stats');
         await page.getByTestId('analytics-total-added').click();
@@ -181,12 +191,7 @@ test.describe('Dashboard', () => {
         await expect(row).toBeVisible({ timeout: 10000 });
         await expect(row.getByTestId('analytics-badge-added')).toHaveCount(0);
 
-        await navigateTo(page, '/');
-        const board = page.locator('[data-testid="job-board"]').first();
-        const jobCard = board.locator('.job-card').filter({ hasText: company });
-        await jobCard.getByRole('button', { name: DE.board.deleteJob }).click();
-        await page.locator('.fixed.inset-0').getByRole('button', { name: DE.board.confirmDelete }).click();
-        await expect(page.getByText(company)).not.toBeVisible({ timeout: 10000 });
+        await deleteTestApplication(page, company);
     });
 
     test('should filter the analytics job list via period-total cards', async ({ page, isMobile }) => {
@@ -197,8 +202,7 @@ test.describe('Dashboard', () => {
         await page.getByRole('button', { name: DE.board.addJob }).click();
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Analytics Filter Test');
-        await saveJob(page);
-        await expect(page.getByText(company).first()).toBeVisible({ timeout: 10000 });
+        await saveJob(page, company);
 
         await navigateTo(page, '/stats');
         await expect(page.getByTestId('analytics-jobs')).toHaveCount(0);
@@ -222,12 +226,7 @@ test.describe('Dashboard', () => {
         await expect(rejectedCard).toHaveAttribute('aria-pressed', 'false');
         await expect(page.getByTestId('analytics-jobs')).toHaveCount(0);
 
-        await navigateTo(page, '/');
-        const board = page.locator('[data-testid="job-board"]').first();
-        const jobCard = board.locator('.job-card').filter({ hasText: company });
-        await jobCard.getByRole('button', { name: DE.board.deleteJob }).click();
-        await page.locator('.fixed.inset-0').getByRole('button', { name: DE.board.confirmDelete }).click();
-        await expect(page.getByText(company)).not.toBeVisible({ timeout: 10000 });
+        await deleteTestApplication(page, company);
     });
 
     test('should keep the filter active across period changes and not change card values', async ({ page }) => {
@@ -269,8 +268,7 @@ test.describe('Dashboard', () => {
         await page.getByRole('button', { name: DE.board.addJob }).click();
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Analytics Modal Test');
-        await saveJob(page);
-        await expect(page.getByText(company).first()).toBeVisible({ timeout: 10000 });
+        await saveJob(page, company);
 
         await navigateTo(page, '/stats');
         await page.getByTestId('analytics-total-added').click();
@@ -295,12 +293,7 @@ test.describe('Dashboard', () => {
         await modal.getByRole('button', { name: DE.board.close, exact: true }).click();
         await expect(modal.getByText(DE.board.viewJob)).toHaveCount(0);
 
-        await navigateTo(page, '/');
-        const board = page.locator('[data-testid="job-board"]').first();
-        const jobCard = board.locator('.job-card').filter({ hasText: company });
-        await jobCard.getByRole('button', { name: DE.board.deleteJob }).click();
-        await page.locator('.fixed.inset-0').getByRole('button', { name: DE.board.confirmDelete }).click();
-        await expect(page.getByText(company)).not.toBeVisible({ timeout: 10000 });
+        await deleteTestApplication(page, company);
     });
 
     test('should show the job-list empty state for an invalid custom range', async ({ page }) => {
@@ -324,8 +317,7 @@ test.describe('Dashboard', () => {
         await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill(company);
         await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Rejection Depth Test');
         await page.getByRole('combobox').selectOption('REJECTED');
-        await saveJob(page);
-        await expect(page.getByText(company).first()).toBeVisible({ timeout: 10000 });
+        await saveJob(page, company);
 
         await navigateTo(page, '/stats');
         await expect(page.getByTestId('rejection-depth')).toBeVisible({ timeout: 10000 });
@@ -364,12 +356,7 @@ test.describe('Dashboard', () => {
         await expect(page.getByTestId('rejection-depth-jobs')).toHaveCount(0);
 
         // Clean up created job
-        await navigateTo(page, '/');
-        const board = page.locator('[data-testid="job-board"]').first();
-        const jobCard = board.locator('.job-card').filter({ hasText: company });
-        await jobCard.getByRole('button', { name: DE.board.deleteJob }).click();
-        await page.locator('.fixed.inset-0').getByRole('button', { name: DE.board.confirmDelete }).click();
-        await expect(page.getByText(company)).not.toBeVisible({ timeout: 10000 });
+        await deleteTestApplication(page, company);
     });
 
     test('should display recent activity section', async ({ page }) => {

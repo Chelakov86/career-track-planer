@@ -243,7 +243,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
           type="button"
           onClick={handleConnect}
           disabled={connecting}
-          className="inline-flex items-center gap-2 px-3 py-2 bg-primary text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Calendar className="w-4 h-4" />
           {connecting ? t.loadingCalendars : t.connectGoogleCalendar}
@@ -278,7 +278,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
                 type="checkbox"
                 checked={selectedCalendarIds.includes(calendar.id)}
                 onChange={() => toggleCalendar(calendar.id)}
-                className="rounded border-gray-300 text-primary focus:ring-primary"
+                className="rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary/50"
               />
               <span
                 className="w-2.5 h-2.5 rounded-full"
@@ -298,7 +298,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
           onChange={(event) => setSearchQuery(event.target.value)}
           placeholder={t.searchPlaceholder}
           aria-label={t.searchPlaceholder}
-          className="w-full pl-8 pr-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary"
+          className="w-full pl-8 pr-3 py-1.5 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 placeholder-gray-400 dark:placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/50"
         />
       </div>
 
@@ -345,7 +345,7 @@ export const GoogleCalendarImportPicker: React.FC<GoogleCalendarImportPickerProp
                   className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
                     imported || importingEventId === event.id
                       ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed'
-                      : 'bg-primary text-white hover:bg-blue-700'
+                      : 'border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700'
                   }`}
                 >
                   {imported ? <Check className="w-3.5 h-3.5" /> : <Calendar className="w-3.5 h-3.5" />}

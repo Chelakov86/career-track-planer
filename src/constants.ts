@@ -93,6 +93,8 @@ export const TRANSLATIONS = {
       interviews: "interviews",
       placeholders: {
         company: "Company",
+        companyExample: "e.g. Stripe",
+        positionExample: "e.g. Senior Frontend Engineer",
         position: "Position",
         location: "Location (e.g. Remote)",
         salary: "Salary (e.g. 60k)",
@@ -229,6 +231,9 @@ export const TRANSLATIONS = {
       noActivity: "No recent activity"
     },
     modal: {
+      discardTitle: "Discard unsaved application changes?",
+      keepEditing: "Keep editing",
+      discard: "Discard changes",
       interviews: "Interview Rounds",
       addInterview: "Add Interview Round"
     },
@@ -375,6 +380,8 @@ export const TRANSLATIONS = {
       interviews: "Interviews",
       placeholders: {
         company: "Firma",
+        companyExample: "z. B. Siemens",
+        positionExample: "z. B. Senior-Frontend-Entwicklerin",
         position: "Position",
         location: "Ort (z.B. Remote)",
         salary: "Gehalt (z.B. 60k)",
@@ -511,6 +518,9 @@ export const TRANSLATIONS = {
       noActivity: "Keine Aktivitäten"
     },
     modal: {
+      discardTitle: "Ungespeicherte Änderungen an der Bewerbung verwerfen?",
+      keepEditing: "Weiter bearbeiten",
+      discard: "Änderungen verwerfen",
       interviews: "Interview-Runden",
       addInterview: "Interview-Runde hinzufügen"
     },
