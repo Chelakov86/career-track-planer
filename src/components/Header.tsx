@@ -15,6 +15,13 @@ export const Header: React.FC<HeaderProps> = ({
     setMobileMenuOpen
 }) => {
     const t = TRANSLATIONS[language];
+    const opener = React.useRef<HTMLButtonElement>(null);
+
+    React.useEffect(() => {
+        if (mobileMenuOpen) {
+            return () => opener.current?.focus({ preventScroll: true });
+        }
+    }, [mobileMenuOpen]);
 
     return (
         <header
@@ -26,6 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="font-bold text-gray-800 dark:text-white">CareerTrack</span>
             </div>
             <button
+                ref={opener}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label={t.nav.openMenu}

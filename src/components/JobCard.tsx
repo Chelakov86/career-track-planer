@@ -214,12 +214,12 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             {(job.salary || remote || nextRound) && (
                 <div className="flex flex-wrap gap-1 mb-2">
                     {job.salary && (
-                        <span className="px-1.5 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold rounded break-all">
+                        <span className="px-1.5 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold uppercase tracking-wider rounded break-all">
                             {job.salary}
                         </span>
                     )}
                     {remote && (
-                        <span className="px-1.5 py-0.5 bg-primary/10 text-primary dark:text-blue-400 text-[11px] font-bold rounded">
+                        <span className="px-1.5 py-0.5 bg-primary/10 text-primary dark:text-blue-400 text-[11px] font-bold uppercase tracking-wider rounded">
                             {t.board.remote}
                         </span>
                     )}

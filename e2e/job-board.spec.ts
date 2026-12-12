@@ -366,3 +366,25 @@ test('desktop board fills the shell and pages each status after filtering', asyn
     await expect(page.locator('#column-TO_APPLY .job-card')).toContainText(company);
     await expect(cards).toHaveCount(25);
 });
+
+test('Move closes when scrolling hides its trigger on either axis', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'Desktop popover');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const jobs = Array.from({ length: 30 }, (_, i) => ({
+        id: String(i), company: `Example ${i}`, position: 'Developer', status: 'RESEARCH',
+        date_added: '2026-01-01', last_updated: '2026-01-01',
+    }));
+    await page.route('**/rest/v1/jobs?*', route => route.fulfill({ json: jobs }));
+    await navigateTo(page, '/');
+    const column = page.locator('#column-RESEARCH');
+    const trigger = column.getByRole('button', { name: DE.board.moveTo }).first();
+    const panel = page.getByRole('dialog', { name: /Verschieben/ });
+    for (const scroller of [column, page.getByTestId('job-board')]) {
+        await trigger.click();
+        await expect(panel).toBeVisible();
+        await scroller.evaluate(el => el.scrollTo(el.scrollWidth, el.scrollHeight));
+        await expect(trigger).not.toBeInViewport();
+        await expect(panel).toBeHidden();
+        await scroller.evaluate(el => el.scrollTo(0, 0));
+    }
+});

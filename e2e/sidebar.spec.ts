@@ -243,3 +243,22 @@ test('mobile menu shows complete navigation despite a saved compact preference',
     await expect(page).toHaveURL(/\/timeline$/);
     await expect(page.getByRole('button', { name: 'Menü öffnen', exact: true })).toHaveAttribute('aria-expanded', 'false');
 });
+
+test('mobile drawer clears the safe area and returns keyboard focus on dismissal', async ({ page, isMobile }) => {
+    test.skip(!isMobile, 'Mobile drawer');
+    await openApp(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 54 } });
+    const opener = page.getByRole('button', { name: 'Menü öffnen' });
+    const close = sidebar(page).getByRole('button', { name: 'Menü schließen' });
+    await opener.click();
+    await expect(close).toBeFocused();
+    await expect.poll(async () => (await close.boundingBox())!.y).toBeGreaterThanOrEqual(54);
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('main :focus')).toBeInViewport();
+    await opener.click();
+    await close.click();
+    await expect(opener).toBeFocused();
+});

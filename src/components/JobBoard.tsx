@@ -139,6 +139,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     const observer = new ResizeObserver(position);
     observer.observe(panel);
     observer.observe(trigger);
+    // The trigger can be clipped by either the column or the horizontal board.
+    const visibility = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) setMoveToJob(null);
+    });
+    visibility.observe(trigger);
     position();
     panel.querySelector('button')?.focus({ preventScroll: true });
     window.addEventListener('resize', position);
@@ -147,6 +152,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     document.addEventListener('focusin', dismiss);
     return () => {
       observer.disconnect();
+      visibility.disconnect();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
       document.removeEventListener('pointerdown', dismiss);

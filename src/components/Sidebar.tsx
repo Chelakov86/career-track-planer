@@ -33,15 +33,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ];
     const toggleLabel = collapsed ? t.nav.expandSidebar : t.nav.collapseSidebar;
 
+    const drawer = React.useRef<HTMLElement>(null);
+    const closeButton = React.useRef<HTMLButtonElement>(null);
+
+    React.useLayoutEffect(() => {
+        const element = drawer.current;
+        if (!element) return;
+        const desktop = window.matchMedia('(min-width: 768px)');
+        const syncDrawer = () => {
+            element.inert = !desktop.matches && !mobileMenuOpen;
+        };
+        syncDrawer();
+        if (mobileMenuOpen) closeButton.current?.focus({ preventScroll: true });
+        desktop.addEventListener('change', syncDrawer);
+        return () => desktop.removeEventListener('change', syncDrawer);
+    }, [mobileMenuOpen, user]);
+
     if (!user) return null;
 
     return (
-        <aside id="app-sidebar" className={`
+        <aside ref={drawer} id="app-sidebar" className={`
             fixed inset-y-0 left-0 z-[45] md:z-30 w-64 shrink-0 bg-white dark:bg-slate-900 border-r border-gray-200 dark:border-slate-800 transform transition-[width,transform] duration-300 max-md:overflow-y-auto ease-in-out motion-reduce:transition-none md:translate-x-0 md:static md:h-screen flex flex-col
             ${collapsed ? 'md:w-20' : 'md:w-64'}
             ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}
         `}>
-            <div className={`p-4 md:p-3 border-b border-gray-100 dark:border-slate-800 flex items-center gap-3 md:gap-2 ${collapsed ? 'md:flex-col' : ''}`}>
+            <div
+                style={mobileMenuOpen ? { paddingTop: 'max(1rem, env(safe-area-inset-top))' } : undefined}
+                className={`p-4 md:p-3 border-b border-gray-100 dark:border-slate-800 flex items-center gap-3 md:gap-2 ${collapsed ? 'md:flex-col' : ''}`}
+            >
                 <img src="/favicon.svg?v=2" alt="" width={32} height={32} className="w-8 h-8 shrink-0 rounded-lg shadow-sm" />
                 <div className={`min-w-0 flex-1 ${collapsed ? 'md:hidden' : ''}`}>
                     <div className="font-bold text-gray-900 dark:text-white text-lg">CareerTrack</div>
@@ -50,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {mobileMenuOpen && (
                     <button
                         type="button"
-                        autoFocus
+                        ref={closeButton}
                         onClick={closeMobileMenu}
                         aria-label={t.nav.closeMenu}
                         className="md:hidden shrink-0 flex items-center justify-center w-11 h-11 rounded-lg text-gray-600 dark:text-gray-400 focus-visible:ring-2 focus-visible:ring-primary"

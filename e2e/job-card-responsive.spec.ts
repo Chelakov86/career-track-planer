@@ -146,8 +146,12 @@ test.describe('JobCard Responsive Behavior', () => {
         const card = await createJobWithNotes(page, `Responsive Tag ${Date.now()}`);
         for (const width of [375, 768, 1600]) {
             await page.setViewportSize({ width, height: 900 });
-            await expect(card.getByText('100k', { exact: true })).toBeVisible();
-            await expect(card.getByText('Remote', { exact: true })).toBeVisible();
+            for (const label of ['100k', 'Remote']) {
+                const tag = card.getByText(label, { exact: true });
+                await expect(tag).toBeVisible();
+                await expect(tag).toHaveCSS('text-transform', 'uppercase');
+                await expect(tag).toHaveCSS('letter-spacing', '0.55px');
+            }
         }
     });
 
