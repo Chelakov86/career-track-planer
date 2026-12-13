@@ -4,6 +4,7 @@ import { ScheduleView } from './components/ScheduleView';
 import { JobBoard } from './components/JobBoard';
 import { Dashboard } from './components/Dashboard';
 import { TimelineView } from './components/TimelineView';
+import { IntegrationView } from './components/IntegrationView';
 import { LoginPage } from './components/LoginPage';
 import { Layout } from './components/Layout';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -155,6 +156,10 @@ const AppContent: React.FC = () => {
                 language={language}
               />
             }
+          />
+          <Route
+            path="/integration"
+            element={<IntegrationView language={language} userId={user.id} />}
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

@@ -2,7 +2,7 @@
 
 ## Project Boundaries
 
-- This is a single Vite + React + TypeScript SPA. The browser entrypoint is `src/main.tsx`; `src/App.tsx` provides auth/theme context and owns the protected routes `/`, `/timeline`, `/schedule`, and `/stats`.
+- This is a single Vite + React + TypeScript SPA. The browser entrypoint is `src/main.tsx`; `src/App.tsx` provides auth/theme context and owns the protected routes `/`, `/timeline`, `/schedule`, `/stats`, and `/integration`.
 - `src/components/` contains UI, `src/contexts/` contains auth/theme state, `src/hooks/` contains Supabase CRUD, `src/lib/` contains client utilities, and `src/services/geminiService.ts` calls the AI API.
 - `api/` contains Vercel serverless functions, `migrations/` contains manually applied Supabase SQL, and `e2e/` contains all Playwright tests. The `@/*` TypeScript/Vite alias resolves to `src/*`.
 
@@ -23,6 +23,7 @@
 - All Supabase access is user-scoped. Preserve the auth guard and `user_id` filtering/RLS assumptions when changing CRUD or adding queries.
 - Job dates use `YYYY-MM-DD`; interview times use `HH:MM` (or the database `TIME` representation). Deleting a job cascades to its interview rounds in Supabase.
 - Add schema changes as a new file in `migrations/` and apply SQL manually in the Supabase Dashboard SQL Editor; npm scripts do not run migrations. Create `interview_rounds` before applying migrations that add its columns, Google Calendar source fields, or its timestamp trigger.
+- `/api/integration/jobs` is the token-authenticated boundary for external agents; each agent gets its own Integration Token. Only SHA-256 hashes are stored (`integration_tokens`) with fine-grained exact scopes (`jobs:read`, `jobs:create`, `jobs:update-status`, `jobs:update-notes`, `interviews:read` — none implies another; interview rounds are omitted without `interviews:read`) and optional `expires_at` (expired → 401 `token_expired`). The service-role client must always scope queries by the token owner's `user_id`, and `SUPABASE_SERVICE_ROLE_KEY` must remain server-side (never `VITE_`). Writes are audit-logged best-effort to `integration_audit_log` (minimal details, never notes content; GET is not audited; clients have select-only RLS). Application Events still come from the `jobs` trigger — the endpoint sets the same `status_changed_on`/`status_change_token`/`status_timezone_offset_minutes` transport fields as `useJobs` and never inserts events itself.
 - `/api/gemini` is the server-side boundary for Gemini. Keep `GEMINI_API_KEY` in server-side environment configuration only; client code should call the endpoint through `src/services/geminiService.ts`.
 
 ## UI Conventions

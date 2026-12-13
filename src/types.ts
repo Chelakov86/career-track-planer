@@ -62,6 +62,45 @@ export interface ApplicationEvent {
   backfilled: boolean;
 }
 
+export type IntegrationScope =
+  | 'jobs:read'
+  | 'jobs:create'
+  | 'jobs:update-status'
+  | 'jobs:update-notes'
+  | 'interviews:read';
+
+export interface IntegrationToken {
+  id: string;
+  name: string;
+  scopes: IntegrationScope[];
+  expiresAt?: string | null;
+  createdAt: string;
+  lastUsedAt?: string | null;
+  revokedAt?: string | null;
+}
+
+export type IntegrationAuditAction =
+  | 'job.created'
+  | 'job.deduplicated'
+  | 'job.status_updated'
+  | 'job.notes_updated'
+  | 'job.updated';
+
+export interface IntegrationAuditEntry {
+  id: string;
+  tokenName: string;
+  action: IntegrationAuditAction;
+  jobId?: string | null;
+  details: {
+    company?: string;
+    position?: string;
+    fromStatus?: string;
+    toStatus?: string;
+    status?: string;
+  };
+  createdAt: string;
+}
+
 export type Grain = 'day' | 'week' | 'month';
 
 export type PeriodPreset =
