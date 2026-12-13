@@ -225,7 +225,7 @@ type FocusTimerStorage = Pick<Storage, 'getItem'> & Partial<Pick<Storage, 'setIt
 const parseStoredFocusTimerSession = (
   raw: string,
   validFocusBlockIds: ReadonlySet<string>
-): { session: FocusTimerSession | null; isStaleDate?: boolean; parsedDate?: string } => {
+): { session: FocusTimerSession | null; parsedDate?: string } => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

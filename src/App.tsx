@@ -55,7 +55,16 @@ const AppContent: React.FC = () => {
   } = useApplicationEvents(user, jobsRevision, { enabled: needsApplicationEvents });
 
   const currentSchedule = getSchedule(language);
-  const validFocusBlockIds = useMemo(() => getFocusEligibleBlockIds(currentSchedule), [currentSchedule]);
+  const focusBlockKey = currentSchedule
+    .filter(block => block.category !== 'Break')
+    .map(block => block.id)
+    .join(',');
+  const validFocusBlockIds = useMemo(
+    () => getFocusEligibleBlockIds(currentSchedule),
+    // Keep the eligible ID set stable across EN/DE switches when IDs are unchanged.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [focusBlockKey]
+  );
 
   useEffect(() => {
     document.documentElement.lang = language === 'de' ? 'de' : 'en';

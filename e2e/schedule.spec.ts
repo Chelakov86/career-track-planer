@@ -1279,12 +1279,16 @@ test.describe('Schedule View - Persistent Focus Timer', () => {
         await page.clock.fastForward(26 * 60 * 1000);
 
         const completedBanner = page.getByTestId('focus-timer-completed');
+        const completedStatus = page.getByTestId('focus-timer-completed-status');
         await expect(completedBanner).toHaveCount(1);
         await expect(completedBanner).toBeVisible();
-        await expect(completedBanner).toHaveAttribute('role', 'status');
-        await expect(completedBanner).toHaveAttribute('aria-live', 'polite');
-        await expect(completedBanner).toContainText('00:00');
-        await expect(completedBanner).toContainText('Recherche & Screening');
+        await expect(completedStatus).toHaveCount(1);
+        await expect(completedStatus).toHaveAttribute('role', 'status');
+        await expect(completedStatus).toHaveAttribute('aria-live', 'polite');
+        await expect(completedStatus).toContainText('00:00');
+        await expect(completedStatus).toContainText('Recherche & Screening');
+        // Interactive actions stay outside the live status region so button labels are not appended to announcements
+        await expect(completedStatus.getByRole('button')).toHaveCount(0);
 
         // Must NEVER automatically check the block complete
         await expect(block1Checkbox).not.toBeChecked();

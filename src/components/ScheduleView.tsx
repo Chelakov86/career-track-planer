@@ -270,15 +270,13 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     const target = focusControlTargetRef.current;
     if (!target) return;
 
+    focusControlTargetRef.current = null;
     const element =
       target.kind === 'primary'
         ? primaryTimerButtonRefs.current[target.blockId]
         : startTimerButtonRefs.current[target.blockId];
 
-    if (element) {
-      focusControlTargetRef.current = null;
-      element.focus();
-    }
+    element?.focus();
   }, [focusSession, pendingSwitchBlockId]);
 
   // Sync advice cache across language, day rollover, or account changes and invalidate stale requests.
@@ -943,14 +941,17 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                             </button>
                           ) : blockFocusSession.status === 'completed' ? (
                             <div
-                              role="status"
-                              aria-live="polite"
-                              aria-atomic="true"
                               data-testid="focus-timer-completed"
                               className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-3.5 space-y-2.5"
                             >
                               <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-start gap-2.5 min-w-0">
+                                <div
+                                  role="status"
+                                  aria-live="polite"
+                                  aria-atomic="true"
+                                  data-testid="focus-timer-completed-status"
+                                  className="flex items-start gap-2.5 min-w-0"
+                                >
                                   <CheckCircle2
                                     className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-300"
                                     aria-hidden="true"
