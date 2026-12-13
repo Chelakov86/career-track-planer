@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { User } from '../types';
 import { supabase } from '../lib/supabase';
 import { getGoogleCalendarProviderToken, requestGoogleCalendarAccess } from '../lib/googleCalendarAuth';
@@ -11,6 +11,7 @@ interface AuthContextType {
   requestGoogleCalendarAccess: () => Promise<void>;
   logout: () => Promise<void>;
   isLoading: boolean;
+  isSendingMagicLink: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -36,6 +37,8 @@ const areUsersEqual = (a: User | null, b: User | null): boolean => {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSendingMagicLink, setIsSendingMagicLink] = useState(false);
+  const magicLinkRequestRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     let isActive = true;
@@ -76,20 +79,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithEmail = async (email: string) => {
-    try {
-      const { error } = await supabase.auth.signInWithOtp({
-        email,
-        options: {
-          emailRedirectTo: import.meta.env.VITE_SITE_URL || window.location.origin,
-        },
-      });
-      if (error) throw error;
-    } catch (error) {
-      console.error("Error sending magic link:", error);
-      throw error;
+  const loginWithEmail = useCallback(async (email: string) => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) return;
+    if (magicLinkRequestRef.current) {
+      return magicLinkRequestRef.current;
     }
-  };
+
+    setIsSendingMagicLink(true);
+    const request = (async () => {
+      try {
+        const { error } = await supabase.auth.signInWithOtp({
+          email: trimmedEmail,
+          options: {
+            emailRedirectTo: import.meta.env.VITE_SITE_URL || window.location.origin,
+          },
+        });
+        if (error) throw error;
+      } catch (error) {
+        console.error("Error sending magic link:", error);
+        throw error;
+      } finally {
+        magicLinkRequestRef.current = null;
+        setIsSendingMagicLink(false);
+      }
+    })();
+
+    magicLinkRequestRef.current = request;
+    return request;
+  }, []);
 
   const logout = async () => {
     await supabase.auth.signOut();
@@ -105,7 +123,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       getGoogleCalendarProviderToken,
       requestGoogleCalendarAccess: () => requestGoogleCalendarAccess(user),
       logout,
-      isLoading
+      isLoading,
+      isSendingMagicLink
     }}>
       {children}
     </AuthContext.Provider>
