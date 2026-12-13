@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
+import { TRANSLATIONS } from '../src/constants';
 import { DE, EN, navigateTo, openSettings, closeSettings } from './helpers';
+import { setupMockSupabase } from './mockSupabase';
 
 async function findApplication(page: Page, company: string) {
     // Same-day applications may be beyond the first page of the board.
@@ -381,5 +383,358 @@ test.describe('Dashboard console hygiene', () => {
         await expect(page.getByTestId('activity-chart')).toBeVisible({ timeout: 10000 });
 
         expect(consoleErrors).toEqual([]);
+    });
+});
+
+test.describe('Dashboard redesigned analytics (deterministic)', () => {
+    test.use({ storageState: { cookies: [], origins: [] } });
+
+    const USER_ID = '00000000-0000-4000-8000-000000000077';
+    const makeDbJob = (
+        id: string,
+        status: string,
+        company: string,
+        position: string,
+        dateAdded = '2026-12-01',
+        lastUpdated = dateAdded
+    ) => ({
+        id,
+        user_id: USER_ID,
+        company,
+        position,
+        location: 'Remote',
+        status,
+        date_added: dateAdded,
+        last_updated: lastUpdated,
+        updated_at: `${lastUpdated}T10:00:00Z`,
+        notes: '',
+        salary: null,
+        link: null,
+    });
+
+    const makeDbEvent = (
+        id: string,
+        jobId: string,
+        fromStatus: string | null,
+        toStatus: string,
+        occurredOn: string,
+        backfilled = false,
+        createdAt = `${occurredOn}T10:00:00Z`
+    ) => ({
+        id,
+        job_id: jobId,
+        user_id: USER_ID,
+        from_status: fromStatus,
+        to_status: toStatus,
+        occurred_on: occurredOn,
+        created_at: createdAt,
+        backfilled,
+    });
+
+    test('distinguishes current snapshot KPIs from period cohort rates, supports drill-downs and restores focus', async ({ page }) => {
+        const state = await setupMockSupabase(page);
+        await page.clock.setFixedTime(new Date(2026, 11, 12, 12, 0));
+
+        state.jobs = [
+            makeDbJob('job-new-1', 'APPLIED', 'Nordic Cloud GmbH', 'Frontend Engineer', '2026-12-08'),
+            makeDbJob('job-new-2', 'INTERVIEW', 'Alpine AI AG', 'Staff UI Engineer', '2026-12-09', '2026-12-10'),
+            makeDbJob('job-old-offer', 'OFFER', 'Legacy Systems GmbH', 'Principal Engineer', '2026-08-01', '2026-08-15'),
+            makeDbJob('job-to-apply', 'TO_APPLY', 'Draft Labs', 'Product Engineer', '2026-12-05'),
+            makeDbJob('job-research', 'RESEARCH', 'Idea Corp', 'Architect', '2026-12-02'),
+            makeDbJob('job-rejected', 'REJECTED', 'Closed Inc', 'Developer', '2026-12-01', '2026-12-04'),
+        ];
+        state.events = [
+            makeDbEvent('ev-1', 'job-new-1', 'TO_APPLY', 'APPLIED', '2026-12-08'),
+            makeDbEvent('ev-2', 'job-new-2', null, 'APPLIED', '2026-12-09'),
+            makeDbEvent('ev-3', 'job-new-2', 'APPLIED', 'INTERVIEW', '2026-12-10'),
+            // Legacy backfilled job in OFFER without an OFFER event -> must not infer offer, must flag legacy history
+            makeDbEvent('ev-4', 'job-old-offer', 'RESEARCH', 'APPLIED', '2026-08-01', true),
+            makeDbEvent('ev-5', 'job-rejected', 'APPLIED', 'REJECTED', '2026-12-04'),
+        ];
+        state.rounds = [
+            {
+                id: 'round-legacy-1',
+                job_id: 'job-old-offer',
+                round_name: 'Final Panel',
+                interview_date: '2026-08-10',
+                start_time: '14:00:00',
+                status: 'completed',
+            },
+        ];
+
+        await page.goto('/stats');
+        await expect(page.getByRole('heading', { level: 1, name: DE.dashboard.title })).toBeVisible({ timeout: 10000 });
+
+        // Snapshot KPIs: Active Pipeline = TO_APPLY + APPLIED + INTERVIEW + OFFER = 4; Active Interviews = 1
+        await expect(page.getByTestId('kpi-active-pipeline-value')).toHaveText('4');
+        await expect(page.getByTestId('kpi-active-interviews-value')).toHaveText('1');
+
+        // Default period (last_8_weeks: 2026-10-19..2026-12-12): 2 submissions (job-new-1, job-new-2), 1 interview, 0 offers
+        await expect(page.getByTestId('kpi-interview-rate-value')).toHaveText('50 %');
+        await expect(page.getByTestId('kpi-interview-rate-ratio')).toContainText('1 von 2');
+        await expect(page.getByTestId('kpi-offer-rate-value')).toHaveText('0 %');
+        await expect(page.getByTestId('kpi-offer-rate-ratio')).toContainText('0 von 2');
+        await expect(page.getByTestId('kpi-legacy-history-note')).toHaveCount(0);
+
+        // Changing Grain changes activity grouping only — snapshot and cohort KPIs do not change
+        await page.getByTestId('analytics-grain-day').click();
+        await expect(page.getByTestId('kpi-active-pipeline-value')).toHaveText('4');
+        await expect(page.getByTestId('kpi-interview-rate-value')).toHaveText('50 %');
+
+        // Switching to All Time includes the legacy backfilled job -> 2/3 interview (via completed round), 0/3 offer (never inferred)
+        await page.getByTestId('analytics-period').selectOption('all_time');
+        await expect(page.getByTestId('kpi-active-pipeline-value')).toHaveText('4');
+        await expect(page.getByTestId('kpi-active-interviews-value')).toHaveText('1');
+        await expect(page.getByTestId('kpi-interview-rate-value')).toHaveText('66,7 %');
+        await expect(page.getByTestId('kpi-interview-rate-ratio')).toContainText('2 von 3');
+        await expect(page.getByTestId('kpi-offer-rate-value')).toHaveText('0 %');
+        await expect(page.getByTestId('kpi-offer-rate-ratio')).toContainText('0 von 3');
+        await expect(page.getByTestId('kpi-interview-rate-legacy-badge')).toBeVisible();
+        await expect(page.getByTestId('kpi-offer-rate-legacy-badge')).toBeVisible();
+        await expect(page.getByTestId('kpi-legacy-history-note')).toBeVisible();
+
+        // Empty period yields — (no submissions), while snapshot KPIs remain unchanged
+        await page.getByTestId('analytics-period').selectOption('custom');
+        await page.getByLabel(DE.dashboard.from).fill('2025-01-01');
+        await page.getByLabel(DE.dashboard.to).fill('2025-01-07');
+        await expect(page.getByTestId('kpi-active-pipeline-value')).toHaveText('4');
+        await expect(page.getByTestId('kpi-active-interviews-value')).toHaveText('1');
+        await expect(page.getByTestId('kpi-interview-rate-value')).toHaveText('—');
+        await expect(page.getByTestId('kpi-offer-rate-value')).toHaveText('—');
+
+        // Switch back to last_8_weeks and test drill-downs on all 4 KPIs + read-only modal + focus restoration
+        await page.getByTestId('analytics-period').selectOption('last_8_weeks');
+        await page.getByTestId('kpi-active-pipeline').click();
+        await expect(page.getByTestId('kpi-drilldown')).toBeVisible();
+        await expect(page.getByTestId('kpi-drilldown-description')).toContainText('4');
+        await expect(page.getByTestId('kpi-drilldown-row')).toHaveCount(4);
+
+        await page.getByTestId('kpi-interview-rate').click();
+        await expect(page.getByTestId('kpi-drilldown-row')).toHaveCount(1);
+        await expect(page.getByTestId('kpi-drilldown-row').first()).toContainText('Alpine AI AG');
+
+        // Toggle cohort tab to inspect all submitted applications
+        await page.getByTestId('kpi-drilldown-tab-cohort').click();
+        await expect(page.getByTestId('kpi-drilldown-row')).toHaveCount(2);
+
+        // Open read-only JobModal from drill-down row via keyboard and verify focus restoration
+        const firstRow = page.getByTestId('kpi-drilldown-row').first();
+        await firstRow.focus();
+        await page.keyboard.press('Enter');
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByRole('button', { name: DE.board.edit })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(firstRow).toBeFocused();
+    });
+
+    test('renders all six statuses with skewed counts (433 vs 1 vs 0) and keeps equal-height desktop cards when activity drill-down opens', async ({ page, isMobile }) => {
+        const state = await setupMockSupabase(page);
+        if (!process.env.TEST_TAILWIND_PATH) {
+            await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
+        }
+        await page.clock.setFixedTime(new Date(2026, 11, 12, 12, 0));
+
+        const rejectedJobs = Array.from({ length: 433 }, (_, i) =>
+            makeDbJob(`rej-${i}`, 'REJECTED', `Company ${i}`, 'Engineer', '2026-11-01', '2026-11-05')
+        );
+        state.jobs = [
+            ...rejectedJobs,
+            makeDbJob('int-1', 'INTERVIEW', 'Solo Interview GmbH', 'Lead Engineer', '2026-12-05', '2026-12-10'),
+        ];
+        state.events = [
+            makeDbEvent('ev-int-add', 'int-1', null, 'APPLIED', '2026-12-05'),
+            makeDbEvent('ev-int-move', 'int-1', 'APPLIED', 'INTERVIEW', '2026-12-10'),
+        ];
+
+        await page.goto('/stats');
+        const funnel = page.getByTestId('funnel-chart');
+        await expect(funnel).toBeVisible({ timeout: 10000 });
+
+        // All 6 German labels and inline counts (433, 1, 0) are visible without hovering
+        for (const label of DE.board.columns) {
+            await expect(funnel).toContainText(label);
+        }
+        await expect(funnel).toContainText('433');
+        await expect(funnel).toContainText('1');
+        await expect(funnel).toContainText('0');
+        // No adjacent-status percentage conversion badges in Pipeline Distribution
+        await expect(funnel).not.toContainText('%');
+
+        // Expanding the activity drill-down renders outside the equal-height chart row
+        await page.getByTestId('analytics-total-applied').click();
+        await expect(page.getByTestId('analytics-jobs')).toBeVisible();
+        const isInsidePrimaryRow = await page.getByTestId('analytics-primary-row').getByTestId('analytics-jobs').count();
+        expect(isInsidePrimaryRow).toBe(0);
+
+        if (!isMobile) {
+            const kpiHeights = await page.getByTestId('kpi-strip').locator('> button').evaluateAll(
+                elements => elements.map(el => Math.round(el.getBoundingClientRect().height))
+            );
+            expect(kpiHeights).toHaveLength(4);
+            expect(Math.max(...kpiHeights) - Math.min(...kpiHeights)).toBeLessThanOrEqual(2);
+
+            const heights = await page.getByTestId('analytics-primary-row').locator('> section').evaluateAll(
+                elements => elements.map(el => Math.round(el.getBoundingClientRect().height))
+            );
+            expect(heights).toHaveLength(2);
+            expect(Math.abs(heights[0] - heights[1])).toBeLessThanOrEqual(2);
+        }
+    });
+
+    test('shows five latest non-future Recent Transitions with rounds, approximate dates, modal details and Timeline link', async ({ page }) => {
+        const state = await setupMockSupabase(page);
+        await page.clock.setFixedTime(new Date(2026, 11, 12, 12, 0));
+
+        state.jobs = [
+            makeDbJob('job-1', 'INTERVIEW', 'Alpha Tech', 'Frontend Engineer', '2026-11-01', '2026-12-11'),
+            makeDbJob('job-2', 'APPLIED', 'Beta Cloud', 'Backend Engineer', '2026-11-02', '2026-12-10'),
+        ];
+        state.events = [
+            makeDbEvent('ev-future', 'job-1', 'INTERVIEW', 'OFFER', '2026-12-20', false),
+            makeDbEvent('ev-1', 'job-1', 'APPLIED', 'INTERVIEW', '2026-12-11', false),
+            makeDbEvent('ev-2', 'job-2', 'RESEARCH', 'APPLIED', '2026-12-10', true),
+            makeDbEvent('ev-3', 'job-1', null, 'RESEARCH', '2026-12-08', false),
+            makeDbEvent('ev-4', 'job-2', null, 'RESEARCH', '2026-12-07', false),
+            makeDbEvent('ev-5-older', 'job-1', 'RESEARCH', 'TO_APPLY', '2026-12-01', false),
+        ];
+        state.rounds = [
+            {
+                id: 'round-future-scheduled',
+                job_id: 'job-1',
+                round_name: 'Future Panel',
+                interview_date: '2026-12-25',
+                start_time: '15:00:00',
+                status: 'scheduled',
+            },
+            {
+                id: 'round-past-completed',
+                job_id: 'job-1',
+                round_name: 'Tech Screen',
+                interview_date: '2026-12-09',
+                start_time: '11:00:00',
+                status: 'completed',
+            },
+        ];
+
+        await page.goto('/stats');
+        const section = page.getByTestId('recent-transitions');
+        await expect(section).toBeVisible({ timeout: 10000 });
+        await expect(section).toContainText(DE.dashboard.scopeAllHistory);
+
+        const rows = section.getByTestId('recent-transition-row');
+        await expect(rows).toHaveCount(5);
+
+        // Excludes future entries and raw ISO dates
+        await expect(section).not.toContainText('Future Panel');
+        await expect(section).not.toContainText(/\b\d{4}-\d{2}-\d{2}\b/);
+
+        // Distinguishes round entry from transition entries and marks backfilled approximate date
+        await expect(section.locator('[data-entry-kind="round"]')).toHaveCount(1);
+        await expect(section.locator('[data-entry-kind="round"]')).toContainText('Tech Screen');
+        await expect(section.locator('[data-entry-kind="transition"]')).toHaveCount(4);
+        await expect(section.getByTestId('recent-transition-approximate')).toHaveCount(1);
+        await expect(section.getByTestId('recent-transition-approximate')).toHaveText(TRANSLATIONS.de.timeline.approximate);
+
+        // Opens read-only JobModal in place and restores focus
+        await rows.first().click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText('Alpha Tech');
+        await expect(dialog.getByRole('button', { name: DE.board.edit })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(rows.first()).toBeFocused();
+
+        // Links to Timeline
+        await section.getByTestId('recent-transitions-timeline-link').click();
+        await expect(page).toHaveURL(/\/timeline$/);
+        await expect(page.getByRole('heading', { level: 1, name: DE.timeline.title })).toBeVisible();
+    });
+
+    test('distinguishes loading, failure and empty results cleanly', async ({ page }) => {
+        const state = await setupMockSupabase(page);
+        state.jobs = [];
+        state.events = [];
+
+        let releaseEvents: () => void = () => {};
+        const waitForEvents = new Promise<void>(resolve => { releaseEvents = resolve; });
+        await page.route('**/rest/v1/application_events?*', async route => {
+            await waitForEvents;
+            await route.fallback();
+        });
+
+        await page.goto('/stats', { waitUntil: 'domcontentloaded' });
+        await expect(page.getByRole('status').first()).toBeVisible({ timeout: 10000 });
+        releaseEvents();
+
+        await expect(page.getByTestId('kpi-active-pipeline-value')).toHaveText('0');
+        await expect(page.getByTestId('kpi-interview-rate-value')).toHaveText('—');
+        await expect(page.getByTestId('kpi-offer-rate-value')).toHaveText('—');
+        await expect(page.getByTestId('funnel-empty')).toBeVisible();
+        await expect(page.getByTestId('recent-transitions-empty')).toBeVisible();
+
+        // Failure state shows alerts and never pretends data is empty
+        await page.unroute('**/rest/v1/application_events?*');
+        state.failAt = 0;
+        await page.reload();
+        await expect(page.getByRole('alert').first()).toBeVisible({ timeout: 10000 });
+        await expect(page.getByTestId('recent-transitions-empty')).toHaveCount(0);
+    });
+
+    test('supports DE/EN, light/dark themes, long labels and responsive viewports without horizontal overflow or console errors', async ({ page }) => {
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('console', message => {
+            if (message.type() === 'error') errors.push(message.text());
+        });
+
+        const state = await setupMockSupabase(page);
+        if (!process.env.TEST_TAILWIND_PATH) {
+            await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
+        }
+        await page.clock.setFixedTime(new Date(2026, 11, 12, 12, 0));
+
+        state.jobs = [
+            makeDbJob('job-long', 'INTERVIEW', 'International Enterprise Solutions GmbH & Co. KG', 'Principal Distributed Systems & Frontend Platform Engineer', '2026-12-01', '2026-12-10'),
+        ];
+        state.events = [
+            makeDbEvent('ev-long-1', 'job-long', null, 'APPLIED', '2026-12-01', true),
+            makeDbEvent('ev-long-2', 'job-long', 'APPLIED', 'INTERVIEW', '2026-12-10', false),
+        ];
+
+        await page.goto('/stats');
+        await expect(page.getByTestId('activity-chart')).toBeVisible({ timeout: 10000 });
+
+        for (const [width, height] of [[1440, 900], [1280, 720], [768, 1024], [390, 844], [360, 800]]) {
+            await page.setViewportSize({ width, height });
+            const lang = [1440, 768, 360].includes(width) ? 'de' : 'en';
+            const theme = lang === 'de' ? 'light' : 'dark';
+
+            await page.evaluate(({ lang, theme }) => {
+                localStorage.setItem('career_track_language', lang);
+                localStorage.setItem('career_track_theme', theme);
+            }, { lang, theme });
+            await page.goto('/stats');
+
+            const expectedTitle = lang === 'de' ? DE.dashboard.title : EN.dashboard.title;
+            await expect(page.getByRole('heading', { level: 1, name: expectedTitle })).toBeVisible({ timeout: 10000 });
+            await expect(page.getByTestId('activity-chart')).toBeVisible({ timeout: 10000 });
+            await expect(page.locator('html')).toHaveAttribute('lang', lang);
+            expect(await page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(theme === 'dark');
+
+            // Verify dark/light chart colors update properly
+            const expectedGrid = theme === 'dark' ? '#334155' : '#e5e7eb';
+            const expectedTick = theme === 'dark' ? '#94a3b8' : '#6b7280';
+            await expect(page.getByTestId('funnel-chart').locator('.recharts-cartesian-grid line').first()).toHaveAttribute('stroke', expectedGrid);
+            await expect(page.getByTestId('funnel-chart').locator('.recharts-cartesian-axis-tick text').first()).toHaveAttribute('fill', expectedTick);
+            await expect(page.getByTestId('activity-chart').locator('.recharts-cartesian-grid line').first()).toHaveAttribute('stroke', expectedGrid);
+
+            // Verify no page-level horizontal overflow
+            expect(await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+
+        expect(errors).toEqual([]);
     });
 });

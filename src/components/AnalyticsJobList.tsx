@@ -66,8 +66,11 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
             <button
               type="button"
               data-testid="analytics-job-row"
-              onClick={() => onSelectJob(item.job)}
-              className="w-full flex items-center gap-3 text-left p-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-700/40 hover:border-primary/40 dark:hover:border-primary/40 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+              onClick={event => {
+                event.currentTarget.focus({ preventScroll: true });
+                onSelectJob(item.job);
+              }}
+              className="w-full flex items-center gap-3 text-left p-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 hover:border-primary/40 dark:hover:border-primary/40 hover:bg-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 transition-colors"
             >
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-gray-800 dark:text-white truncate">

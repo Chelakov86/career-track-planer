@@ -167,7 +167,8 @@ A near-monochrome working palette with a single committed accent and a closed se
 
 - **Shell:** fixed 256px left sidebar (`md:` and up) with brand header, nav, and a settings footer; below `md` the sidebar becomes an off-canvas slide-over (300ms ease-in-out) above a dimmed mobile header, with its own close button and settings.
 - **Board:** horizontally scrolling status columns with edge fades and 16px card gaps. Each status initially shows 25 applications on desktop or 8 on mobile.
-- **Content pages (Timeline, Schedule, Stats):** single-column feeds of bordered cards, `space-y` stacking, generous page padding (16–24px).
+- **Content pages (Timeline, Schedule):** single-column feeds of bordered cards, `space-y` stacking, generous page padding (16–24px).
+- **Stats desktop grid exception (`/stats`):** unlike the single-column Timeline and Schedule feeds, Stats uses a responsive multi-column Bento grid on desktop (`lg:` and up): a full-width Selected Period & Grain control bar, a 4-column equal-height KPI strip (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-4`), an equal-height 2-column primary chart row (`grid-cols-1 lg:grid-cols-2`) pairing Pipeline Distribution and Application Analytics, and a 2-column secondary row pairing Rejection Depth and Recent Transitions. Expandable drill-down job lists (KPI drill-downs and period-activity job lists) render outside the equal-height KPI and chart rows so paired cards stay aligned; all rows stack into a single column on narrow mobile viewports.
 - **Wide screens** — At `2xl`, cards also show a two-line notes preview and expandable interview rounds.
 - **Spacing rhythm:** multiples of 4px; 8/12/16px inside components, 24/32px between regions.
 - **Breakpoints:** Tailwind defaults — sm 640, md 768, lg 1024, xl 1280, 2xl 1536.
