@@ -108,21 +108,26 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
 
   useEffect(() => {
     const target = pendingFocusRef.current;
-    if (!target) return;
+    if (!target || isSendingMagicLink) return;
 
     if (target === 'sent-heading' && sent) {
       sentHeadingRef.current?.focus();
-      pendingFocusRef.current = null;
-    } else if (target === 'email-input' && !sent && !isSendingMagicLink) {
+    } else if (target === 'email-input' && !sent) {
       emailInputRef.current?.focus();
-      pendingFocusRef.current = null;
-    } else if (target === 'resend-button' && sent && !isSendingMagicLink && activeSentCooldown === 0) {
-      resendButtonRef.current?.focus();
-      pendingFocusRef.current = null;
-    } else if (target === 'submit-button' && !sent && !isSendingMagicLink && activeFormCooldown === 0) {
-      submitButtonRef.current?.focus();
-      pendingFocusRef.current = null;
+    } else if (target === 'resend-button' && sent) {
+      if (activeSentCooldown === 0) {
+        resendButtonRef.current?.focus();
+      } else {
+        sentHeadingRef.current?.focus();
+      }
+    } else if (target === 'submit-button' && !sent) {
+      if (activeFormCooldown === 0) {
+        submitButtonRef.current?.focus();
+      } else {
+        emailInputRef.current?.focus();
+      }
     }
+    pendingFocusRef.current = null;
   }, [sent, isSendingMagicLink, activeFormCooldown, activeSentCooldown, formError, sentError, resendFeedbackCount]);
 
   const formatErrorMessage = (error: MagicLinkError, genericMessage: string): string => {
@@ -322,7 +327,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
                 type="button"
                 onClick={handleUseDifferentEmail}
                 disabled={isSendingMagicLink}
-                className="w-full flex items-center justify-center px-4 py-2 text-sm font-medium rounded-lg text-primary dark:text-blue-400 hover:bg-primary/5 dark:hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full flex items-center justify-center px-4 py-2.5 text-sm font-medium rounded-lg text-primary dark:text-blue-400 hover:bg-primary/5 dark:hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {t.login.useDifferentEmail}
               </button>
@@ -347,7 +352,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ language, setLanguage }) =
                     setFormError(null);
                   }
                 }}
-                aria-invalid={formError ? true : undefined}
                 aria-describedby={formError ? formErrorId : undefined}
                 disabled={isSendingMagicLink}
                 className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-900 dark:text-white placeholder:text-gray-500 dark:placeholder:text-slate-400 focus:border-transparent focus:ring-2 focus:ring-primary/50 outline-none transition-all disabled:opacity-60"
