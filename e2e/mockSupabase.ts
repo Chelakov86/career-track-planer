@@ -177,6 +177,13 @@ export async function setupMockSupabase(page: Page) {
                 });
                 return;
             }
+            if (method === 'DELETE') {
+                const idParam = url.searchParams.get('id');
+                const targetId = idParam?.replace(/^eq\./, '');
+                state.jobs = state.jobs.filter(job => job.id !== targetId);
+                await route.fulfill({ status: 204 });
+                return;
+            }
         }
 
         if (url.pathname === '/rest/v1/interview_rounds' && method === 'GET') {

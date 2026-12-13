@@ -91,6 +91,7 @@ const AppContent: React.FC = () => {
           element={
             <JobBoard
               jobs={jobs}
+              userId={user.id}
               onAddJob={addJob}
               onEditJob={editJob}
               onUpdateStatus={updateStatus}
@@ -98,6 +99,7 @@ const AppContent: React.FC = () => {
               onRefetchJobs={refetchJobs}
               language={language}
               loading={loading}
+              loadFailed={loadFailed}
             />
           }
         />

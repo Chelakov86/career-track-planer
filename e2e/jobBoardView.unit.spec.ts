@@ -1,0 +1,181 @@
+import { test, expect } from '@playwright/test';
+import { ApplicationStatus, JobApplication } from '../src/types';
+import {
+  formatLastUpdatedDate,
+  formatNextScheduledInterview,
+  getBoardViewStorageKey,
+  getNextScheduledInterviewRound,
+  MISSING_VALUE_PLACEHOLDER,
+  paginateItems,
+  readBoardViewMode,
+  TABLE_PAGE_SIZE,
+  writeBoardViewMode,
+} from '../src/lib/jobBoardView';
+
+const makeJob = (overrides: Partial<JobApplication> = {}): JobApplication => ({
+  id: 'job-1',
+  company: 'Acme Corp',
+  position: 'Software Engineer',
+  location: 'Berlin',
+  status: ApplicationStatus.RESEARCH,
+  dateAdded: '2026-05-01',
+  lastUpdated: '2026-05-02',
+  updatedAt: '2026-05-02T10:30:00.000Z',
+  notes: '',
+  ...overrides,
+});
+
+test.describe('Job Board table/list view utilities', () => {
+  test('persists view mode per user with safe fallback on invalid or throwing storage', () => {
+    const store = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+
+    expect(getBoardViewStorageKey('user-a')).toBe('careertrack.boardView.user-a');
+    expect(getBoardViewStorageKey('')).toBeNull();
+    expect(getBoardViewStorageKey(null)).toBeNull();
+
+    // Default to board
+    expect(readBoardViewMode('user-a', memoryStorage)).toBe('board');
+    expect(readBoardViewMode(undefined, memoryStorage)).toBe('board');
+
+    // User-scoped persistence
+    writeBoardViewMode('user-a', 'table', memoryStorage);
+    expect(readBoardViewMode('user-a', memoryStorage)).toBe('table');
+    expect(readBoardViewMode('user-b', memoryStorage)).toBe('board');
+
+    // Corrupt stored values fall back to board
+    store.set('careertrack.boardView.user-b', 'unexpected');
+    expect(readBoardViewMode('user-b', memoryStorage)).toBe('board');
+
+    // Throwing storage never crashes
+    const brokenStorage = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(readBoardViewMode('user-a', brokenStorage)).toBe('board');
+    expect(() => writeBoardViewMode('user-a', 'table', brokenStorage)).not.toThrow();
+  });
+
+  test('selects and formats the next scheduled Interview Round accurately', () => {
+    const now = new Date(2026, 4, 10, 14, 0, 0); // 2026-05-10 14:00 local
+    const job = makeJob({
+      interviewRounds: [
+        {
+          id: 'r-past',
+          jobId: 'job-1',
+          roundName: 'Past Screen',
+          interviewDate: '2026-05-09',
+          startTime: '10:00',
+          status: 'scheduled',
+          createdAt: '2026-05-01T10:00:00Z',
+          updatedAt: '2026-05-01T10:00:00Z',
+        },
+        {
+          id: 'r-earlier-today',
+          jobId: 'job-1',
+          roundName: 'Morning Call',
+          interviewDate: '2026-05-10',
+          startTime: '11:00',
+          status: 'scheduled',
+          createdAt: '2026-05-01T10:00:00Z',
+          updatedAt: '2026-05-01T10:00:00Z',
+        },
+        {
+          id: 'r-completed',
+          jobId: 'job-1',
+          roundName: 'Completed Future',
+          interviewDate: '2026-05-11',
+          startTime: '09:00',
+          status: 'completed',
+          createdAt: '2026-05-01T10:00:00Z',
+          updatedAt: '2026-05-01T10:00:00Z',
+        },
+        {
+          id: 'r-next',
+          jobId: 'job-1',
+          roundName: 'Technical Round',
+          interviewDate: '2026-05-10',
+          startTime: '15:30:00',
+          status: 'scheduled',
+          createdAt: '2026-05-01T10:00:00Z',
+          updatedAt: '2026-05-01T10:00:00Z',
+        },
+        {
+          id: 'r-later',
+          jobId: 'job-1',
+          roundName: 'Final Round',
+          interviewDate: '2026-05-14',
+          startTime: '10:00',
+          status: 'scheduled',
+          createdAt: '2026-05-01T10:00:00Z',
+          updatedAt: '2026-05-01T10:00:00Z',
+        },
+      ],
+    });
+
+    const next = getNextScheduledInterviewRound(job, now);
+    expect(next?.id).toBe('r-next');
+    expect(formatNextScheduledInterview(next, 'de')).toBe('10.05.2026 15:30');
+    expect(formatNextScheduledInterview(next, 'en')).toBe('05/10/2026 15:30');
+    expect(formatNextScheduledInterview(undefined, 'en')).toBeNull();
+  });
+
+  test('formats localized last updated date with fallback placeholder', () => {
+    const withUpdatedAt = makeJob({
+      updatedAt: new Date(2026, 4, 6, 12, 0, 0).toISOString(),
+      lastUpdated: '2026-05-01',
+    });
+    expect(formatLastUpdatedDate(withUpdatedAt, 'de')).toBe('06.05.2026');
+    expect(formatLastUpdatedDate(withUpdatedAt, 'en')).toBe('05/06/2026');
+
+    const dateOnly = makeJob({ updatedAt: undefined, lastUpdated: '2026-05-06' });
+    expect(formatLastUpdatedDate(dateOnly, 'de')).toBe('06.05.2026');
+    expect(formatLastUpdatedDate(dateOnly, 'en')).toBe('05/06/2026');
+
+    const missing = makeJob({ updatedAt: undefined, lastUpdated: '' });
+    expect(formatLastUpdatedDate(missing, 'en')).toBe(MISSING_VALUE_PLACEHOLDER);
+  });
+
+  test('paginates globally at 25 items per page and clamps out-of-range pages', () => {
+    const items = Array.from({ length: 105 }, (_, i) => i + 1);
+    expect(TABLE_PAGE_SIZE).toBe(25);
+
+    const p1 = paginateItems(items, 1);
+    expect(p1.page).toBe(1);
+    expect(p1.totalPages).toBe(5);
+    expect(p1.startIndex).toBe(1);
+    expect(p1.endIndex).toBe(25);
+    expect(p1.pageItems).toHaveLength(25);
+    expect(p1.pageItems[0]).toBe(1);
+
+    const p5 = paginateItems(items, 5);
+    expect(p5.page).toBe(5);
+    expect(p5.startIndex).toBe(101);
+    expect(p5.endIndex).toBe(105);
+    expect(p5.pageItems).toEqual([101, 102, 103, 104, 105]);
+
+    // Clamping after deletion shrinks total pages
+    const clamped = paginateItems(items.slice(0, 25), 5);
+    expect(clamped.page).toBe(1);
+    expect(clamped.totalPages).toBe(1);
+    expect(clamped.endIndex).toBe(25);
+
+    // Clamping below 1 and empty array
+    expect(paginateItems(items, 0).page).toBe(1);
+    const empty = paginateItems([], 3);
+    expect(empty.page).toBe(1);
+    expect(empty.totalPages).toBe(1);
+    expect(empty.startIndex).toBe(0);
+    expect(empty.endIndex).toBe(0);
+    expect(empty.pageItems).toEqual([]);
+  });
+});
