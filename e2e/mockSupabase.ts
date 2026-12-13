@@ -21,20 +21,32 @@ const user = {
 const initialJobId = '00000000-0000-4000-8000-000000000101';
 const today = formatLocalDate();
 
-export async function setupMockSupabase(page: Page) {
-    const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+export interface MockSupabaseOptions {
+    userId?: string;
+    email?: string;
+    nowMs?: number;
+}
+
+export async function setupMockSupabase(page: Page, options: MockSupabaseOptions = {}) {
+    const activeUser = {
+        ...user,
+        id: options.userId ?? user.id,
+        email: options.email ?? user.email,
+    };
+    const baseMs = Math.max(Date.now(), options.nowMs ?? 0);
+    const expiresAt = Math.floor(baseMs / 1000) + 86400 * 30;
     const accessToken = [
         'eyJhbGciOiJIUzI1NiJ9',
-        Buffer.from(JSON.stringify({ exp: expiresAt, sub: user.id })).toString('base64url'),
+        Buffer.from(JSON.stringify({ exp: expiresAt, sub: activeUser.id })).toString('base64url'),
         'test-signature',
     ].join('.');
     const session = {
         access_token: accessToken,
         refresh_token: 'test-refresh-token',
         expires_at: expiresAt,
-        expires_in: 3600,
+        expires_in: 86400 * 30,
         token_type: 'bearer',
-        user,
+        user: activeUser,
     };
 
     await page.addInitScript(({ session }) => {
@@ -48,13 +60,16 @@ export async function setupMockSupabase(page: Page) {
     }));
 
     const state = {
+        userId: activeUser.id,
         cap: 1000,
         offsets: [] as number[],
         failAt: -1,
+        failJobs: false,
+        failRounds: false,
         jobs: [
             {
                 id: initialJobId,
-                user_id: user.id,
+                user_id: activeUser.id,
                 company: 'Acme Corp',
                 position: 'Frontend Engineer',
                 location: 'Remote',
@@ -72,7 +87,7 @@ export async function setupMockSupabase(page: Page) {
             {
                 id: '00000000-0000-4000-8000-000000000201',
                 job_id: initialJobId,
-                user_id: user.id,
+                user_id: activeUser.id,
                 from_status: null,
                 to_status: 'RESEARCH',
                 occurred_on: today,
@@ -115,13 +130,17 @@ export async function setupMockSupabase(page: Page) {
         };
 
         if (url.pathname === '/auth/v1/user') {
-            await route.fulfill({ contentType: 'application/json', body: JSON.stringify(user) });
+            await route.fulfill({ contentType: 'application/json', body: JSON.stringify(activeUser) });
             return;
         }
 
         if (url.pathname === '/rest/v1/jobs') {
             if (method === 'GET') {
                 state.getCounts.jobs++;
+                if (state.failJobs) {
+                    await route.fulfill({ status: 500, json: { message: 'Jobs fetch failed' } });
+                    return;
+                }
                 await respond(state.jobs);
                 return;
             }
@@ -138,7 +157,7 @@ export async function setupMockSupabase(page: Page) {
                 state.events.push({
                     id: `00000000-0000-4000-8000-00000000020${nextIdCounter++}`,
                     job_id: id,
-                    user_id: user.id,
+                    user_id: activeUser.id,
                     from_status: null,
                     to_status: created.status,
                     occurred_on: created.date_added,
@@ -161,7 +180,7 @@ export async function setupMockSupabase(page: Page) {
                         state.events.push({
                             id: `00000000-0000-4000-8000-00000000020${nextIdCounter++}`,
                             job_id: job.id,
-                            user_id: user.id,
+                            user_id: activeUser.id,
                             from_status: previousStatus,
                             to_status: payload.status,
                             occurred_on: payload.status_changed_on || today,
@@ -188,7 +207,15 @@ export async function setupMockSupabase(page: Page) {
 
         if (url.pathname === '/rest/v1/interview_rounds' && method === 'GET') {
             state.getCounts.interview_rounds++;
-            await respond(state.rounds);
+            if (state.failRounds) {
+                await route.fulfill({ status: 500, json: { message: 'Rounds fetch failed' } });
+                return;
+            }
+            const jobIdParam = url.searchParams.get('job_id');
+            const filtered = jobIdParam?.startsWith('eq.')
+                ? state.rounds.filter((round) => round.job_id === jobIdParam.slice(3))
+                : state.rounds;
+            await respond(filtered);
             return;
         }
 
