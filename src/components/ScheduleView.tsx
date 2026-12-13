@@ -15,6 +15,15 @@ import {
   ScheduledInterviewItem,
   writeScheduleProgress,
 } from '../lib/schedule';
+import {
+  formatFocusRemainingTime,
+  getFocusTimerDelayUntilNextTickMs,
+  getFocusTimerProgressPercent,
+  getFocusTimerRemainingMs,
+  hasActiveFocusProgress,
+} from '../lib/focusTimer';
+import { useFocusTimer } from '../contexts/FocusTimerContext';
+import { FocusSwitchConfirmModal } from './FocusSwitchConfirmModal';
 import { JobModal } from './JobModal';
 import {
   AlertCircle,
@@ -26,9 +35,13 @@ import {
   Clock,
   Coffee,
   Download,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
   Share2,
   Sparkles,
+  Timer,
   Video,
   X,
   Zap,
@@ -151,8 +164,20 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   userId = null,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
+  const [focusNowMs, setFocusNowMs] = useState<number>(() => Date.now());
   const localDate = formatLocalDate(now);
   const validBlockIds = useMemo(() => new Set(schedule.map(block => block.id)), [schedule]);
+
+  const {
+    session: focusSession,
+    saveFailed: focusSaveFailed,
+    dismissSaveWarning: dismissFocusSaveWarning,
+    startSession: startFocusSession,
+    pauseSession: pauseFocusSession,
+    resumeSession: resumeFocusSession,
+    resetSession: resetFocusSession,
+    reconcile: reconcileFocusSession,
+  } = useFocusTimer();
 
   const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
   const [advice, setAdvice] = useState<Record<string, AdviceState>>(() => readStoredAdvice(language, localDate));
@@ -161,25 +186,64 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   );
   const [progressSaveFailed, setProgressSaveFailed] = useState(false);
   const [viewingJobId, setViewingJobId] = useState<string | null>(null);
+  const [pendingSwitchBlockId, setPendingSwitchBlockId] = useState<string | null>(null);
 
   const generationRef = useRef(0);
   const prevAdviceScopeRef = useRef({ language, localDate, userId });
   const prevProgressScopeRef = useRef({ userId, localDate });
   const blockRequestTokenRef = useRef<Record<string, number>>({});
+  const focusControlTargetRef = useRef<{ blockId: string; kind: 'start' | 'primary' } | null>(null);
+  const startTimerButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const primaryTimerButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const t = TRANSLATIONS[language];
+
+  // Reconcile any persisted or in-memory focus timer immediately on mount.
+  useEffect(() => {
+    const currentMs = Date.now();
+    setFocusNowMs(currentMs);
+    reconcileFocusSession(currentMs);
+  }, [reconcileFocusSession]);
 
   // Update clock on every local minute boundary so active block and midnight rollover update without reload.
   useEffect(() => {
     const delay = getMillisecondsUntilNextLocalMinute(now);
     const timer = window.setTimeout(() => {
-      setNow(new Date());
+      const current = new Date();
+      setNow(current);
+      setFocusNowMs(current.getTime());
+      reconcileFocusSession(current.getTime());
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [now]);
+  }, [now, reconcileFocusSession]);
+
+  // Tick the active focus timer once per second while running, aligned to the deadline, and clean up on unmount.
+  useEffect(() => {
+    if (!focusSession || focusSession.status !== 'running') return;
+
+    const delay = getFocusTimerDelayUntilNextTickMs(focusSession, focusNowMs);
+    if (delay === null) return;
+
+    const timer = window.setTimeout(() => {
+      const currentMs = Date.now();
+      const currentDate = new Date(currentMs);
+      setFocusNowMs(currentMs);
+      reconcileFocusSession(currentMs);
+      if (formatLocalDate(currentDate) !== localDate) {
+        setNow(currentDate);
+      }
+    }, Math.max(0, delay));
+
+    return () => window.clearTimeout(timer);
+  }, [focusSession, focusNowMs, localDate, reconcileFocusSession]);
 
   // Refresh immediately when the user returns to the tab or window.
   useEffect(() => {
-    const refreshClock = () => setNow(new Date());
+    const refreshClock = () => {
+      const current = new Date();
+      setNow(current);
+      setFocusNowMs(current.getTime());
+      reconcileFocusSession(current.getTime());
+    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         refreshClock();
@@ -192,7 +256,28 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', refreshClock);
     };
-  }, []);
+  }, [reconcileFocusSession]);
+
+  // Close switch confirmation if the underlying active session completes or resets (e.g. expiry or midnight).
+  useEffect(() => {
+    if (pendingSwitchBlockId && !hasActiveFocusProgress(focusSession)) {
+      setPendingSwitchBlockId(null);
+    }
+  }, [pendingSwitchBlockId, focusSession]);
+
+  // Restore keyboard focus cleanly when a focus timer transition replaces the triggering button.
+  useEffect(() => {
+    const target = focusControlTargetRef.current;
+    if (!target) return;
+
+    focusControlTargetRef.current = null;
+    const element =
+      target.kind === 'primary'
+        ? primaryTimerButtonRefs.current[target.blockId]
+        : startTimerButtonRefs.current[target.blockId];
+
+    element?.focus();
+  }, [focusSession, pendingSwitchBlockId]);
 
   // Sync advice cache across language, day rollover, or account changes and invalidate stale requests.
   useEffect(() => {
@@ -222,8 +307,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
       setCompletedIds(readScheduleProgress(userId, localDate, validBlockIds));
       setProgressSaveFailed(false);
       setViewingJobId(null);
+      setPendingSwitchBlockId(null);
+      reconcileFocusSession(now.getTime());
     }
-  }, [userId, localDate, validBlockIds]);
+  }, [userId, localDate, validBlockIds, now, reconcileFocusSession]);
 
   const activeBlockId = useMemo(() => getActiveBlockId(schedule, now), [schedule, now]);
 
@@ -248,6 +335,103 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     () => (viewingJobId ? jobs.find(job => job.id === viewingJobId) ?? null : null),
     [jobs, viewingJobId]
   );
+
+  const focusRemainingMs = useMemo(
+    () => getFocusTimerRemainingMs(focusSession, focusNowMs),
+    [focusSession, focusNowMs]
+  );
+  const formattedFocusRemaining = useMemo(
+    () => formatFocusRemainingTime(focusRemainingMs),
+    [focusRemainingMs]
+  );
+  const focusProgressPercent = useMemo(
+    () => getFocusTimerProgressPercent(focusSession, focusNowMs),
+    [focusSession, focusNowMs]
+  );
+
+  const pendingSwitchTargetBlock = useMemo(
+    () => (pendingSwitchBlockId ? schedule.find(block => block.id === pendingSwitchBlockId) ?? null : null),
+    [pendingSwitchBlockId, schedule]
+  );
+  const activeFocusBlock = useMemo(
+    () => (focusSession ? schedule.find(block => block.id === focusSession.blockId) ?? null : null),
+    [focusSession, schedule]
+  );
+
+  const handleRequestStartFocus = (blockId: string) => {
+    const currentNow = new Date();
+    const currentMs = currentNow.getTime();
+    if (formatLocalDate(currentNow) !== localDate) {
+      setNow(currentNow);
+    }
+    setFocusNowMs(currentMs);
+    reconcileFocusSession(currentMs);
+
+    const activeOnSameDay =
+      focusSession &&
+      focusSession.date === formatLocalDate(currentNow) &&
+      hasActiveFocusProgress(focusSession) &&
+      getFocusTimerRemainingMs(focusSession, currentMs) > 0;
+
+    if (activeOnSameDay && focusSession.blockId !== blockId) {
+      setPendingSwitchBlockId(blockId);
+      return;
+    }
+
+    focusControlTargetRef.current = { blockId, kind: 'primary' };
+    startFocusSession(blockId, currentMs);
+  };
+
+  const handleConfirmSwitchFocus = () => {
+    if (!pendingSwitchBlockId) return;
+    const targetBlockId = pendingSwitchBlockId;
+    const currentNow = new Date();
+    const currentMs = currentNow.getTime();
+    if (formatLocalDate(currentNow) !== localDate) {
+      setNow(currentNow);
+    }
+    setFocusNowMs(currentMs);
+    setPendingSwitchBlockId(null);
+    focusControlTargetRef.current = { blockId: targetBlockId, kind: 'primary' };
+    startFocusSession(targetBlockId, currentMs);
+  };
+
+  const handlePauseFocus = () => {
+    const currentNow = new Date();
+    const currentMs = currentNow.getTime();
+    if (formatLocalDate(currentNow) !== localDate) {
+      setNow(currentNow);
+    }
+    setFocusNowMs(currentMs);
+    pauseFocusSession(currentMs);
+  };
+
+  const handleResumeFocus = () => {
+    const currentNow = new Date();
+    const currentMs = currentNow.getTime();
+    if (formatLocalDate(currentNow) !== localDate) {
+      setNow(currentNow);
+    }
+    setFocusNowMs(currentMs);
+    resumeFocusSession(currentMs);
+  };
+
+  const handleResetFocus = (blockId: string) => {
+    setPendingSwitchBlockId(null);
+    focusControlTargetRef.current = { blockId, kind: 'start' };
+    resetFocusSession();
+  };
+
+  const handleRestartFocus = (blockId: string) => {
+    const currentNow = new Date();
+    const currentMs = currentNow.getTime();
+    if (formatLocalDate(currentNow) !== localDate) {
+      setNow(currentNow);
+    }
+    setFocusNowMs(currentMs);
+    focusControlTargetRef.current = { blockId, kind: 'primary' };
+    startFocusSession(blockId, currentMs);
+  };
 
   const handleToggleBlock = (blockId: string) => {
     const currentNow = new Date();
@@ -621,10 +805,35 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
           {t.schedule.routineHeading}
         </h2>
 
+        {focusSaveFailed && (
+          <div
+            role="status"
+            data-testid="focus-timer-save-warning"
+            className="flex items-start justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{t.schedule.focusTimer.saveWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={dismissFocusSaveWarning}
+              aria-label={t.schedule.dismissWarning}
+              title={t.schedule.dismissWarning}
+              className={`p-0.5 rounded text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors shrink-0 ${FOCUS_RING}`}
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         <div className="space-y-3">
           {schedule.map(block => {
             const isActive = activeBlockId === block.id;
             const isDone = completedIds.has(block.id);
+            const isFocusEligible = block.category !== 'Break';
+            const blockFocusSession =
+              isFocusEligible && focusSession?.blockId === block.id ? focusSession : null;
             const categoryTheme = CATEGORY_THEME[block.category] ?? APPLICATION_STATUS_THEME[ApplicationStatus.RESEARCH];
             const overlappingInterviews = getOverlappingInterviewsForBlock(timedInterviews, block);
             const overlapBadgeText = (
@@ -690,6 +899,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       </div>
 
                       <h3
+                        id={`schedule-block-title-${block.id}`}
                         className={`text-base font-bold mb-1 flex items-center gap-2 [overflow-wrap:anywhere] ${
                           isDone
                             ? 'line-through text-gray-500 dark:text-slate-400'
@@ -706,6 +916,196 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       >
                         {block.description}
                       </p>
+
+                      {isFocusEligible && (
+                        <div className="mt-3">
+                          {!blockFocusSession ? (
+                            <button
+                              ref={el => {
+                                startTimerButtonRefs.current[block.id] = el;
+                              }}
+                              type="button"
+                              data-testid={`focus-timer-start-${block.id}`}
+                              aria-describedby={`schedule-block-title-${block.id}`}
+                              onClick={e => {
+                                e.currentTarget.focus({ preventScroll: true });
+                                handleRequestStartFocus(block.id);
+                              }}
+                              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-slate-200 text-sm font-medium hover:text-primary dark:hover:text-blue-400 hover:border-primary/40 dark:hover:border-blue-400/50 transition-colors shadow-sm ${FOCUS_RING}`}
+                            >
+                              <Timer className="w-4 h-4 shrink-0 text-primary dark:text-blue-400" aria-hidden="true" />
+                              <span>{t.schedule.focusTimer.start}</span>
+                              <span className="text-xs font-medium tabular-nums text-gray-500 dark:text-slate-400">
+                                {t.schedule.focusTimer.durationBadge}
+                              </span>
+                            </button>
+                          ) : blockFocusSession.status === 'completed' ? (
+                            <div
+                              data-testid="focus-timer-completed"
+                              className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 p-3.5 space-y-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div
+                                  role="status"
+                                  aria-live="polite"
+                                  aria-atomic="true"
+                                  data-testid="focus-timer-completed-status"
+                                  className="flex items-start gap-2.5 min-w-0"
+                                >
+                                  <CheckCircle2
+                                    className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-300"
+                                    aria-hidden="true"
+                                  />
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        data-testid="focus-timer-display"
+                                        className="text-sm font-bold tabular-nums text-emerald-800 dark:text-emerald-200"
+                                      >
+                                        00:00
+                                      </span>
+                                      <span className="text-xs font-medium px-2 py-0.5 rounded-full border bg-emerald-100/80 dark:bg-emerald-900/40 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300">
+                                        {t.schedule.focusTimer.completed}
+                                      </span>
+                                    </div>
+                                    <p className="text-sm font-medium text-emerald-900 dark:text-emerald-100 [overflow-wrap:anywhere]">
+                                      {t.schedule.focusTimer.completedMessage.replace('{title}', block.title)}
+                                    </p>
+                                    <p className="text-xs text-emerald-800/90 dark:text-emerald-200/90">
+                                      {t.schedule.focusTimer.completedHint}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-testid="focus-timer-dismiss"
+                                  onClick={() => handleResetFocus(block.id)}
+                                  aria-label={t.schedule.focusTimer.dismiss}
+                                  title={t.schedule.focusTimer.dismiss}
+                                  className={`p-1 -m-1 rounded-lg text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors shrink-0 ${FOCUS_RING}`}
+                                >
+                                  <X className="w-4 h-4" aria-hidden="true" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  data-testid="focus-timer-restart"
+                                  onClick={() => handleRestartFocus(block.id)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-sm font-medium hover:bg-blue-700 transition-colors shadow-sm ${FOCUS_RING}`}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>{t.schedule.focusTimer.restart}</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              data-testid={`focus-timer-panel-${block.id}`}
+                              data-status={blockFocusSession.status}
+                              aria-label={t.schedule.focusTimer.regionLabel.replace('{title}', block.title)}
+                              className={`rounded-lg border p-3 space-y-2.5 ${
+                                blockFocusSession.status === 'running'
+                                  ? 'border-primary/30 dark:border-blue-400/30 bg-primary/5 dark:bg-primary/10'
+                                  : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-900/20'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <Timer
+                                    className={`w-4 h-4 shrink-0 ${
+                                      blockFocusSession.status === 'running'
+                                        ? 'text-primary dark:text-blue-400'
+                                        : 'text-amber-700 dark:text-amber-300'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  <span
+                                    data-testid="focus-timer-display"
+                                    aria-label={t.schedule.focusTimer.remainingLabel.replace(
+                                      '{time}',
+                                      formattedFocusRemaining
+                                    )}
+                                    className="text-base font-bold tabular-nums text-gray-900 dark:text-white"
+                                  >
+                                    {formattedFocusRemaining}
+                                  </span>
+                                  <span
+                                    data-testid="focus-timer-status-badge"
+                                    className={`text-xs font-medium px-2 py-0.5 rounded-full border ${
+                                      blockFocusSession.status === 'running'
+                                        ? 'bg-primary/10 dark:bg-primary/20 border-primary/30 dark:border-blue-400/30 text-primary dark:text-blue-400'
+                                        : 'bg-amber-50 dark:bg-amber-900/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {blockFocusSession.status === 'running'
+                                      ? t.schedule.focusTimer.running
+                                      : t.schedule.focusTimer.paused}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    ref={el => {
+                                      primaryTimerButtonRefs.current[block.id] = el;
+                                    }}
+                                    type="button"
+                                    data-testid={
+                                      blockFocusSession.status === 'running'
+                                        ? 'focus-timer-pause'
+                                        : 'focus-timer-resume'
+                                    }
+                                    onClick={() =>
+                                      blockFocusSession.status === 'running'
+                                        ? handlePauseFocus()
+                                        : handleResumeFocus()
+                                    }
+                                    className={
+                                      blockFocusSession.status === 'running'
+                                        ? `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-slate-200 text-sm font-medium hover:border-primary/40 hover:text-primary dark:hover:text-blue-400 transition-colors shadow-sm ${FOCUS_RING}`
+                                        : `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-sm font-medium hover:bg-blue-700 transition-colors shadow-sm ${FOCUS_RING}`
+                                    }
+                                  >
+                                    {blockFocusSession.status === 'running' ? (
+                                      <>
+                                        <Pause className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{t.schedule.focusTimer.pause}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Play className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{t.schedule.focusTimer.resume}</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    data-testid="focus-timer-reset"
+                                    onClick={() => handleResetFocus(block.id)}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-slate-200 text-sm font-medium hover:border-red-300 dark:hover:border-red-700 hover:text-red-700 dark:hover:text-red-300 transition-colors shadow-sm ${FOCUS_RING}`}
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <span>{t.schedule.focusTimer.reset}</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div
+                                aria-hidden="true"
+                                className="h-1.5 w-full rounded-full bg-gray-200/80 dark:bg-slate-800 overflow-hidden"
+                              >
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    blockFocusSession.status === 'running' ? 'bg-primary' : 'bg-amber-500'
+                                  }`}
+                                  style={{ width: `${focusProgressPercent}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {overlappingInterviews.length > 0 && (
                         <div
@@ -827,6 +1227,17 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
           initialShowInterviews
           onSave={() => {}}
           onCancel={() => setViewingJobId(null)}
+        />
+      )}
+
+      {pendingSwitchTargetBlock && activeFocusBlock && hasActiveFocusProgress(focusSession) && (
+        <FocusSwitchConfirmModal
+          language={language}
+          currentBlockTitle={activeFocusBlock.title}
+          targetBlockTitle={pendingSwitchTargetBlock.title}
+          remainingDisplay={formattedFocusRemaining}
+          onConfirm={handleConfirmSwitchFocus}
+          onCancel={() => setPendingSwitchBlockId(null)}
         />
       )}
     </div>
