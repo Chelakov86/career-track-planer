@@ -88,7 +88,28 @@ export const TRANSLATIONS = {
       overlapsBlock: "Overlaps {blocks}",
       blockOverlapBadge: "{count} interview overlaps",
       blockOverlapBadgePlural: "{count} interviews overlap",
-      routineHeading: "Routine Blocks"
+      routineHeading: "Routine Blocks",
+      focusTimer: {
+        start: "Start focus timer",
+        durationBadge: "25 min",
+        running: "Focusing",
+        paused: "Paused",
+        completed: "Complete",
+        pause: "Pause",
+        resume: "Resume",
+        reset: "Reset",
+        restart: "Restart 25 min",
+        dismiss: "Dismiss",
+        completedMessage: "25-minute focus session complete for {title}.",
+        completedHint: "Check off the block whenever you're ready.",
+        saveWarning: "Focus timer could not be saved locally and may reset on reload.",
+        switchTitle: "Switch focus timer?",
+        switchMessage: "A focus session is active for {currentTitle} ({remaining} remaining). Starting a session for {targetTitle} will discard its current progress.",
+        switchConfirm: "Switch & start",
+        switchCancel: "Keep current",
+        regionLabel: "Focus timer for {title}",
+        remainingLabel: "{time} remaining"
+      }
     },
     board: {
       title: "Job Tracker",
@@ -480,7 +501,28 @@ export const TRANSLATIONS = {
       overlapsBlock: "Überschneidet sich mit {blocks}",
       blockOverlapBadge: "{count} Interview überschneidet sich",
       blockOverlapBadgePlural: "{count} Interviews überschneiden sich",
-      routineHeading: "Tagesblöcke"
+      routineHeading: "Tagesblöcke",
+      focusTimer: {
+        start: "Fokus-Timer starten",
+        durationBadge: "25 Min.",
+        running: "Fokus läuft",
+        paused: "Pausiert",
+        completed: "Abgeschlossen",
+        pause: "Pausieren",
+        resume: "Fortsetzen",
+        reset: "Zurücksetzen",
+        restart: "25 Min. neu starten",
+        dismiss: "Schließen",
+        completedMessage: "25-Minuten-Fokussitzung für {title} abgeschlossen.",
+        completedHint: "Hake den Block ab, sobald du bereit bist.",
+        saveWarning: "Der Fokus-Timer konnte nicht lokal gespeichert werden und geht beim Neuladen möglicherweise verloren.",
+        switchTitle: "Fokus-Timer wechseln?",
+        switchMessage: "Für {currentTitle} ist noch eine Fokussitzung aktiv ({remaining} verbleibend). Wenn du eine Sitzung für {targetTitle} startest, geht der aktuelle Fortschritt verloren.",
+        switchConfirm: "Wechseln & starten",
+        switchCancel: "Aktuellen behalten",
+        regionLabel: "Fokus-Timer für {title}",
+        remainingLabel: "{time} verbleibend"
+      }
     },
     board: {
       title: "Bewerbungstracker",

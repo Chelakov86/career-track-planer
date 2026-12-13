@@ -4,6 +4,7 @@ import { DE, EN, navigateTo, selectLanguage } from './helpers';
 import { setupMockSupabase } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 import { getScheduleProgressStorageKey } from '../src/lib/schedule';
+import { FOCUS_SESSION_DURATION_MS, getFocusTimerStorageKey } from '../src/lib/focusTimer';
 
 test.describe('Schedule View', () => {
     test.beforeEach(async ({ page }) => {
@@ -76,6 +77,27 @@ test.describe('Schedule View', () => {
 
         const deepWorkPill = page.getByText('Fokusarbeit', { exact: true }).first();
         await expect(deepWorkPill).toHaveCSS('color', 'rgb(252, 211, 77)');
+
+        // Focus timer active badge uses accessible dark-mode foreground blue (#60a5fa) and clean layout across viewports
+        await page.getByTestId('focus-timer-start-1').click();
+        await expect(page.getByTestId('focus-timer-status-badge')).toHaveCSS('color', 'rgb(96, 165, 250)');
+
+        const viewports = [
+            { width: 1440, height: 900 },
+            { width: 1280, height: 720 },
+            { width: 768, height: 1024 },
+            { width: 390, height: 844 },
+            { width: 360, height: 800 },
+        ];
+        for (const viewport of viewports) {
+            await page.setViewportSize(viewport);
+            const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+            expect(hasOverflow, `focus timer overflow at ${viewport.width}x${viewport.height}`).toBe(false);
+        }
+
+        // Clean up active focus timer so subsequent tests start fresh
+        await page.getByTestId('focus-timer-reset').click();
+        await expect(page.getByTestId('focus-timer-panel-1')).toHaveCount(0);
     });
 
     test('should keep centered max-w-3xl layout without horizontal overflow across desktop, tablet and mobile viewports in light and dark mode', async ({ page }) => {
@@ -909,6 +931,587 @@ test.describe('Schedule View - Daily progress, live clock, interviews & storage 
             const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
             expect(hasOverflow, `Horizontal overflow detected at ${viewport.width}x${viewport.height}`).toBe(false);
         }
+
+        expect(consoleErrors).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+});
+
+test.describe('Schedule View - Persistent Focus Timer', () => {
+    test.use({
+        storageState: { cookies: [], origins: [] },
+        timezoneId: 'Europe/Berlin',
+    });
+
+    test('renders focus timer only on non-break blocks, keeps AI Coach and Calendar separate, and avoids announcing ticks', async ({ page }) => {
+        const now = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: now });
+        await setupMockSupabase(page, { nowMs: now.getTime() });
+
+        await page.addInitScript(() => {
+            const openedUrls: string[] = [];
+            (window as unknown as { __openedUrls: string[] }).__openedUrls = openedUrls;
+            window.open = ((url?: string | URL) => {
+                if (url) openedUrls.push(String(url));
+                return null;
+            }) as typeof window.open;
+        });
+
+        await page.route('**/api/gemini', async route => {
+            await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ text: 'Strukturierter Fokus-Hinweis vom KI-Coach' }),
+            });
+        });
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        // Non-break blocks (1, 2, 4, 5) have Start focus timer; Break block (3) must NOT
+        await expect(page.locator('[data-testid^="focus-timer-start-"]')).toHaveCount(4);
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-start-2')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-start-3')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-start-4')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-start-5')).toBeVisible();
+
+        // Start focus timer on block 1
+        await page.getByTestId('focus-timer-start-1').click();
+        const display = page.getByTestId('focus-timer-display');
+        await expect(display).toHaveText('25:00');
+
+        // Countdown readout must NOT be inside an aria-live region or announce ticks
+        const hasLiveAnnouncementOnTick = await display.evaluate(el => {
+            let current: HTMLElement | null = el as HTMLElement;
+            while (current) {
+                const live = current.getAttribute('aria-live');
+                const role = current.getAttribute('role');
+                if ((live && live !== 'off') || role === 'status' || role === 'alert') {
+                    return true;
+                }
+                current = current.parentElement;
+            }
+            return false;
+        });
+        expect(hasLiveAnnouncementOnTick).toBe(false);
+
+        // AI Coach remains completely separate and works while timer is running
+        await page.getByTestId('schedule-block-1').getByRole('button', { name: DE.schedule.aiCoach }).click();
+        await expect(page.getByText('Strukturierter Fokus-Hinweis vom KI-Coach')).toBeVisible();
+        await page.clock.runFor(5_000);
+        await expect(display).toHaveText('24:55');
+
+        // Google Calendar action & .ics export continue working while timer is active
+        await page.getByTestId('schedule-block-1').getByRole('button', { name: DE.schedule.addToCal }).click();
+        const openedUrls = await page.evaluate(() => (window as unknown as { __openedUrls: string[] }).__openedUrls);
+        expect(openedUrls.length).toBe(1);
+        expect(openedUrls[0]).toContain('calendar.google.com');
+
+        const downloadPromise = page.waitForEvent('download');
+        await page.getByRole('button', { name: DE.schedule.export }).click();
+        const download = await downloadPromise;
+        expect(download.suggestedFilename()).toBe('career_track_2026-12-12.ics');
+
+        // Switch DE -> EN and confirm timer state & localized copy stay synced
+        await selectLanguage(page, 'en');
+        await expect(page.getByTestId('focus-timer-status-badge')).toHaveText(TRANSLATIONS.en.schedule.focusTimer.running);
+        await expect(page.getByTestId('focus-timer-pause')).toContainText(TRANSLATIONS.en.schedule.focusTimer.pause);
+    });
+
+    test('supports keyboard-only start, pause, resume, and reset with deadline vs remaining persistence', async ({ page }) => {
+        const startTime = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: startTime });
+        await page.clock.pauseAt(startTime);
+        const state = await setupMockSupabase(page, { nowMs: startTime.getTime() });
+        const timerKey = getFocusTimerStorageKey(state.userId);
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        // Start block 1 via keyboard Enter -> focus moves to Pause button
+        const startBtn1 = page.getByTestId('focus-timer-start-1');
+        await startBtn1.focus();
+        await page.keyboard.press('Enter');
+
+        const pauseBtn = page.getByTestId('focus-timer-pause');
+        await expect(pauseBtn).toBeVisible();
+        await expect(pauseBtn).toBeFocused();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('25:00');
+
+        // Running session stores deadline (endTimeMs)
+        const storedRunning = await page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), timerKey);
+        expect(storedRunning).toEqual({
+            blockId: '1',
+            date: '2026-12-12',
+            status: 'running',
+            endTimeMs: startTime.getTime() + FOCUS_SESSION_DURATION_MS,
+            durationMs: FOCUS_SESSION_DURATION_MS,
+        });
+
+        // Tick 10 seconds -> 24:50
+        await page.clock.runFor(10_000);
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('24:50');
+
+        // Pause via keyboard Enter -> focus stays on Resume button and remainingMs is stored
+        await page.keyboard.press('Enter');
+        const resumeBtn = page.getByTestId('focus-timer-resume');
+        await expect(resumeBtn).toBeVisible();
+        await expect(resumeBtn).toBeFocused();
+        await expect(page.getByTestId('focus-timer-status-badge')).toHaveText(TRANSLATIONS.de.schedule.focusTimer.paused);
+
+        const storedPaused = await page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), timerKey);
+        expect(storedPaused).toEqual({
+            blockId: '1',
+            date: '2026-12-12',
+            status: 'paused',
+            remainingMs: FOCUS_SESSION_DURATION_MS - 10_000,
+            durationMs: FOCUS_SESSION_DURATION_MS,
+        });
+
+        // Advancing clock 5 minutes while paused must NOT change remaining time
+        await page.clock.fastForward(5 * 60 * 1000);
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('24:50');
+
+        // Resume via keyboard Space -> stores new deadline and ticks down again
+        await page.keyboard.press('Space');
+        await expect(page.getByTestId('focus-timer-pause')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-pause')).toBeFocused();
+
+        const storedResumed = await page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), timerKey);
+        expect(storedResumed.status).toBe('running');
+        expect(storedResumed.endTimeMs).toBe(startTime.getTime() + 10_000 + 5 * 60 * 1000 + (FOCUS_SESSION_DURATION_MS - 10_000));
+
+        await page.clock.runFor(50_000);
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('24:00');
+
+        // Reset -> removes session from UI & storage and restores focus to Start button
+        await page.getByTestId('focus-timer-reset').click();
+        await expect(page.getByTestId('focus-timer-panel-1')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-start-1')).toBeFocused();
+        const storedAfterReset = await page.evaluate(key => localStorage.getItem(key), timerKey);
+        expect(storedAfterReset).toBeNull();
+    });
+
+    test('requires explicit confirmation before switching blocks while running or paused and restores focus on cancel', async ({ page }) => {
+        const startTime = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: startTime });
+        await page.clock.pauseAt(startTime);
+        await setupMockSupabase(page, { nowMs: startTime.getTime() });
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        // Start block 1 and advance 2 minutes -> 23:00 left
+        await page.getByTestId('focus-timer-start-1').click();
+        await page.clock.fastForward(2 * 60 * 1000);
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('23:00');
+
+        // Attempt to start block 2 via keyboard -> confirmation dialog appears
+        const startBtn2 = page.getByTestId('focus-timer-start-2');
+        await startBtn2.focus();
+        await page.keyboard.press('Enter');
+
+        const dialog = page.getByTestId('focus-switch-dialog');
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText('Recherche & Screening');
+        await expect(dialog).toContainText('Fokusarbeit: Bewerbungen');
+        await expect(dialog).toContainText('23:00');
+        await expect(page.getByTestId('focus-switch-cancel')).toBeFocused();
+
+        // Cancel via Escape -> dialog closes, focus restores to block 2's Start button, block 1 remains running
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(startBtn2).toBeFocused();
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+
+        // Pause block 1 at 22:55 and verify switch confirmation is also required when paused
+        await page.clock.runFor(5_000);
+        await page.getByTestId('focus-timer-pause').click();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('22:55');
+
+        await startBtn2.click();
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText('22:55');
+
+        // Confirm switch -> block 1 discarded, block 2 starts fresh at 25:00 with focus on its Pause button
+        await page.getByTestId('focus-switch-confirm').click();
+        await expect(dialog).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-panel-1')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-panel-2')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('25:00');
+        await expect(page.getByTestId('focus-timer-pause')).toBeFocused();
+    });
+
+    test('recalculates elapsed time after hidden tab, restores across route navigation and reload, and cleans up timers on unmount', async ({ page }) => {
+        const startTime = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: startTime });
+        await page.clock.pauseAt(startTime);
+        await setupMockSupabase(page, { nowMs: startTime.getTime() });
+
+        await page.addInitScript(() => {
+            const activeTimers = new Map<number, number>();
+            const origSetTimeout = window.setTimeout.bind(window);
+            const origClearTimeout = window.clearTimeout.bind(window);
+
+            (window as unknown as { __getActiveTimerIds: () => number[] }).__getActiveTimerIds =
+                () => Array.from(activeTimers.keys());
+
+            window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+                const delay = typeof timeout === 'number' ? timeout : 0;
+                const wrapped =
+                    typeof handler === 'function'
+                        ? (...cbArgs: unknown[]) => {
+                              activeTimers.delete(id);
+                              return handler(...cbArgs);
+                          }
+                        : handler;
+                const id = origSetTimeout(wrapped, timeout, ...args);
+                if (delay > 0 && delay <= 1500) {
+                    activeTimers.set(id, delay);
+                }
+                return id;
+            }) as typeof window.setTimeout;
+
+            window.clearTimeout = ((id?: number) => {
+                if (typeof id === 'number') {
+                    activeTimers.delete(id);
+                }
+                return origClearTimeout(id);
+            }) as typeof window.clearTimeout;
+        });
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        const baselineTimerIds = await page.evaluate(() =>
+            (window as unknown as { __getActiveTimerIds: () => number[] }).__getActiveTimerIds()
+        );
+
+        // Start block 2 at 10:00:00
+        await page.getByTestId('focus-timer-start-2').click();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('25:00');
+        const focusTimerIdsBeforeHide = await page.evaluate(
+            baseline =>
+                (window as unknown as { __getActiveTimerIds: () => number[] })
+                    .__getActiveTimerIds()
+                    .filter(id => !baseline.includes(id)),
+            baselineTimerIds
+        );
+        expect(focusTimerIdsBeforeHide.length).toBeGreaterThan(0);
+
+        // Background tab for 7 minutes (10:00 -> 10:07), then return via visibilitychange -> 18:00
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await page.clock.setFixedTime(new Date('2026-12-12T10:07:00+01:00'));
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('18:00');
+
+        const focusTimerIdsBeforeUnmount = await page.evaluate(
+            baseline =>
+                (window as unknown as { __getActiveTimerIds: () => number[] })
+                    .__getActiveTimerIds()
+                    .filter(id => !baseline.includes(id)),
+            baselineTimerIds
+        );
+        expect(focusTimerIdsBeforeUnmount.length).toBeGreaterThan(0);
+
+        // Navigate away to Application Board -> ScheduleView unmounts and cleans up active 1s timer
+        const sidebar = page.locator('#app-sidebar');
+        const opener = page.getByRole('banner').getByRole('button', { name: /Menü öffnen|Open menu/ });
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.board }).click();
+        await expect(page.getByRole('heading', { level: 1, name: DE.board.title })).toBeVisible();
+
+        const remainingScheduleFocusTimers = await page.evaluate(
+            trackedIds => {
+                const active = new Set(
+                    (window as unknown as { __getActiveTimerIds: () => number[] }).__getActiveTimerIds()
+                );
+                return trackedIds.filter(id => active.has(id));
+            },
+            focusTimerIdsBeforeUnmount
+        );
+        expect(remainingScheduleFocusTimers).toEqual([]);
+
+        // Advance 3 minutes while on Board (10:07 -> 10:10), then navigate back to Schedule -> 15:00
+        await page.clock.setFixedTime(new Date('2026-12-12T10:10:00+01:00'));
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.schedule }).click();
+        await expect(page.getByTestId('focus-timer-panel-2')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('15:00');
+
+        // Advance 2 minutes (10:10 -> 10:12) and reload -> restores 13:00 running
+        await page.clock.setFixedTime(new Date('2026-12-12T10:12:00+01:00'));
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-panel-2')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('13:00');
+
+        // Pause at 13:00, advance 5 minutes, reload -> restores 13:00 paused
+        await page.getByTestId('focus-timer-pause').click();
+        await expect(page.getByTestId('focus-timer-status-badge')).toHaveText(TRANSLATIONS.de.schedule.focusTimer.paused);
+        await page.clock.setFixedTime(new Date('2026-12-12T10:17:00+01:00'));
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-panel-2')).toHaveAttribute('data-status', 'paused');
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('13:00');
+    });
+
+    test('clamps at zero on expiry, shows one accessible completion message with restart, and never auto-completes the block', async ({ page }) => {
+        const startTime = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: startTime });
+        await page.clock.pauseAt(startTime);
+        await setupMockSupabase(page, { nowMs: startTime.getTime() });
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        const block1Checkbox = page.getByTestId('schedule-block-1').getByRole('checkbox');
+        await expect(block1Checkbox).not.toBeChecked();
+
+        // Start block 1 and fast-forward 26 minutes (past deadline) -> clamps at 00:00
+        await page.getByTestId('focus-timer-start-1').click();
+        await page.clock.fastForward(26 * 60 * 1000);
+
+        const completedBanner = page.getByTestId('focus-timer-completed');
+        await expect(completedBanner).toHaveCount(1);
+        await expect(completedBanner).toBeVisible();
+        await expect(completedBanner).toHaveAttribute('role', 'status');
+        await expect(completedBanner).toHaveAttribute('aria-live', 'polite');
+        await expect(completedBanner).toContainText('00:00');
+        await expect(completedBanner).toContainText('Recherche & Screening');
+
+        // Must NEVER automatically check the block complete
+        await expect(block1Checkbox).not.toBeChecked();
+        await expect(page.getByTestId('schedule-progress-count')).toHaveText('0/5 Blöcke erledigt');
+
+        // Reload preserves completed message cleanly and keeps checkbox unchecked
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-completed')).toHaveCount(1);
+        await expect(page.getByTestId('schedule-block-1').getByRole('checkbox')).not.toBeChecked();
+
+        // Restart action begins a fresh 25:00 running session
+        await page.getByTestId('focus-timer-restart').click();
+        await expect(page.getByTestId('focus-timer-completed')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('25:00');
+
+        // Expiry while on another route shows one completion message upon returning to Schedule
+        const sidebar = page.locator('#app-sidebar');
+        const opener = page.getByRole('banner').getByRole('button', { name: /Menü öffnen|Open menu/ });
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.board }).click();
+        await expect(page.getByRole('heading', { level: 1, name: DE.board.title })).toBeVisible();
+
+        await page.clock.setFixedTime(new Date('2026-12-12T11:00:00+01:00'));
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.schedule }).click();
+
+        await expect(page.getByTestId('focus-timer-completed')).toHaveCount(1);
+        await expect(page.getByTestId('focus-timer-completed')).toContainText('00:00');
+        await expect(page.getByTestId('schedule-block-1').getByRole('checkbox')).not.toBeChecked();
+
+        // Dismiss clears completion banner and restores focus to block 1's Start button
+        await page.getByTestId('focus-timer-dismiss').click();
+        await expect(page.getByTestId('focus-timer-completed')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-start-1')).toBeFocused();
+    });
+
+    test('isolates focus timer sessions per account and clears stale sessions at local midnight rollover', async ({ page }) => {
+        const startTime = new Date('2026-12-12T23:59:30+01:00');
+        await page.clock.install({ time: startTime });
+        const userAId = '00000000-0000-4000-8000-0000000000a1';
+        const userBId = '00000000-0000-4000-8000-0000000000b2';
+        const keyA = getFocusTimerStorageKey(userAId);
+        const keyB = getFocusTimerStorageKey(userBId);
+
+        await setupMockSupabase(page, { userId: userAId, email: 'user-a@example.invalid', nowMs: startTime.getTime() });
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        // User A starts focus timer on block 1
+        await page.getByTestId('focus-timer-start-1').click();
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+
+        // Switch to User B -> completely isolated, sees no timer from User A
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        await setupMockSupabase(page, { userId: userBId, email: 'user-b@example.invalid', nowMs: startTime.getTime() });
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-panel-1')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+
+        // User B starts timer on block 4
+        await page.getByTestId('focus-timer-start-4').click();
+        await expect(page.getByTestId('focus-timer-panel-4')).toBeVisible();
+
+        // Switch back to User A -> User A's block 1 session is intact, User B's block 4 is not visible
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        await setupMockSupabase(page, { userId: userAId, email: 'user-a@example.invalid', nowMs: startTime.getTime() });
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-panel-4')).toHaveCount(0);
+
+        // Cross local midnight (23:59:30 -> 00:00:05) without reload -> stale session cleared from UI and storage
+        await page.clock.runFor(35_000);
+        await expect(page.getByTestId('focus-timer-panel-1')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-completed')).toHaveCount(0);
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+        expect(await page.evaluate(key => localStorage.getItem(key), keyA)).toBeNull();
+
+        // Switch to User B on the new day (2026-12-13) -> User B's yesterday session is cleared on load too
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        await setupMockSupabase(page, {
+            userId: userBId,
+            email: 'user-b@example.invalid',
+            nowMs: new Date('2026-12-13T00:00:05+01:00').getTime(),
+        });
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-panel-4')).toHaveCount(0);
+        expect(await page.evaluate(key => localStorage.getItem(key), keyB)).toBeNull();
+    });
+
+    test('tolerates corrupt storage and failed writes in memory across navigation without errors', async ({ page }) => {
+        const consoleErrors: string[] = [];
+        const pageErrors: string[] = [];
+        page.on('console', msg => {
+            if (msg.type() === 'error') consoleErrors.push(msg.text());
+        });
+        page.on('pageerror', err => pageErrors.push(err.message));
+
+        const now = new Date('2026-12-12T10:30:00+01:00');
+        await page.clock.install({ time: now });
+        await page.clock.pauseAt(now);
+        const state = await setupMockSupabase(page, { nowMs: now.getTime() });
+        const timerKey = getFocusTimerStorageKey(state.userId);
+
+        // 1. Corrupt JSON in storage falls back cleanly
+        await page.addInitScript(key => {
+            localStorage.setItem(key, '{not-json');
+        }, timerKey);
+
+        await page.goto('/schedule');
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+        expect(pageErrors).toEqual([]);
+
+        // 2. Failed write keeps running in memory, shows dismissible warning, and survives route changes
+        await page.evaluate(key => {
+            const originalSetItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(k: string, value: string) {
+                if (k === key) {
+                    throw new DOMException('Quota exceeded', 'QuotaExceededError');
+                }
+                return originalSetItem.call(this, k, value);
+            };
+        }, timerKey);
+
+        await page.getByTestId('focus-timer-start-1').click();
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('25:00');
+
+        const warning = page.getByTestId('focus-timer-save-warning');
+        await expect(warning).toBeVisible();
+        await expect(warning).toContainText(TRANSLATIONS.de.schedule.focusTimer.saveWarning);
+        await warning.getByRole('button', { name: TRANSLATIONS.de.schedule.dismissWarning }).click();
+        await expect(warning).toHaveCount(0);
+
+        // Navigate away and back -> timer stays alive in memory with accurate elapsed time despite storage failure
+        const sidebar = page.locator('#app-sidebar');
+        const opener = page.getByRole('banner').getByRole('button', { name: /Menü öffnen|Open menu/ });
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.board }).click();
+        await expect(page.getByRole('heading', { level: 1, name: DE.board.title })).toBeVisible();
+
+        await page.clock.setFixedTime(new Date('2026-12-12T10:34:00+01:00'));
+        if (await opener.isVisible()) await opener.click();
+        await sidebar.getByRole('link', { name: DE.nav.schedule }).click();
+
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-display')).toHaveText('21:00');
+
+        // 3. Inaccessible getItem on reload falls back cleanly
+        await page.addInitScript(key => {
+            const originalGetItem = Storage.prototype.getItem;
+            Storage.prototype.getItem = function(k: string) {
+                if (k === key) {
+                    throw new DOMException('Access denied', 'SecurityError');
+                }
+                return originalGetItem.call(this, k);
+            };
+        }, timerKey);
+
+        await page.reload();
+        await expect(page.getByTestId('focus-timer-start-1')).toBeVisible();
+        expect(consoleErrors).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('renders focus timer states cleanly in DE/EN and light/dark themes across all viewports without overflow or console errors', async ({ page }) => {
+        const consoleErrors: string[] = [];
+        const pageErrors: string[] = [];
+        page.on('console', msg => {
+            if (msg.type() === 'error') consoleErrors.push(msg.text());
+        });
+        page.on('pageerror', err => pageErrors.push(err.message));
+
+        const startTime = new Date('2026-12-12T10:00:00+01:00');
+        await page.clock.install({ time: startTime });
+        await setupMockSupabase(page, { nowMs: startTime.getTime() });
+
+        await page.goto('/schedule');
+        await expect(page.getByRole('heading', { level: 1, name: DE.schedule.title })).toBeVisible();
+
+        // Start block 1 so running panel + idle buttons on blocks 2/4/5 are visible simultaneously
+        await page.getByTestId('focus-timer-start-1').click();
+        await expect(page.getByTestId('focus-timer-panel-1')).toBeVisible();
+
+        const viewports = [
+            { width: 1440, height: 900 },
+            { width: 1280, height: 720 },
+            { width: 768, height: 1024 },
+            { width: 390, height: 844 },
+            { width: 360, height: 800 },
+        ];
+
+        for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme });
+            for (const viewport of viewports) {
+                await page.setViewportSize(viewport);
+                const overflow = await page.evaluate(() => ({
+                    doc: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                    main: (() => {
+                        const main = document.querySelector('main');
+                        return main ? main.scrollWidth > main.clientWidth : false;
+                    })(),
+                }));
+                expect(overflow.doc, `doc overflow at ${viewport.width}x${viewport.height} (${colorScheme})`).toBe(false);
+                expect(overflow.main, `main overflow at ${viewport.width}x${viewport.height} (${colorScheme})`).toBe(false);
+            }
+        }
+
+        // Check dark mode accessible blue class on running badge
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await expect(page.locator('html')).toHaveClass(/dark/);
+        await expect(page.getByTestId('focus-timer-status-badge')).toHaveClass(/dark:text-blue-400/);
+
+        // Check switch modal and completed banner at narrow mobile viewport (360x800) in EN
+        await page.setViewportSize({ width: 360, height: 800 });
+        await selectLanguage(page, 'en');
+        await page.getByTestId('focus-timer-start-2').click();
+        await expect(page.getByTestId('focus-switch-dialog')).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+        await page.getByTestId('focus-switch-cancel').click();
+
+        await page.clock.fastForward(25 * 60 * 1000);
+        await expect(page.getByTestId('focus-timer-completed')).toBeVisible();
+        await expect(page.getByTestId('focus-timer-completed')).toContainText(
+            TRANSLATIONS.en.schedule.focusTimer.completedHint
+        );
+        expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 
         expect(consoleErrors).toEqual([]);
         expect(pageErrors).toEqual([]);

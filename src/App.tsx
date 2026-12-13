@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ScheduleView } from './components/ScheduleView';
 import { JobBoard } from './components/JobBoard';
@@ -8,9 +8,11 @@ import { LoginPage } from './components/LoginPage';
 import { Layout } from './components/Layout';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
+import { FocusTimerProvider } from './contexts/FocusTimerContext';
 import { useJobs } from './hooks/useJobs';
 import { useApplicationEvents } from './hooks/useApplicationEvents';
 import { getSchedule } from './constants';
+import { getFocusEligibleBlockIds } from './lib/focusTimer';
 import { Language } from './types';
 
 // Routes that consume the Event Log.
@@ -53,6 +55,7 @@ const AppContent: React.FC = () => {
   } = useApplicationEvents(user, jobsRevision, { enabled: needsApplicationEvents });
 
   const currentSchedule = getSchedule(language);
+  const validFocusBlockIds = useMemo(() => getFocusEligibleBlockIds(currentSchedule), [currentSchedule]);
 
   useEffect(() => {
     document.documentElement.lang = language === 'de' ? 'de' : 'en';
@@ -77,75 +80,77 @@ const AppContent: React.FC = () => {
   }
 
   return (
-    <Routes>
-      <Route
-        element={
-          <Layout
-            language={language}
-            setLanguage={setLanguage}
+    <FocusTimerProvider key={user.id} userId={user.id} validFocusBlockIds={validFocusBlockIds}>
+      <Routes>
+        <Route
+          element={
+            <Layout
+              language={language}
+              setLanguage={setLanguage}
+            />
+          }
+        >
+          <Route
+            path="/"
+            element={
+              <JobBoard
+                jobs={jobs}
+                userId={user.id}
+                onAddJob={addJob}
+                onEditJob={editJob}
+                onUpdateStatus={updateStatus}
+                onDeleteJob={deleteJob}
+                onRefetchJobs={refetchJobs}
+                language={language}
+                loading={loading}
+                loadFailed={loadFailed}
+              />
+            }
           />
-        }
-      >
-        <Route
-          path="/"
-          element={
-            <JobBoard
-              jobs={jobs}
-              userId={user.id}
-              onAddJob={addJob}
-              onEditJob={editJob}
-              onUpdateStatus={updateStatus}
-              onDeleteJob={deleteJob}
-              onRefetchJobs={refetchJobs}
-              language={language}
-              loading={loading}
-              loadFailed={loadFailed}
-            />
-          }
-        />
-        <Route
-          path="/timeline"
-          element={
-            <TimelineView
-              events={applicationEvents}
-              loading={loading || applicationEventsLoading}
-              failed={loadFailed || Boolean(applicationEventsError)}
-              jobs={jobs}
-              language={language}
-            />
-          }
-        />
-        <Route
-          path="/schedule"
-          element={
-            <ScheduleView
-              schedule={currentSchedule}
-              language={language}
-              jobs={jobs}
-              jobsLoading={loading}
-              jobsError={loadFailed}
-              onRetryJobs={refetchJobs}
-              userId={user.id}
-            />
-          }
-        />
-        <Route
-          path="/stats"
-          element={
-            <Dashboard
-              jobs={jobs}
-              jobsLoading={loading}
-              jobsError={loadFailed}
-              events={applicationEvents}
-              eventsLoading={loading || applicationEventsLoading}
-              eventsError={loadFailed || Boolean(applicationEventsError)}
-              language={language}
-            />
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+          <Route
+            path="/timeline"
+            element={
+              <TimelineView
+                events={applicationEvents}
+                loading={loading || applicationEventsLoading}
+                failed={loadFailed || Boolean(applicationEventsError)}
+                jobs={jobs}
+                language={language}
+              />
+            }
+          />
+          <Route
+            path="/schedule"
+            element={
+              <ScheduleView
+                schedule={currentSchedule}
+                language={language}
+                jobs={jobs}
+                jobsLoading={loading}
+                jobsError={loadFailed}
+                onRetryJobs={refetchJobs}
+                userId={user.id}
+              />
+            }
+          />
+          <Route
+            path="/stats"
+            element={
+              <Dashboard
+                jobs={jobs}
+                jobsLoading={loading}
+                jobsError={loadFailed}
+                events={applicationEvents}
+                eventsLoading={loading || applicationEventsLoading}
+                eventsError={loadFailed || Boolean(applicationEventsError)}
+                language={language}
+              />
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </FocusTimerProvider>
   );
 };
 
