@@ -171,9 +171,40 @@ export const TRANSLATIONS = {
       viewDetails: 'View Details',
       undo: 'Undo',
       loading: 'Loading applications...',
+      errorLoad: 'Could not load applications. Please try again.',
+      retry: 'Try again',
       errorSave: 'Could not save the job. Please try again.',
       errorStatusUpdate: 'Could not update the status. Please try again.',
       errorDelete: 'Could not delete the job. Please try again.',
+      viewSwitch: {
+        label: 'View mode',
+        board: 'Board',
+        table: 'Table',
+        list: 'List'
+      },
+      table: {
+        caption: 'Job applications table',
+        columns: {
+          company: 'Company',
+          position: 'Position',
+          status: 'Status',
+          salary: 'Salary',
+          location: 'Location',
+          nextInterview: 'Next Interview',
+          lastUpdated: 'Last Updated',
+          actions: 'Actions'
+        },
+        detailsButton: 'Details',
+        emptyTitle: 'No applications yet',
+        emptyMessage: 'Add your first job application to start tracking your search.'
+      },
+      pagination: {
+        label: 'Application list pagination',
+        previous: 'Previous',
+        next: 'Next',
+        pageOf: 'Page {page} of {totalPages}',
+        showingRange: 'Showing {start}–{end} of {total}'
+      },
       emptyColumns: {
         RESEARCH: 'Start exploring opportunities!',
         TO_APPLY: 'Add jobs you want to apply for.',
@@ -505,9 +536,40 @@ export const TRANSLATIONS = {
       viewDetails: 'Details anzeigen',
       undo: 'Rückgängig',
       loading: 'Bewerbungen werden geladen...',
+      errorLoad: 'Bewerbungen konnten nicht geladen werden. Bitte versuche es erneut.',
+      retry: 'Erneut versuchen',
       errorSave: 'Speichern fehlgeschlagen. Bitte versuche es erneut.',
       errorStatusUpdate: 'Status konnte nicht aktualisiert werden. Bitte versuche es erneut.',
       errorDelete: 'Löschen fehlgeschlagen. Bitte versuche es erneut.',
+      viewSwitch: {
+        label: 'Ansicht',
+        board: 'Board',
+        table: 'Tabelle',
+        list: 'Liste'
+      },
+      table: {
+        caption: 'Bewerbungstabelle',
+        columns: {
+          company: 'Firma',
+          position: 'Position',
+          status: 'Status',
+          salary: 'Gehalt',
+          location: 'Ort',
+          nextInterview: 'Nächstes Gespräch',
+          lastUpdated: 'Aktualisiert',
+          actions: 'Aktionen'
+        },
+        detailsButton: 'Details',
+        emptyTitle: 'Noch keine Bewerbungen',
+        emptyMessage: 'Füge deine erste Bewerbung hinzu, um deine Jobsuche zu verfolgen.'
+      },
+      pagination: {
+        label: 'Seitennavigation der Bewerbungsliste',
+        previous: 'Zurück',
+        next: 'Weiter',
+        pageOf: 'Seite {page} von {totalPages}',
+        showingRange: 'Zeige {start}–{end} von {total}'
+      },
       emptyColumns: {
         RESEARCH: 'Entdecke neue Möglichkeiten!',
         TO_APPLY: 'Füge Jobs hinzu, auf die du dich bewerben willst.',

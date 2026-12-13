@@ -2,15 +2,17 @@ import React, { useState, useRef, useLayoutEffect, useEffect, useMemo, useCallba
 import { JobApplication, ApplicationStatus, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
-import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, MoreHorizontal, ArrowUp } from 'lucide-react';
+import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle } from 'lucide-react';
 import { JobCard } from './JobCard';
 import { JobModal } from './JobModal';
+import { JobTableView, TableSortableField } from './JobTableView';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { MobileStageDock } from './MobileStageDock';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
+import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 
 // Debounce hook for search
 function useDebounce<T>(value: T, delay: number): T {
@@ -69,6 +71,7 @@ const readBoardState = (): Partial<BoardPersistState> => {
 
 interface JobBoardProps {
   jobs: JobApplication[];
+  userId?: string;
   onAddJob: (job: JobApplication) => Promise<void>;
   onEditJob: (job: JobApplication) => Promise<void>;
   onUpdateStatus: (id: string, status: ApplicationStatus) => Promise<void>;
@@ -76,9 +79,10 @@ interface JobBoardProps {
   onRefetchJobs?: () => void | Promise<void>;
   language: Language;
   loading?: boolean;
+  loadFailed?: boolean;
 }
 
-export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, onUpdateStatus, onDeleteJob, onRefetchJobs, language, loading }) => {
+export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEditJob, onUpdateStatus, onDeleteJob, onRefetchJobs, language, loading, loadFailed = false }) => {
   const restoredBoardState = useRef(readBoardState());
   const hasRestoredMobileOpen = useRef((restoredBoardState.current.mobileOpenStatuses?.length ?? 0) > 0);
 
@@ -108,6 +112,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     hasRestoredMobileOpen.current ? restoredBoardState.current.mobileOpenStatuses! : []
   );
   const [visibleCounts, setVisibleCounts] = useState<Partial<Record<ApplicationStatus, number>>>({});
+  const [viewMode, setViewMode] = useState<BoardViewMode>(() => readBoardViewMode(userId));
+  const [tablePage, setTablePage] = useState(1);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const isMobile = useIsMobile();
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -131,9 +137,13 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
       panel.style.left = `${Math.max(8, left)}px`;
       panel.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - panel.offsetHeight - 8))}px`;
     };
+    let dismissedOutside = false;
     const dismiss = (event: Event) => {
       const target = event.target as Node;
-      if (!panel.contains(target) && !trigger.contains(target)) setMoveToJob(null);
+      if (!panel.contains(target) && !trigger.contains(target)) {
+        dismissedOutside = true;
+        setMoveToJob(null);
+      }
     };
     // CDN styles and translated text can change the panel after the first layout.
     const observer = new ResizeObserver(position);
@@ -141,7 +151,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     observer.observe(trigger);
     // The trigger can be clipped by either the column or the horizontal board.
     const visibility = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) setMoveToJob(null);
+      if (!entry.isIntersecting) {
+        dismissedOutside = true;
+        setMoveToJob(null);
+      }
     });
     visibility.observe(trigger);
     position();
@@ -157,7 +170,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
       window.removeEventListener('scroll', position, true);
       document.removeEventListener('pointerdown', dismiss);
       document.removeEventListener('focusin', dismiss);
-      if (panel.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+      if (!dismissedOutside) trigger.focus({ preventScroll: true });
     };
   }, [moveToJob, isMobile]);
 
@@ -195,6 +208,25 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     return () => clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    setViewMode(readBoardViewMode(userId));
+  }, [userId]);
+
+  const handleSelectViewMode = useCallback((nextMode: BoardViewMode) => {
+    setMoveToJob(null);
+    setViewMode(nextMode);
+    writeBoardViewMode(userId, nextMode);
+  }, [userId]);
+
+  const handleToggleTableSort = useCallback((field: TableSortableField) => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDirection(field === 'lastUpdated' ? 'desc' : 'asc');
+    }
+  }, [sortField]);
+
   // Persist board view state across navigation (filters, sort, accordion)
   useEffect(() => {
     const state: BoardPersistState = {
@@ -208,7 +240,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
       sortDirection,
       mobileOpenStatuses,
     };
-    sessionStorage.setItem(BOARD_STATE_KEY, JSON.stringify(state));
+    try {
+      sessionStorage.setItem(BOARD_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // Keep the board usable when sessionStorage is unavailable.
+    }
   }, [statusFilter, searchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection, mobileOpenStatuses]);
 
   // Auto-scroll Refs
@@ -687,6 +723,15 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
     setVisibleCounts({});
   }, [pageSize, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
 
+  useEffect(() => {
+    setTablePage(1);
+  }, [statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
+
+  const totalTablePages = Math.max(1, Math.ceil(visibleJobs.length / TABLE_PAGE_SIZE));
+  useEffect(() => {
+    setTablePage((prev) => (prev > totalTablePages ? totalTablePages : prev));
+  }, [totalTablePages]);
+
   const showNextJobs = useCallback((status: ApplicationStatus, total: number) => {
     setVisibleCounts((prev) => ({
       ...prev,
@@ -716,11 +761,12 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
 
   // Re-measure scroll affordance whenever the board layout changes
   useEffect(() => {
+    if (viewMode !== 'board') return;
     updateScrollFades();
     const observer = new ResizeObserver(updateScrollFades);
     if (scrollContainerRef.current) observer.observe(scrollContainerRef.current);
     return () => observer.disconnect();
-  }, [updateScrollFades, visibleJobs, columnsForDesktop]);
+  }, [updateScrollFades, visibleJobs, columnsForDesktop, viewMode]);
 
   useEffect(() => {
     const main = getScrollOwner();
@@ -1577,28 +1623,74 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
         </div>
       )}
 
-      {/* Results count */}
+      {/* Results count & view switch */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-400 shrink-0">
         <span>
           {t.board.filters.showing} <span className="font-semibold text-gray-700 dark:text-gray-200">{visibleJobs.length}</span> {t.board.filters.of} <span className="font-semibold text-gray-700 dark:text-gray-200">{jobs.length}</span> {t.board.filters.applications}
         </span>
-        <div className="flex items-center gap-3">
-          {hasEmptyColumns && (
+        <div className="flex flex-wrap items-center gap-3">
+          {viewMode === 'board' && hasEmptyColumns && (
             <button
+              type="button"
               onClick={() => setShowEmptyColumns(!showEmptyColumns)}
-              className="hidden sm:inline text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline"
+              className="hidden sm:inline text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
               {showEmptyColumns ? t.board.filters.hideEmptyColumns : t.board.filters.showEmptyColumns}
             </button>
           )}
           {hasActiveFilters && (
             <button
+              type="button"
               onClick={resetFilters}
-              className="text-primary dark:text-blue-400 hover:underline text-xs"
+              className="text-primary dark:text-blue-400 hover:underline text-xs rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
               {t.board.filters.clearAll}
             </button>
           )}
+          <div
+            role="group"
+            aria-label={t.board.viewSwitch.label}
+            data-testid="board-view-toggle"
+            className="inline-flex items-center rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 p-0.5 shadow-sm"
+          >
+            <button
+              type="button"
+              data-testid="view-toggle-board"
+              aria-pressed={viewMode === 'board'}
+              onClick={() => handleSelectViewMode('board')}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-7 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                viewMode === 'board'
+                  ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Columns3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t.board.viewSwitch.board}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="view-toggle-table"
+              aria-pressed={viewMode === 'table'}
+              onClick={() => handleSelectViewMode('table')}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-7 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                viewMode === 'table'
+                  ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400'
+                  : 'text-gray-600 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200'
+              }`}
+            >
+              {isMobile ? (
+                <>
+                  <List className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.board.viewSwitch.list}</span>
+                </>
+              ) : (
+                <>
+                  <Table2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.board.viewSwitch.table}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1649,7 +1741,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
       )}
 
       {/* Empty state when filters return no results */}
-      {visibleJobs.length === 0 && hasActiveFilters && (
+      {!loading && !(loadFailed && jobs.length === 0) && visibleJobs.length === 0 && hasActiveFilters && (
         <div className="flex-1 flex flex-col items-center justify-center py-16 px-4">
           <div className="bg-gray-50 dark:bg-slate-800/50 rounded-2xl p-8 text-center max-w-md">
             <SearchX className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
@@ -1660,8 +1752,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
               {t.board.filters.noResultsMessage}
             </p>
             <button
+              type="button"
               onClick={resetFilters}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary dark:bg-primary text-white rounded-lg hover:bg-blue-700 dark:hover:bg-primary transition-colors text-sm font-medium"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-primary dark:bg-primary text-white rounded-lg hover:bg-blue-700 dark:hover:bg-primary transition-colors text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
               <X className="w-4 h-4" />
               {t.board.filters.reset}
@@ -1670,12 +1763,56 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, onAddJob, onEditJob, o
         </div>
       )}
 
-      {/* Unified board (horizontal columns on desktop, stacked accordion on mobile) */}
+      {/* Unified board (horizontal columns on desktop, stacked accordion on mobile) or Table/List view */}
       {loading && jobs.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-4" data-testid="job-board-loading">
           <div className="w-10 h-10 border-4 border-primary/30 dark:border-primary/20 border-t-primary rounded-full animate-spin"></div>
           <p className="text-sm text-gray-500 dark:text-gray-400">{t.board.loading}</p>
         </div>
+      ) : loadFailed && jobs.length === 0 ? (
+        <div
+          role="alert"
+          data-testid="job-board-error"
+          className="flex-1 flex flex-col items-center justify-center py-12 px-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 p-6 text-center shadow-sm">
+            <AlertCircle className="w-10 h-10 text-red-500 dark:text-red-400 mx-auto mb-3" aria-hidden="true" />
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-100 mb-4">
+              {t.board.errorLoad}
+            </p>
+            {onRefetchJobs && (
+              <button
+                type="button"
+                onClick={() => { void onRefetchJobs(); }}
+                className="inline-flex items-center justify-center min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium shadow-sm hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                {t.board.retry}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : viewMode === 'table' ? (
+        !(visibleJobs.length === 0 && hasActiveFilters) && (
+          <JobTableView
+            jobs={visibleJobs}
+            totalJobsCount={jobs.length}
+            language={language}
+            currentTime={currentTime}
+            isMobile={isMobile}
+            page={tablePage}
+            onPageChange={setTablePage}
+            sortField={sortField}
+            sortDirection={sortDirection}
+            onToggleSort={handleToggleTableSort}
+            onView={openViewModal}
+            onMoveTo={(target, trigger) => {
+              moveTrigger.current = trigger;
+              setMoveToJob(moveToJob?.id === target.id ? null : target);
+            }}
+            onAddJob={openAddModal}
+            activeMoveJobId={moveToJob?.id ?? null}
+          />
+        )
       ) : (
       <div
         className={`relative flex-1 min-h-0 sm:min-h-64 flex flex-col ${visibleJobs.length === 0 && hasActiveFilters ? 'hidden' : ''}`}

@@ -2,7 +2,8 @@ import React, { useRef, useState } from 'react';
 import { Pencil, Trash2, Calendar, Clock, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
 import { JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
-import { formatLocalDate, formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
+import { formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
+import { getNextScheduledInterviewRound } from '../lib/jobBoardView';
 import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 
 const AVATAR_PALETTES = [
@@ -69,15 +70,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     const updatedAtLabel = `${t.board.labels.lastUpdatedDetails}: ${exactUpdatedAt}`;
 
     const remote = job.location?.toLowerCase().includes('remote');
-    const today = formatLocalDate(currentTime);
-    const now = currentTime.toTimeString().slice(0, 5);
-    const nextRound = job.interviewRounds
-        ?.filter(round => round.status === 'scheduled' && (
-            round.interviewDate > today ||
-            (round.interviewDate === today && (!round.startTime || round.startTime.slice(0, 5) >= now))
-        ))
-        .sort((a, b) => a.interviewDate.localeCompare(b.interviewDate)
-            || (a.startTime || '').localeCompare(b.startTime || ''))[0];
+    const nextRound = getNextScheduledInterviewRound(job, currentTime);
 
     const ensureAbsoluteUrl = (url: string) => {
         if (!url) return '';
