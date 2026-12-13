@@ -121,6 +121,11 @@ const AppContent: React.FC = () => {
             <ScheduleView
               schedule={currentSchedule}
               language={language}
+              jobs={jobs}
+              jobsLoading={loading}
+              jobsError={loadFailed}
+              onRetryJobs={refetchJobs}
+              userId={user.id}
             />
           }
         />
