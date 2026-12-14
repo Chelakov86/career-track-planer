@@ -150,9 +150,9 @@ A `PATCH` touching both `status` and `notes` needs both update scopes; a
 contain the full application when the token also has `jobs:read` (interview
 rounds additionally need `interviews:read`); otherwise `POST`/`PATCH` return
 a minimal acknowledgment, `{ "job": { "id": "..." } }` (plus
-`"deduplicated"` for `POST`). A `PATCH` whose status/notes snapshot was
-changed concurrently is rejected with `409` and code `conflict` — retry it
-against the current state. The creation form offers presets: **Read only**
+`"deduplicated"` for `POST`). A `PATCH` whose application was changed
+concurrently since it was read is rejected with `409` and code `conflict` —
+retry it against the current state. The creation form offers presets: **Read only**
 (`jobs:read` + `interviews:read`), **Research agent** (read +
 `jobs:create`), and **Full access** (all scopes).
 

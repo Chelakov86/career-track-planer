@@ -78,6 +78,7 @@ const authenticate = async (
     .from('integration_tokens')
     .update({ last_used_at: new Date().toISOString() })
     .eq('id', data.id)
+    .eq('user_id', data.user_id)
     .then(({ error: updateError }) => {
       if (updateError) console.error('last_used_at update failed:', updateError.message);
     });
@@ -329,7 +330,7 @@ export async function handleIntegrationJobs(
 
     const { data: existing, error: existingError } = await supabase
       .from('jobs')
-      .select('id, company, position, status, notes')
+      .select('id, company, position, status, notes, updated_at')
       .eq('id', input.id)
       .eq('user_id', userId)
       .maybeSingle();
@@ -355,11 +356,16 @@ export async function handleIntegrationJobs(
       update.status_timezone_offset_minutes = input.timezoneOffsetMinutes;
     }
 
-    // Optimistic concurrency control for the fields this PATCH relies on:
-    // the update only lands if status/notes still match the snapshot used
-    // for statusChanged/notesChanged and the audit fromStatus. A concurrent
-    // UI/agent change therefore yields 409 (retry) instead of a stale audit
-    // entry that disagrees with the Application Event trigger.
+    // Optimistic concurrency control for the snapshot this PATCH relies on:
+    // a status change only lands if the status still matches the one used
+    // for statusChanged and the audit fromStatus, and a notes change only
+    // lands if updated_at still matches. The set_jobs_updated_at trigger
+    // bumps updated_at on every jobs update (interview-round changes touch
+    // it too), so it acts as the row version. Never compare the notes text
+    // itself in a filter: PostgREST would put the full private note into
+    // the request URL, where it can land in logs and exceed URL limits.
+    // A concurrent UI/agent change therefore yields 409 (retry) instead of
+    // a stale audit entry that disagrees with the Application Event trigger.
     let updateQuery = supabase
       .from('jobs')
       .update(update)
@@ -369,9 +375,9 @@ export async function handleIntegrationJobs(
       updateQuery = updateQuery.eq('status', existing.status);
     }
     if (input.notes !== undefined) {
-      updateQuery = existing.notes === null
-        ? updateQuery.is('notes', null)
-        : updateQuery.eq('notes', existing.notes);
+      updateQuery = existing.updated_at == null
+        ? updateQuery.is('updated_at', null)
+        : updateQuery.eq('updated_at', existing.updated_at);
     }
     const { data, error } = await updateQuery.select().maybeSingle();
     if (error) throw new Error(error.message);

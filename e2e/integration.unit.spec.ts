@@ -270,11 +270,17 @@ class FakeQuery {
 
   eq(column: string, value: unknown) {
     this.filters.push({ column, value });
+    this.db.filterLog.push({
+      table: this.table, operation: this.operation, column, value
+    });
     return this;
   }
 
   is(column: string, value: unknown) {
     this.filters.push({ column, value });
+    this.db.filterLog.push({
+      table: this.table, operation: this.operation, column, value
+    });
     return this;
   }
 
@@ -348,6 +354,8 @@ class FakeQuery {
 class FakeDb {
   tables: Record<string, Row[]>;
   onJobRead?: (job: Row) => void;
+  /** Every eq/is filter the handler sent; PostgREST puts these in the URL. */
+  filterLog: { table: string; operation: string; column: string; value: unknown }[] = [];
 
   constructor(scopes: string[], jobOverrides: Row = {}) {
     this.tables = {
@@ -516,6 +524,8 @@ test.describe('integration jobs handler audit log', () => {
     const db = new FakeDb(['jobs:update-status']);
     db.onJobRead = job => {
       job.status = 'INTERVIEW';
+      // The set_jobs_updated_at trigger bumps the row version on any update.
+      job.updated_at = '2026-12-14T10:00:01Z';
     };
     const { status, body } = await callHandler(db, 'PATCH', {
       id: JOB_ID, status: 'APPLIED'
@@ -531,6 +541,7 @@ test.describe('integration jobs handler audit log', () => {
     const db = new FakeDb(['jobs:update-notes']);
     db.onJobRead = job => {
       job.notes = 'concurrent note';
+      job.updated_at = '2026-12-14T10:00:01Z';
     };
     const { status, body } = await callHandler(db, 'PATCH', {
       id: JOB_ID, notes: 'my note'
@@ -539,5 +550,45 @@ test.describe('integration jobs handler audit log', () => {
     expect(body.code).toBe('conflict');
     expect(db.job.notes).toBe('concurrent note');
     expect(db.audit).toEqual([]);
+  });
+
+  test('notes PATCH never puts the previous notes text into a filter', async () => {
+    // PostgREST filters travel in the request URL, so comparing the old
+    // notes text would leak private notes into logs and blow URL limits
+    // for long notes. The version check must use updated_at instead.
+    const longNotes = 'ü'.repeat(10000);
+    const db = new FakeDb(['jobs:update-notes'], { notes: longNotes });
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, notes: 'replacement note'
+    });
+    expect(status).toBe(200);
+    expect(body).toEqual({ job: { id: JOB_ID } });
+    expect(db.job.notes).toBe('replacement note');
+    expect(db.audit.map(entry => entry.action)).toEqual(['job.notes_updated']);
+    const jobUpdateFilters = db.filterLog.filter(
+      filter => filter.table === 'jobs' && filter.operation === 'update'
+    );
+    expect(jobUpdateFilters.map(filter => filter.column)).not.toContain('notes');
+    expect(jobUpdateFilters).toContainEqual({
+      table: 'jobs',
+      operation: 'update',
+      column: 'updated_at',
+      value: '2026-12-01T10:00:00Z'
+    });
+    for (const filter of db.filterLog) {
+      expect(String(filter.value)).not.toContain('üü');
+    }
+  });
+
+  test('last_used_at bookkeeping is scoped to the token owner', async () => {
+    const db = new FakeDb(['jobs:read']);
+    const { status } = await callHandler(db, 'GET');
+    expect(status).toBe(200);
+    expect(db.filterLog).toContainEqual({
+      table: 'integration_tokens',
+      operation: 'update',
+      column: 'user_id',
+      value: USER_ID
+    });
   });
 });
