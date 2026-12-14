@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { handleIntegrationJobs } from '../api/integration/jobs';
 import {
   findDuplicateJob,
   hasAnyScope,
@@ -225,4 +226,318 @@ test('mapJob converts snake_case rows to camelCase with rounds', () => {
   expect(job.link).toBeUndefined();
   expect(job.interviewRounds).toHaveLength(1);
   expect(job.interviewRounds[0].roundName).toBe('Intro');
+});
+
+// ---------------------------------------------------------------------------
+// Handler-level regression tests with an in-memory Supabase stand-in. These
+// pin the scope boundary on write responses (no job data without jobs:read),
+// the audit fallback for unchanged-notes PATCHes, and optimistic concurrency
+// on PATCH (a concurrent status/notes change must 409, not write stale audit
+// history).
+// ---------------------------------------------------------------------------
+
+type Row = Record<string, any>;
+
+const USER_ID = 'user-1';
+const JOB_ID = '123e4567-e89b-12d3-a456-426614174000';
+
+class FakeQuery {
+  private operation: 'select' | 'insert' | 'update' = 'select';
+  private payload: Row = {};
+  private filters: { column: string; value: unknown }[] = [];
+  private rangeFrom = 0;
+  private rangeTo = Number.MAX_SAFE_INTEGER;
+  private countExact = false;
+
+  constructor(private db: FakeDb, private table: string) {}
+
+  select(_columns?: string, options?: { count?: string }) {
+    if (options?.count === 'exact') this.countExact = true;
+    return this;
+  }
+
+  insert(payload: Row) {
+    this.operation = 'insert';
+    this.payload = payload;
+    return this;
+  }
+
+  update(payload: Row) {
+    this.operation = 'update';
+    this.payload = payload;
+    return this;
+  }
+
+  eq(column: string, value: unknown) {
+    this.filters.push({ column, value });
+    return this;
+  }
+
+  is(column: string, value: unknown) {
+    this.filters.push({ column, value });
+    return this;
+  }
+
+  order() {
+    return this;
+  }
+
+  range(from: number, to: number) {
+    this.rangeFrom = from;
+    this.rangeTo = to;
+    return this;
+  }
+
+  private matching(): Row[] {
+    return this.db.tables[this.table].filter(row =>
+      this.filters.every(filter => row[filter.column] === filter.value));
+  }
+
+  private async execute(): Promise<{ data: any; count: number | null; error: null }> {
+    if (this.operation === 'insert') {
+      const row: Row = {
+        id: `generated-${this.table}-${this.db.tables[this.table].length + 1}`,
+        created_at: '2026-12-14T00:00:00Z',
+        updated_at: '2026-12-14T00:00:00Z',
+        ...structuredClone(this.payload)
+      };
+      this.db.tables[this.table].push(row);
+      return { data: structuredClone(row), count: null, error: null };
+    }
+    const matched = this.matching();
+    if (this.operation === 'update') {
+      for (const row of matched) Object.assign(row, structuredClone(this.payload));
+      return { data: structuredClone(matched), count: null, error: null };
+    }
+    if (this.countExact) {
+      return {
+        data: structuredClone(matched.slice(this.rangeFrom, this.rangeTo + 1)),
+        count: matched.length,
+        error: null
+      };
+    }
+    return { data: structuredClone(matched), count: null, error: null };
+  }
+
+  async maybeSingle() {
+    const { data, error } = await this.execute();
+    const row = Array.isArray(data) ? (data[0] ?? null) : data;
+    // Simulate a concurrent writer landing between the handler's snapshot
+    // read of the job and its update.
+    if (this.table === 'jobs' && this.operation === 'select' && this.db.onJobRead) {
+      const hook = this.db.onJobRead;
+      this.db.onJobRead = undefined;
+      hook(this.db.tables.jobs[0]);
+    }
+    return { data: row, error };
+  }
+
+  async single() {
+    const { data, error } = await this.execute();
+    return { data: Array.isArray(data) ? data[0] : data, error };
+  }
+
+  then(
+    onFulfilled?: ((value: any) => any) | null,
+    onRejected?: ((reason: any) => any) | null
+  ) {
+    return this.execute().then(onFulfilled, onRejected);
+  }
+}
+
+class FakeDb {
+  tables: Record<string, Row[]>;
+  onJobRead?: (job: Row) => void;
+
+  constructor(scopes: string[], jobOverrides: Row = {}) {
+    this.tables = {
+      integration_tokens: [{
+        id: 'token-1',
+        user_id: USER_ID,
+        name: 'Test Agent',
+        token_hash: hashIntegrationToken(TOKEN),
+        scopes,
+        expires_at: null,
+        revoked_at: null
+      }],
+      jobs: [{
+        id: JOB_ID,
+        user_id: USER_ID,
+        company: 'Acme GmbH',
+        position: 'Scrum Master',
+        location: 'Munich',
+        status: 'RESEARCH',
+        date_added: '2026-12-01',
+        last_updated: '2026-12-01',
+        notes: 'private note',
+        salary: '120k',
+        link: 'https://example.com/job/1',
+        updated_at: '2026-12-01T10:00:00Z',
+        ...jobOverrides
+      }],
+      interview_rounds: [{
+        id: 'round-1',
+        job_id: JOB_ID,
+        user_id: USER_ID,
+        round_name: 'Intro',
+        interview_date: '2026-12-20',
+        start_time: '10:00',
+        end_time: null,
+        status: 'scheduled',
+        notes: 'private round note',
+        meeting_link: null,
+        created_at: '2026-12-01T10:00:00Z',
+        updated_at: '2026-12-01T10:00:00Z'
+      }],
+      integration_audit_log: []
+    };
+  }
+
+  get job(): Row {
+    return this.tables.jobs[0];
+  }
+
+  get audit(): Row[] {
+    return this.tables.integration_audit_log;
+  }
+
+  client() {
+    return { from: (table: string) => new FakeQuery(this, table) };
+  }
+}
+
+const callHandler = async (
+  db: FakeDb,
+  method: string,
+  body?: unknown,
+  query: Record<string, string> = {}
+) => {
+  let status = 0;
+  let responseBody: any;
+  const res: any = {
+    setHeader: () => res,
+    status: (code: number) => {
+      status = code;
+      return res;
+    },
+    json: (payload: unknown) => {
+      responseBody = payload;
+      return res;
+    }
+  };
+  const req: any = {
+    method,
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body,
+    query
+  };
+  await handleIntegrationJobs(req, res, () => db.client() as any);
+  return { status, body: responseBody };
+};
+
+test.describe('integration jobs handler scope boundary', () => {
+  test('duplicate POST without jobs:read returns only the job id', async () => {
+    // interviews:read alone must not unlock job data either.
+    const db = new FakeDb(['jobs:create', 'interviews:read']);
+    const { status, body } = await callHandler(db, 'POST', {
+      company: 'Other', position: 'Other', link: 'https://example.com/job/1'
+    });
+    expect(status).toBe(200);
+    expect(body).toEqual({ job: { id: JOB_ID }, deduplicated: true });
+    expect(JSON.stringify(body)).not.toContain('private');
+    expect(JSON.stringify(body)).not.toContain('120k');
+    expect(db.audit.map(entry => entry.action)).toEqual(['job.deduplicated']);
+  });
+
+  test('duplicate POST with jobs:read returns the full job, rounds gated separately', async () => {
+    const db = new FakeDb(['jobs:create', 'jobs:read']);
+    const { status, body } = await callHandler(db, 'POST', {
+      company: 'acme gmbh', position: 'scrum master'
+    });
+    expect(status).toBe(200);
+    expect(body.deduplicated).toBe(true);
+    expect(body.job.notes).toBe('private note');
+    expect(body.job.salary).toBe('120k');
+    expect(body.job.interviewRounds).toEqual([]);
+  });
+
+  test('create POST without jobs:read returns only the new job id', async () => {
+    const db = new FakeDb(['jobs:create']);
+    const { status, body } = await callHandler(db, 'POST', {
+      company: 'Beta', position: 'Agile Master', notes: 'hello', salary: '90k'
+    });
+    expect(status).toBe(201);
+    expect(body.deduplicated).toBe(false);
+    expect(Object.keys(body.job)).toEqual(['id']);
+    expect(db.audit.map(entry => entry.action)).toEqual(['job.created']);
+  });
+
+  test('PATCH without jobs:read returns only the job id', async () => {
+    const db = new FakeDb(['jobs:update-status', 'interviews:read']);
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, status: 'APPLIED'
+    });
+    expect(status).toBe(200);
+    expect(body).toEqual({ job: { id: JOB_ID } });
+    expect(db.job.status).toBe('APPLIED');
+    expect(db.audit).toHaveLength(1);
+    expect(db.audit[0].action).toBe('job.status_updated');
+    expect(db.audit[0].details).toMatchObject({
+      fromStatus: 'RESEARCH', toStatus: 'APPLIED'
+    });
+  });
+
+  test('PATCH with jobs:read and interviews:read returns job and rounds', async () => {
+    const db = new FakeDb(['jobs:read', 'interviews:read', 'jobs:update-status']);
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, status: 'APPLIED'
+    });
+    expect(status).toBe(200);
+    expect(body.job.status).toBe('APPLIED');
+    expect(body.job.notes).toBe('private note');
+    expect(body.job.interviewRounds).toHaveLength(1);
+    expect(body.job.interviewRounds[0].roundName).toBe('Intro');
+  });
+});
+
+test.describe('integration jobs handler audit log', () => {
+  test('unchanged notes plus a new lastUpdated still writes job.updated', async () => {
+    const db = new FakeDb(['jobs:update-notes']);
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, notes: 'private note', lastUpdated: '2026-12-14'
+    });
+    expect(status).toBe(200);
+    expect(body).toEqual({ job: { id: JOB_ID } });
+    expect(db.job.last_updated).toBe('2026-12-14');
+    expect(db.audit.map(entry => entry.action)).toEqual(['job.updated']);
+  });
+
+  test('concurrent status change yields 409 and no audit entry', async () => {
+    const db = new FakeDb(['jobs:update-status']);
+    db.onJobRead = job => {
+      job.status = 'INTERVIEW';
+    };
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, status: 'APPLIED'
+    });
+    expect(status).toBe(409);
+    expect(body.code).toBe('conflict');
+    // The concurrent update wins; ours did not land and was not audited.
+    expect(db.job.status).toBe('INTERVIEW');
+    expect(db.audit).toEqual([]);
+  });
+
+  test('concurrent notes change yields 409 and no audit entry', async () => {
+    const db = new FakeDb(['jobs:update-notes']);
+    db.onJobRead = job => {
+      job.notes = 'concurrent note';
+    };
+    const { status, body } = await callHandler(db, 'PATCH', {
+      id: JOB_ID, notes: 'my note'
+    });
+    expect(status).toBe(409);
+    expect(body.code).toBe('conflict');
+    expect(db.job.notes).toBe('concurrent note');
+    expect(db.audit).toEqual([]);
+  });
 });

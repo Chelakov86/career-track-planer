@@ -184,7 +184,26 @@ const fetchJobWithRounds = async (
   return mapJob(job, rounds ?? []);
 };
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+const fetchJobById = async (
+  supabase: SupabaseClient,
+  userId: string,
+  jobId: string
+) => {
+  const { data, error } = await supabase
+    .from('jobs')
+    .select('*')
+    .eq('id', jobId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+};
+
+export async function handleIntegrationJobs(
+  req: VercelRequest,
+  res: VercelResponse,
+  createClientFn: () => SupabaseClient | null = createServiceClient
+) {
   res.setHeader('Cache-Control', 'no-store');
 
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PATCH') {
@@ -192,7 +211,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ code: 'method_not_allowed', error: 'Method not allowed' });
   }
 
-  const supabase = createServiceClient();
+  const supabase = createClientFn();
   if (!supabase) {
     console.error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured');
     return res.status(500).json({ code: 'not_configured', error: 'Integration API is not configured' });
@@ -204,11 +223,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   const token = auth.token;
   const userId = token.user_id;
-  const includeRounds = hasScope(token.scopes, 'interviews:read');
+  const canReadJobs = hasScope(token.scopes, 'jobs:read');
+  // Interview rounds are part of the job payload, so they require both
+  // scopes. In particular, a write-only token must not receive job data
+  // (including rounds) in a POST/PATCH response.
+  const includeRounds = canReadJobs && hasScope(token.scopes, 'interviews:read');
 
   try {
     if (req.method === 'GET') {
-      if (!hasScope(token.scopes, 'jobs:read')) {
+      if (!canReadJobs) {
         const failure = insufficientScope('jobs:read');
         return res.status(failure.status).json({ code: failure.code, error: failure.error });
       }
@@ -235,9 +258,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ code: input.code, error: input.error });
       }
 
+      // Deduplication only needs the match keys (plus company/position for
+      // the audit entry); do not load private fields such as notes/salary
+      // for a token that may not have jobs:read.
       const existing = await fetchAll((from, to) => supabase
         .from('jobs')
-        .select('*', { count: 'exact' })
+        .select('id, company, position, link', { count: 'exact' })
         .eq('user_id', userId)
         .order('id', { ascending: true })
         .range(from, to));
@@ -245,8 +271,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const duplicate = findDuplicateJob(existing, input);
       if (duplicate) {
         await writeAudit(supabase, token, 'job.deduplicated', duplicate);
+        if (!canReadJobs) {
+          return res.status(200).json({
+            job: { id: duplicate.id },
+            deduplicated: true
+          });
+        }
+        const fullDuplicate = await fetchJobById(supabase, userId, duplicate.id);
         return res.status(200).json({
-          job: await fetchJobWithRounds(supabase, userId, duplicate, includeRounds),
+          job: fullDuplicate
+            ? await fetchJobWithRounds(supabase, userId, fullDuplicate, includeRounds)
+            : { id: duplicate.id },
           deduplicated: true
         });
       }
@@ -273,7 +308,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .single();
       if (error) throw new Error(error.message);
       await writeAudit(supabase, token, 'job.created', data, { status: data.status });
-      return res.status(201).json({ job: mapJob(data), deduplicated: false });
+      return res.status(201).json({
+        job: canReadJobs ? mapJob(data) : { id: data.id },
+        deduplicated: false
+      });
     }
 
     // PATCH
@@ -291,7 +329,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const { data: existing, error: existingError } = await supabase
       .from('jobs')
-      .select('*')
+      .select('id, company, position, status, notes')
       .eq('id', input.id)
       .eq('user_id', userId)
       .maybeSingle();
@@ -301,6 +339,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const statusChanged = input.status !== undefined && input.status !== existing.status;
+    const notesChanged = input.notes !== undefined
+      && input.notes !== (existing.notes ?? '');
     const localDate = localDateForOffset(new Date(), input.timezoneOffsetMinutes);
     const update: Record<string, unknown> = {
       last_updated: input.lastUpdated ?? localDate
@@ -315,14 +355,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       update.status_timezone_offset_minutes = input.timezoneOffsetMinutes;
     }
 
-    const { data, error } = await supabase
+    // Optimistic concurrency control for the fields this PATCH relies on:
+    // the update only lands if status/notes still match the snapshot used
+    // for statusChanged/notesChanged and the audit fromStatus. A concurrent
+    // UI/agent change therefore yields 409 (retry) instead of a stale audit
+    // entry that disagrees with the Application Event trigger.
+    let updateQuery = supabase
       .from('jobs')
       .update(update)
       .eq('id', input.id)
-      .eq('user_id', userId)
-      .select()
-      .single();
+      .eq('user_id', userId);
+    if (input.status !== undefined) {
+      updateQuery = updateQuery.eq('status', existing.status);
+    }
+    if (input.notes !== undefined) {
+      updateQuery = existing.notes === null
+        ? updateQuery.is('notes', null)
+        : updateQuery.eq('notes', existing.notes);
+    }
+    const { data, error } = await updateQuery.select().maybeSingle();
     if (error) throw new Error(error.message);
+    if (!data) {
+      return res.status(409).json({
+        code: 'conflict',
+        error: 'Job application was modified concurrently; retry the request'
+      });
+    }
 
     if (statusChanged) {
       await writeAudit(supabase, token, 'job.status_updated', data, {
@@ -330,18 +388,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         toStatus: data.status
       });
     }
-    if (input.notes !== undefined && input.notes !== (existing.notes ?? '')) {
+    if (notesChanged) {
       await writeAudit(supabase, token, 'job.notes_updated', data);
     }
-    if (!statusChanged && input.notes === undefined) {
+    if (!statusChanged && !notesChanged) {
       await writeAudit(supabase, token, 'job.updated', data);
     }
 
     return res.status(200).json({
-      job: await fetchJobWithRounds(supabase, userId, data, includeRounds)
+      job: canReadJobs
+        ? await fetchJobWithRounds(supabase, userId, data, includeRounds)
+        : { id: data.id }
     });
   } catch (error) {
     console.error('Integration jobs API error:', error);
     return res.status(500).json({ code: 'internal_error', error: 'An internal error occurred' });
   }
 }
+
+export default handleIntegrationJobs;

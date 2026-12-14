@@ -146,9 +146,15 @@ Scopes are exact — none implies another:
 | `jobs:update-notes` | `PATCH` with a `notes` field |
 
 A `PATCH` touching both `status` and `notes` needs both update scopes; a
-`lastUpdated`-only `PATCH` needs either update scope. The creation form
-offers presets: **Read only** (`jobs:read` + `interviews:read`),
-**Research agent** (read + `jobs:create`), and **Full access** (all scopes).
+`lastUpdated`-only `PATCH` needs either update scope. Write responses only
+contain the full application when the token also has `jobs:read` (interview
+rounds additionally need `interviews:read`); otherwise `POST`/`PATCH` return
+a minimal acknowledgment, `{ "job": { "id": "..." } }` (plus
+`"deduplicated"` for `POST`). A `PATCH` whose status/notes snapshot was
+changed concurrently is rejected with `409` and code `conflict` — retry it
+against the current state. The creation form offers presets: **Read only**
+(`jobs:read` + `interviews:read`), **Research agent** (read +
+`jobs:create`), and **Full access** (all scopes).
 
 Expired tokens are rejected with `401` and code `token_expired`; revoked or
 unknown tokens get `401` `unauthorized`, missing scopes `403`
@@ -186,8 +192,8 @@ export CAREERTRACK_URL='https://your-app.vercel.app'
 curl "$CAREERTRACK_URL/api/integration/jobs" \
   -H "Authorization: Bearer $CAREERTRACK_TOKEN"
 
-# Create an application (jobs:create; returns the existing one with
-# "deduplicated": true instead of inserting a duplicate)
+# Create an application (jobs:create; a duplicate returns
+# "deduplicated": true instead of inserting a copy)
 curl -X POST "$CAREERTRACK_URL/api/integration/jobs" \
   -H "Authorization: Bearer $CAREERTRACK_TOKEN" \
   -H 'Content-Type: application/json' \
