@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { Calendar, Layout, Clock, BarChart2, LogOut, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Calendar, Layout, Clock, BarChart2, Plug, LogOut, X, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeSelector } from './ThemeSelector';
 import { TRANSLATIONS } from '../constants';
@@ -30,6 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { to: '/timeline', label: t.nav.timeline, Icon: Clock },
         { to: '/schedule', label: t.nav.schedule, Icon: Calendar },
         { to: '/stats', label: t.nav.stats, Icon: BarChart2 },
+        { to: '/integration', label: t.nav.integration, Icon: Plug },
     ];
     const toggleLabel = collapsed ? t.nav.expandSidebar : t.nav.collapseSidebar;
 

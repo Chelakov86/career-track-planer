@@ -16,6 +16,7 @@ A React single-page application for managing your job search, with a Kanban boar
 - **Analytics** — View added, applied, rejected, and interview counts by day, week, or month; choose preset or custom periods and inspect rejection depth and the related applications.
 - **Responsive UI** — Desktop, tablet, and mobile layouts, with light, dark, and system themes.
 - **Bilingual** — German by default, with English available throughout the app.
+- **Integration API** — Each external agent (e.g. Muse) gets its own fine-grained, expiring, revocable token for `/api/integration/jobs`; writes are recorded in an audit log.
 
 ---
 
@@ -120,9 +121,101 @@ Analytics counts status transitions from the event log, so moving an application
 
 ---
 
+## Integration API (Muse)
+
+External agents can work with your Job Applications through
+`/api/integration/jobs` using personal **Integration Tokens** — no login and
+no Supabase service-role key ever leaves the server. Give **each agent its
+own token** (created in the app under **Integration**, shown exactly once,
+only the SHA-256 hash stored) with exactly the scopes it needs and an expiry
+(30/90/180 days or never; 90 by default). Revoking or expiring one token
+cuts off only that agent. There is no delete endpoint, every request is
+scoped to the token owner's data, and status changes record Application
+Events through the same database trigger as the UI.
+
+### Scopes
+
+Scopes are exact — none implies another:
+
+| Scope | Allows |
+| --- | --- |
+| `jobs:read` | `GET` list applications (required for any `GET`) |
+| `interviews:read` | Interview rounds are included in responses; without it, `interviewRounds` is an empty list |
+| `jobs:create` | `POST` create an application (deduplicated by link or company + position) |
+| `jobs:update-status` | `PATCH` with a `status` field |
+| `jobs:update-notes` | `PATCH` with a `notes` field |
+
+A `PATCH` touching both `status` and `notes` needs both update scopes; a
+`lastUpdated`-only `PATCH` needs either update scope. Write responses only
+contain the full application when the token also has `jobs:read` (interview
+rounds additionally need `interviews:read`); otherwise `POST`/`PATCH` return
+a minimal acknowledgment, `{ "job": { "id": "..." } }` (plus
+`"deduplicated"` for `POST`). A `PATCH` whose application was changed
+concurrently since it was read is rejected with `409` and code `conflict` —
+retry it against the current state. The creation form offers presets: **Read only**
+(`jobs:read` + `interviews:read`), **Research agent** (read +
+`jobs:create`), and **Full access** (all scopes).
+
+Expired tokens are rejected with `401` and code `token_expired`; revoked or
+unknown tokens get `401` `unauthorized`, missing scopes `403`
+`insufficient_scope`.
+
+### Audit log
+
+Every write is recorded in `integration_audit_log` and shown on the
+Integration page: which token/agent created an application, hit a duplicate,
+changed a status (with from/to), or updated notes. Details stay minimal
+(company, position, status) — notes content is never logged. Reads (`GET`)
+are not audited. Clients can only read their own audit rows (RLS); only the
+server API writes them.
+
+### Setup
+
+1. Run [`migrations/add_integration_tokens.sql`](migrations/add_integration_tokens.sql)
+   in the Supabase Dashboard SQL Editor (creates `integration_tokens` and
+   `integration_audit_log`; the `jobs` table must already exist).
+2. Set the server-side environment variables in Vercel (never with a `VITE_`
+   prefix): `SUPABASE_SERVICE_ROLE_KEY`, and optionally `SUPABASE_URL`
+   (falls back to `VITE_SUPABASE_URL`).
+3. Deploy, sign in, open **Integration** in the sidebar, and create a token
+   per agent. Copy it immediately — it cannot be shown again. Revoke it
+   there at any time to cut off that agent.
+
+### Usage
+
+```bash
+export CAREERTRACK_TOKEN=<redacted>
+export CAREERTRACK_URL='https://your-app.vercel.app'
+
+# List applications (jobs:read; interview rounds only with interviews:read).
+# Optional ?status=APPLIED filter.
+curl "$CAREERTRACK_URL/api/integration/jobs" \
+  -H "Authorization: Bearer $CAREERTRACK_TOKEN"
+
+# Create an application (jobs:create; a duplicate returns
+# "deduplicated": true instead of inserting a copy)
+curl -X POST "$CAREERTRACK_URL/api/integration/jobs" \
+  -H "Authorization: Bearer $CAREERTRACK_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"company":"Acme","position":"Scrum Master","location":"Munich","link":"https://example.com/job/1"}'
+
+# Update status (jobs:update-status) and/or notes (jobs:update-notes).
+# timezoneOffsetMinutes follows Date.getTimezoneOffset() so the
+# Application Event lands on your local date.
+curl -X PATCH "$CAREERTRACK_URL/api/integration/jobs" \
+  -H "Authorization: Bearer $CAREERTRACK_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"<job-uuid>","status":"APPLIED","timezoneOffsetMinutes":-60}'
+```
+
+Responses are camelCase JSON (`{ "jobs": [...] }` / `{ "job": {...} }`);
+errors are `{ "code": "...", "error": "..." }` with matching HTTP status.
+
+---
+
 ## Authentication
 
-The app supports Google OAuth and email magic links through Supabase Auth. All four app routes (`/`, `/timeline`, `/schedule`, and `/stats`) require a signed-in user.
+The app supports Google OAuth and email magic links through Supabase Auth. All app routes (`/`, `/timeline`, `/schedule`, `/stats`, and `/integration`) require a signed-in user.
 
 Configure the Google provider for Google sign-in and enable email auth for magic links. Set the Supabase Site URL and allowed redirect URLs for your local and deployed app; `VITE_SITE_URL` is used for email and Calendar connection redirects. See [Supabase redirect URL configuration](https://supabase.com/docs/guides/auth/redirect-urls).
 
@@ -174,10 +267,11 @@ These commands also run the authentication setup dependency. See [Testing](docs/
    - `VITE_SUPABASE_ANON_KEY`
    - `VITE_SITE_URL`
    - `GEMINI_API_KEY` *(server-side, no `VITE_` prefix)*
+   - `SUPABASE_SERVICE_ROLE_KEY` *(server-side, no `VITE_` prefix; only for the Integration API)*
 3. Set `VITE_SITE_URL` to your deployed app URL and update Supabase auth redirects.
 4. Use `npm run build` as the build command and `dist` as the output directory. Configure the Git integration's production branch for automatic deployments.
 
-Vercel serves the functions in `api/`: `/api/gemini`, `/api/calendar/calendars`, and `/api/calendar/events`. The rewrite in `vercel.json` sends other routes to `index.html` so SPA deep links work.
+Vercel serves the functions in `api/`: `/api/gemini`, `/api/calendar/calendars`, `/api/calendar/events`, and `/api/integration/jobs`. The rewrite in `vercel.json` sends other routes to `index.html` so SPA deep links work.
 
 ---
 
