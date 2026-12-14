@@ -520,6 +520,22 @@ test.describe('integration jobs handler audit log', () => {
     expect(db.audit.map(entry => entry.action)).toEqual(['job.updated']);
   });
 
+  for (const patch of [{ lastUpdated: '2026-12-10' }, { status: 'APPLIED' }]) {
+    test(`${Object.keys(patch)[0]}-only PATCH rejects a concurrent date change`, async () => {
+      const db = new FakeDb(['jobs:update-status']);
+      db.onJobRead = job => {
+        job.last_updated = '2026-12-14';
+        job.updated_at = '2026-12-14T10:00:01Z';
+      };
+      const { status, body } = await callHandler(db, 'PATCH', { id: JOB_ID, ...patch });
+      expect(status).toBe(409);
+      expect(body.code).toBe('conflict');
+      expect(db.job.last_updated).toBe('2026-12-14');
+      expect(db.job.status).toBe('RESEARCH');
+      expect(db.audit).toEqual([]);
+    });
+  }
+
   test('concurrent status change yields 409 and no audit entry', async () => {
     const db = new FakeDb(['jobs:update-status']);
     db.onJobRead = job => {

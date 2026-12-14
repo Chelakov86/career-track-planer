@@ -356,16 +356,9 @@ export async function handleIntegrationJobs(
       update.status_timezone_offset_minutes = input.timezoneOffsetMinutes;
     }
 
-    // Optimistic concurrency control for the snapshot this PATCH relies on:
-    // a status change only lands if the status still matches the one used
-    // for statusChanged and the audit fromStatus, and a notes change only
-    // lands if updated_at still matches. The set_jobs_updated_at trigger
-    // bumps updated_at on every jobs update (interview-round changes touch
-    // it too), so it acts as the row version. Never compare the notes text
-    // itself in a filter: PostgREST would put the full private note into
-    // the request URL, where it can land in logs and exceed URL limits.
-    // A concurrent UI/agent change therefore yields 409 (retry) instead of
-    // a stale audit entry that disagrees with the Application Event trigger.
+    // Every PATCH writes last_updated. Guard the entire snapshot with the
+    // trigger-managed row version, even when only the date or status changes.
+    // Never filter on private notes: PostgREST puts filters in the URL.
     let updateQuery = supabase
       .from('jobs')
       .update(update)
@@ -374,11 +367,9 @@ export async function handleIntegrationJobs(
     if (input.status !== undefined) {
       updateQuery = updateQuery.eq('status', existing.status);
     }
-    if (input.notes !== undefined) {
-      updateQuery = existing.updated_at == null
-        ? updateQuery.is('updated_at', null)
-        : updateQuery.eq('updated_at', existing.updated_at);
-    }
+    updateQuery = existing.updated_at == null
+      ? updateQuery.is('updated_at', null)
+      : updateQuery.eq('updated_at', existing.updated_at);
     const { data, error } = await updateQuery.select().maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) {
