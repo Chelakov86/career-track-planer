@@ -2,6 +2,27 @@
 
 This directory contains Vercel serverless functions for the CareerTrack Planer application.
 
+## Endpoints
+
+| Route | File | Methods | Purpose | Server-side Env Vars |
+|-------|------|---------|---------|----------------------|
+| `/api/gemini` | `api/gemini.ts` | `POST` | Proxies Gemini AI requests for coaching and schedule suggestions | `GEMINI_API_KEY` |
+| `/api/calendar/calendars` | `api/calendar/calendars.ts` | `POST` | Lists the signed-in user's Google Calendars via their Google OAuth `providerToken` | None |
+| `/api/calendar/events` | `api/calendar/events.ts` | `POST` | Fetches upcoming timed Google Calendar events (next 90 days) for importing as Interview Rounds | None |
+| `/api/integration/jobs` | `api/integration/jobs.ts` | `GET`, `POST`, `PATCH` | Integration Token-authenticated API for external agents to read, create, and update Job Applications (see root [`README.md`](../README.md#integration-api-muse)) | `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` (falls back to `VITE_SUPABASE_URL`) |
+
+## Local Development
+
+`npm run dev` starts Vite and serves **only the frontend SPA** — requests to `/api/*` return `404` because `vite.config.ts` intentionally has no API middleware or proxy. (`npm run preview` is also frontend-only.)
+
+To run the SPA and `/api/*` serverless functions together locally:
+
+1. Configure your environment variables in `.env.local` (or pull them with the Vercel CLI). Keep server-side secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) without any `VITE_` prefix so they are never exposed to the browser.
+2. Run [`vercel dev`](https://vercel.com/docs/cli/dev) from the repository root and use the URL it reports (for example, `http://localhost:3000/api/gemini`).
+3. Set `VITE_SITE_URL` and your Supabase auth redirect URLs to match the URL reported by `vercel dev`.
+
+---
+
 ## `/api/gemini.ts`
 
 Serverless function that securely handles Gemini AI API calls.
@@ -52,15 +73,9 @@ The function requires the following server-side environment variable:
 
 - `GEMINI_API_KEY` - Your Google Gemini API key (no `VITE_` prefix)
 
-**Important:** This variable should be set in:
-- Vercel Dashboard → Settings → Environment Variables (for production)
-- `.env.local` file (for local development)
-
-### Local Development
-
-When running `npm run dev`, Vite will automatically load environment variables from `.env.local`.
-
-The serverless function will be available at `http://localhost:3000/api/gemini`.
+**Important:** Set this variable in:
+- Vercel Dashboard → Settings → Environment Variables (for production and preview deployments)
+- `.env.local` (when running `vercel dev` locally)
 
 ### Security
 
