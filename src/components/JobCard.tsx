@@ -5,25 +5,12 @@ import { TRANSLATIONS } from '../constants';
 import { formatLocalizedDateOnly, formatRelativeTime, formatUpdatedAt } from '../lib/date';
 import { getNextScheduledInterviewRound } from '../lib/jobBoardView';
 import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
-
-const AVATAR_PALETTES = [
-    'bg-blue-700 border-blue-600',
-    'bg-emerald-700 border-emerald-600',
-    'bg-purple-700 border-purple-600',
-    'bg-orange-700 border-orange-600',
-    'bg-pink-700 border-pink-600',
-    'bg-teal-700 border-teal-600',
-    'bg-cyan-700 border-cyan-600',
-    'bg-rose-700 border-rose-600',
-];
-
-const getAvatarClasses = (name: string) => {
-    return AVATAR_PALETTES[name.charCodeAt(0) % AVATAR_PALETTES.length];
-};
+import { CompanyLogo } from './CompanyLogo';
 
 interface JobCardProps {
     job: JobApplication;
     language: Language;
+    logoUrl?: string | null;
     currentTime?: Date;
     isGhost?: boolean;
     draggedItemId?: string | null;
@@ -46,6 +33,7 @@ interface JobCardProps {
 export const JobCard: React.FC<JobCardProps> = React.memo(({
     job,
     language,
+    logoUrl,
     currentTime = new Date(),
     isGhost = false,
     draggedItemId,
@@ -146,10 +134,8 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                 <div aria-hidden="true" className={`absolute left-0 top-0 bottom-0 w-1 rounded-l-xl ${accentBar}`} />
             )}
             {/* Company, role and actions */}
-            <div className="flex gap-2 items-start mb-2">
-                <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 border ${getAvatarClasses(job.company)}`}>
-                    {job.company.charAt(0).toUpperCase()}
-                </div>
+            <div className="flex gap-2.5 items-start mb-2">
+                <CompanyLogo name={job.company} logoUrl={logoUrl} size="md" />
                 <div className="min-w-0 flex-1">
                     {job.link ? (
                         <a
@@ -177,7 +163,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                     </p>
                 </div>
                 {!isGhost && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();

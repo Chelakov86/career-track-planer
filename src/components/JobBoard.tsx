@@ -1170,6 +1170,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
       {/* Ghost Element for both Mouse (via state if needed, but using browser default for now) and Touch Drag */}
       {isTouchDragging && touchPos && draggedItemId && (
         <div
+          data-testid="job-card-drag-preview"
           style={{
             position: 'fixed',
             left: touchPos.x,
