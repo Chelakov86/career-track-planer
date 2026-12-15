@@ -98,6 +98,19 @@ test.describe('companyMonogram Unit Tests', () => {
     expect(reversed[0]).toEqual(visuals[0]);
   });
 
+  test('preserves grapheme clusters with combining marks and Indic conjuncts', () => {
+    expect(getCompanyMonogram('किरण')).toBe('किर');
+    expect(getCompanyMonogram('ক্ষত্রিয়')).toBe('ক্ষত্রি');
+  });
+
+  test('keeps the visual identity for Unicode case variants', () => {
+    expect(getCompanyMonogramVisual('ΟΣ')).toEqual(getCompanyMonogramVisual('οσ'));
+    expect(getCompanyMonogramVisual('ΟΣ')).toEqual(getCompanyMonogramVisual('ος'));
+    expect(getCompanyMonogramVisual('Straße')).toEqual(getCompanyMonogramVisual('STRASSE'));
+    expect(getCompanyMonogramVisual('ẞ')).toEqual(getCompanyMonogramVisual('ß'));
+    expect(getCompanyMonogram('ß')).toBe('S');
+  });
+
   test('returns neutral fallback palette for empty or unreadable company names', () => {
     for (const empty of ['', '   ', '---']) {
       const visual = getCompanyMonogramVisual(empty);

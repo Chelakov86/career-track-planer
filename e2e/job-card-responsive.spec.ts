@@ -373,8 +373,14 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
             releaseDelayedLogo = resolve;
         });
 
+        let releaseRefresh!: () => void;
+        const refreshGate = new Promise<void>((resolve) => {
+            releaseRefresh = resolve;
+        });
+
         let delayedFetches = 0;
         let failedFetches = 0;
+        let refreshFetches = 0;
 
         await page.route('**/mock-logos/delayed.png', async (route) => {
             delayedFetches++;
@@ -392,6 +398,12 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
             await route.fulfill({ status: 404, body: 'Not Found' });
         });
 
+        await page.route('**/mock-logos/refresh-broken.png', async (route) => {
+            refreshFetches++;
+            await refreshGate;
+            await route.fulfill({ status: 404, body: 'Not Found' });
+        });
+
         const pageErrors: string[] = [];
         page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -404,11 +416,12 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
 
                 function Harness() {
                     const [tick, setTick] = React.useState(0);
+                    const [company, setCompany] = React.useState('Deutsche Bahn');
                     const [delayedUrl, setDelayedUrl] = React.useState('/mock-logos/delayed.png');
                     const noop = () => {};
                     const delayedJob = {
                         id: 'delayed-1',
-                        company: 'Deutsche Bahn',
+                        company,
                         position: 'Senior Distributed Systems Engineer with a Very Long Role Title',
                         location: 'Berlin · Remote',
                         status: 'INTERVIEW',
@@ -436,8 +449,13 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
                         React.createElement('button', {
                             type: 'button',
                             'data-testid': 'refresh-to-broken',
-                            onClick: () => setDelayedUrl('/mock-logos/broken.png'),
+                            onClick: () => setDelayedUrl('/mock-logos/refresh-broken.png'),
                         }, 'Refresh Broken'),
+                        React.createElement('button', {
+                            type: 'button',
+                            'data-testid': 'change-employer',
+                            onClick: () => setCompany('Apple'),
+                        }, 'Change Employer'),
                         React.createElement('div', { 'data-testid': 'delayed-card-wrap' },
                             React.createElement(JobCard, {
                                 job: delayedJob,
@@ -478,7 +496,7 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
         }));
 
         await page.setViewportSize({ width: 375, height: 800 });
-        await page.goto('/');
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
 
         const delayedWrap = page.getByTestId('delayed-card-wrap');
         const brokenWrap = page.getByTestId('broken-card-wrap');
@@ -558,11 +576,29 @@ test.describe('CompanyLogo on JobCard and drag preview', () => {
         const afterDelayedBounds = await measureCardBounds(delayedWrap);
         expect(afterDelayedBounds).toEqual(beforeDelayedBounds);
 
-        // Refreshing to a failing URL preserves the last working image
+        // Preserve the decoded image and card bounds through a fresh network failure.
+        const decodedImage = delayedLogo.locator('img[src="/mock-logos/delayed.png"]');
+        const refreshImage = delayedLogo.locator('img[src="/mock-logos/refresh-broken.png"]');
         await page.getByTestId('refresh-to-broken').click();
-        await page.waitForTimeout(100);
+        try {
+            await expect.poll(() => refreshFetches).toBe(1);
+            await expect(refreshImage).toHaveCount(1);
+            await expect(decodedImage).toHaveJSProperty('naturalWidth', 1);
+            expect(await measureCardBounds(delayedWrap)).toEqual(beforeDelayedBounds);
+        } finally {
+            releaseRefresh();
+        }
+        await expect(refreshImage).toHaveCount(0);
         await expect(delayedLogo).toHaveAttribute('data-company-logo-state', 'image');
-        await expect(delayedLogo.locator('img')).toHaveAttribute('src', '/mock-logos/delayed.png');
+        await expect(decodedImage).toHaveJSProperty('naturalWidth', 1);
+        expect(await measureCardBounds(delayedWrap)).toEqual(beforeDelayedBounds);
+        expect(delayedFetches).toBe(1);
+
+        // A different employer uses its own monogram when its image is unavailable.
+        await page.getByTestId('change-employer').click();
+        await expect(delayedLogo).toHaveAttribute('data-company-logo-state', 'monogram');
+        await expect(delayedLogo).toHaveText('AP');
+        await expect(delayedLogo.locator('img')).toHaveCount(0);
         expect(pageErrors).toEqual([]);
     });
 

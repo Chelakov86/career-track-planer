@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Building2 } from 'lucide-react';
 import {
   CompanyMonogramMotif,
+  CompanyMonogramVisual,
   getCompanyMonogramVisual,
 } from '../lib/companyMonogram';
 
@@ -144,14 +145,25 @@ const MotifOverlay: React.FC<{ motif: CompanyMonogramMotif; color: string }> = (
   }
 };
 
-export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
-  name,
+export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({ name, ...props }) => {
+  const visual = useMemo(() => getCompanyMonogramVisual(name), [name]);
+
+  return React.createElement(CompanyLogoTile, {
+    ...props,
+    key: visual.normalizedName,
+    visual,
+  });
+});
+
+type CompanyLogoTileProps = Omit<CompanyLogoProps, 'name'> & { visual: CompanyMonogramVisual };
+
+function CompanyLogoTile({
+  visual,
   logoUrl,
   size = 'md',
   className = '',
-}) => {
+}: CompanyLogoTileProps) {
   const normalizedUrl = logoUrl?.trim() || null;
-  const visual = useMemo(() => getCompanyMonogramVisual(name), [name]);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const latestUrlRef = useRef<string | null>(normalizedUrl);
@@ -175,7 +187,7 @@ export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
 
   const markDecoded = (img: HTMLImageElement, src: string) => {
     const finish = () => {
-      if (latestUrlRef.current !== src) return;
+      if (latestUrlRef.current !== src || pendingImgRef.current !== img) return;
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         setLoadedUrl(src);
       } else {
@@ -186,7 +198,7 @@ export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
 
     if (typeof img.decode === 'function') {
       img.decode().then(finish).catch(() => {
-        if (latestUrlRef.current !== src) return;
+        if (latestUrlRef.current !== src || pendingImgRef.current !== img) return;
         rememberFailedUrl(src);
         setFailedUrl(src);
       });
@@ -212,7 +224,7 @@ export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
 
   const isFailed = Boolean(normalizedUrl && (failedUrl === normalizedUrl || failedLogoUrls.has(normalizedUrl)));
   const isCandidateLoaded = Boolean(normalizedUrl && loadedUrl === normalizedUrl);
-  const previousLoadedUrl = loadedUrl && loadedUrl !== normalizedUrl ? loadedUrl : null;
+  const previousLoadedUrl = normalizedUrl && loadedUrl !== normalizedUrl ? loadedUrl : null;
   const hasVisibleImage = isCandidateLoaded || Boolean(previousLoadedUrl);
   const activeState = hasVisibleImage
     ? 'image'
@@ -279,7 +291,7 @@ export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
         </div>
       )}
 
-      {normalizedUrl && !isFailed && (
+      {normalizedUrl && (isCandidateLoaded || !isFailed) && (
         <div
           key={normalizedUrl}
           className={
@@ -313,4 +325,4 @@ export const CompanyLogo: React.FC<CompanyLogoProps> = React.memo(({
       )}
     </div>
   );
-});
+}

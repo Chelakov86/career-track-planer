@@ -1,3 +1,6 @@
+import { caseFold } from 'unicode-case-folding';
+import { splitGraphemes } from 'unicode-segmenter/grapheme';
+
 export type CompanyMonogramMotif =
   | 'corner-arc'
   | 'diagonal-band'
@@ -60,33 +63,19 @@ export const COMPANY_MONOGRAM_MOTIFS: readonly CompanyMonogramMotif[] = [
 
 const USABLE_CHAR_REGEX = /[\p{L}\p{N}]/u;
 
-const graphemeSegmenter =
-  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null;
-
-export function segmentGraphemes(text: string): string[] {
-  if (!text) return [];
-  if (graphemeSegmenter) {
-    return Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
-  }
-  return Array.from(text);
-}
-
 /**
  * Normalize a company name for deterministic identity/visual hashing:
- * Unicode NFC, trimmed and collapsed whitespace, locale-independent lowercase.
+ * Unicode NFC, trimmed and collapsed whitespace, and Unicode case folding.
  * Retains punctuation and legal suffixes.
  */
 export function normalizeCompanyName(name: string): string {
   if (!name) return '';
-  return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  return caseFold(name.normalize('NFC').trim().replace(/\s+/g, ' ')).normalize('NFC');
 }
 
 function uppercaseSingleGrapheme(grapheme: string): string {
-  const upper = grapheme.toUpperCase();
-  const segments = segmentGraphemes(upper);
-  return segments[0] ?? upper;
+  const upper = caseFold(grapheme).toUpperCase().normalize('NFC');
+  return splitGraphemes(upper).next().value ?? upper;
 }
 
 /**
@@ -103,7 +92,7 @@ export function getCompanyMonogram(name: string): string | null {
 
   const usableWords = cleaned
     .split(' ')
-    .map((word) => segmentGraphemes(word).filter((g) => USABLE_CHAR_REGEX.test(g)))
+    .map((word) => [...splitGraphemes(word)].filter((g) => USABLE_CHAR_REGEX.test(g)))
     .filter((graphemes) => graphemes.length > 0);
 
   if (usableWords.length === 0) {
