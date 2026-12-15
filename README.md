@@ -67,7 +67,7 @@ A React single-page application for managing your job search, with a Kanban boar
 
 ### Local API routes
 
-`npm run dev` starts Vite and serves the SPA. The Vite configuration has no API proxy or serverless runtime, so Gemini coaching and Google Calendar import require a runtime that serves `api/` as well. `npm run preview` also serves only the frontend build.
+`npm run dev` starts Vite and serves only the frontend SPA (`/api/*` requests return `404`). The Vite configuration has no API proxy or serverless runtime, so Gemini coaching, Google Calendar import, and the Integration API (`/api/integration/jobs`) require a runtime that serves `api/` as well. `npm run preview` also serves only the frontend build.
 
 For the full app locally, use [Vercel CLI's `vercel dev`](https://vercel.com/docs/cli/dev) from the repository root with the environment variables configured. Follow its project setup prompts and use the URL it reports; set `VITE_SITE_URL` and the Supabase auth redirect configuration to match that URL.
 
@@ -77,7 +77,7 @@ For the full app locally, use [Vercel CLI's `vercel dev`](https://vercel.com/doc
 
 | Command | Description |
 |---------|-------------|
-| `npm run dev` | Start development server (port 3000) |
+| `npm run dev` | Start frontend Vite dev server (port 3000; SPA only) |
 | `npm run build` | Build the SPA into `dist/` with Vite |
 | `npx tsc --noEmit` | Run TypeScript checks separately |
 | `npm run preview` | Preview the production build |

@@ -10,7 +10,7 @@
 
 - Requires Node.js 18+. Install with `npm install`.
 - Create `.env.local` from `.env.example` for the app. `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_SITE_URL` are browser variables; `GEMINI_API_KEY` must remain server-side and must never use a `VITE_` prefix.
-- Run the app with `npm run dev`; Vite listens on port `3000` and `0.0.0.0`.
+- Run the app with `npm run dev`; Vite listens on port `3000` and `0.0.0.0` and serves the frontend SPA only (`/api/*` returns `404` because `vite.config.ts` has no API middleware or proxy). Use `vercel dev` when testing serverless routes under `api/` locally.
 - `npm run build` runs only `vite build`; it is not a TypeScript check. Run `npx tsc --noEmit` separately when typechecking is needed.
 - There are no configured lint or formatter scripts. Do not assume `npm run lint` or `npm run format` exists.
 - Playwright starts `npm run dev` automatically and tests Chromium plus Pixel 5. Its config explicitly loads `.env`, not `.env.local`; put the Supabase URL/key and `VITE_TEST_USER_EMAIL`/`VITE_TEST_USER_PASSWORD` in `.env` or export them before running E2E tests.
