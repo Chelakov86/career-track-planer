@@ -139,7 +139,7 @@ A near-monochrome working palette with a single committed accent and a closed se
 
 ### Semantic Status (closed set)
 - Slate/Gray = Research (`#64748b`), Sky = To Apply (`#0ea5e9`, non-primary blue so Signal Blue `#135bec` stays reserved for actions/focus), Amber = Applied/Awaiting (`#f59e0b`), Purple = Interview (`#a855f7`), Emerald = Offer/Completed (`#10b981`), Red = Rejected/Danger (`#ef4444`). Defined once in `src/lib/statusTheme.ts` (`APPLICATION_STATUS_THEME`) and consumed across pills, column count badges, 4px card left-edge rails, Timeline badges, and Recharts visualizations. Each appears as a tinted pill (bg `*-50` light / `*-900/30` dark, text `*-700|800` light / `*-300` dark — WCAG AA) with a matching border. Card left-edge accents appear on active statuses only: `amber-500` (Applied), `purple-500` (Interview), `emerald-500` (Offer).
-- **Company Avatars** use a fixed hash palette of eight 700-level hues (blue, emerald, purple, orange, pink, teal, cyan, rose) with a 600-level border — deep enough that the white letter holds AA contrast — assignment by first character of company name, stable per company.
+- **Company Logos & Monograms** (`CompanyLogo`, `src/lib/companyMonogram.ts`) use a fixed 36×36px tile on Kanban cards and drag previews (8px corners, 1px subtle border). Decoded images render centered with padding on a light (`#ffffff`) backing in both light and dark themes. Fallback monograms take the first two words' initials or first two graphemes of a single word (one character for one-character names, neutral building icon for empty/unreadable names), paired with a muted tint and subtle geometric motif hashed from the full NFC-normalized company name — independent of theme, locale, and status, excluding Signal Blue (`#135bec`), with ≥ 4.5:1 text contrast.
 
 ### Named Rules
 **The One Signal Rule.** Signal Blue is reserved for action, activation, and focus. If blue is present, the user can act there. Decorative blue is forbidden — use neutrals.
@@ -219,7 +219,7 @@ The entry form of the log.
 - **Shadow Strategy:** shadow-sm at rest, shadow-md on hover (see Elevation).
 - **Border:** 1px gray-200 / slate-700; status accent optionally replaces the left edge on active statuses (4px amber/purple/emerald).
 - **Internal padding** — Job cards keep 12px at every breakpoint.
-- **JobCard anatomy** — A 28px company monogram sits beside the position and company. Compact tags show salary, remote work and the next scheduled interview when available. Clicking the card opens details, with a keyboard-accessible View Details button near the timestamp. Move opens an anchored desktop popover or a mobile bottom sheet. Mobile quick advance names the destination status.
+- **JobCard anatomy** — A fixed 36×36px `CompanyLogo` tile (8px corners, 1px border) sits beside the position and company. Compact tags show salary, remote work and the next scheduled interview when available. Clicking the card opens details, with a keyboard-accessible View Details button near the timestamp. Move opens an anchored desktop popover or a mobile bottom sheet. Mobile quick advance names the destination status.
 
 ### Inputs / Fields
 - **Style:** 1px gray-300 / slate-600 stroke, white / slate-800 (`#1e293b`) fill, 8px radius, 14px text; `.dark { color-scheme: dark; }` keeps native date/time picker icons legible.
