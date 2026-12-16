@@ -233,6 +233,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     onAction?: () => void;
   } | null>(null);
   const [pendingAssociationRetries, setPendingAssociationRetries] = useState<Record<string, PendingAssociationRetry>>({});
+  const associationAttempts = useRef(new Map<string, symbol>());
   const activeUserIdRef = useRef<string | undefined>(userId);
   activeUserIdRef.current = userId;
 
@@ -244,6 +245,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   useEffect(() => {
     setViewMode(readBoardViewMode(userId));
+    associationAttempts.current.clear();
     setPendingAssociationRetries({});
   }, [userId]);
 
@@ -455,6 +457,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
 
     const ownerId = activeUserIdRef.current;
+    const attempt = Symbol();
+    associationAttempts.current.set(jobId, attempt);
+    const isCurrent = () => activeUserIdRef.current === ownerId && associationAttempts.current.get(jobId) === attempt;
     setPendingAssociationRetries((prev) => {
       if (!(jobId in prev)) return prev;
       return {
@@ -465,7 +470,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
     try {
       await onAssociateJobCompany({ jobId, expectedCompanyName });
-      if (activeUserIdRef.current !== ownerId) return;
+      if (!isCurrent()) return;
       setPendingAssociationRetries((prev) => {
         if (!(jobId in prev)) return prev;
         const next = { ...prev };
@@ -473,11 +478,13 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return next;
       });
     } catch {
-      if (activeUserIdRef.current !== ownerId) return;
+      if (!isCurrent()) return;
       setPendingAssociationRetries((prev) => ({
         ...prev,
         [jobId]: { jobId, expectedCompanyName, retrying: false },
       }));
+    } finally {
+      if (isCurrent()) associationAttempts.current.delete(jobId);
     }
   }, [onAssociateJobCompany]);
 
@@ -544,6 +551,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       : t.board.deleted;
     try {
       await onDeleteJob(deletedJobId);
+      associationAttempts.current.delete(deletedJobId);
       setPendingAssociationRetries((prev) => {
         if (!(deletedJobId in prev)) return prev;
         const next = { ...prev };

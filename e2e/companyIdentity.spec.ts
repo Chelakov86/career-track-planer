@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { setupMockSupabase } from './mockSupabase';
+import { rangeHeaders, setupMockSupabase } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 
 const DE = TRANSLATIONS.de;
@@ -161,6 +161,7 @@ test.describe('Company identity association UI (#116)', () => {
     await page.getByRole('button', { name: DE.board.save }).click();
     await expect(page.getByRole('dialog')).not.toBeVisible({ timeout: 10000 });
 
+    await expect(card).toHaveAttribute('data-company-id', /^[0-9a-f-]{36}$/);
     await expect(card).not.toHaveAttribute('data-company-id', alphaCompanyId!);
     const betaCompanyId = await card.getAttribute('data-company-id');
     expect(betaCompanyId).toMatch(/^[0-9a-f-]{36}$/);
@@ -211,4 +212,50 @@ test.describe('Company identity association UI (#116)', () => {
     // Account B has its own independent companies array and never leaks Account A's jobs or associations.
     expect(companyIdA).toBeTruthy();
   });
+});
+
+test('a late initial metadata read cannot erase a newly saved link', async ({ page }) => {
+  const state = await setupMockSupabase(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const firstRead = page.waitForRequest('**/rest/v1/job_companies?*');
+  await page.route('**/rest/v1/job_companies?*', async route => {
+    await delayed;
+    await route.fulfill({ json: [], headers: rangeHeaders(0) });
+  }, { times: 1 });
+  await page.goto('/');
+  await firstRead;
+  await addJobViaModal(page, 'Mercury', 'Designer');
+  const card = page.locator('.job-card').filter({ hasText: 'Designer' }).first();
+  await expect(card).toHaveAttribute('data-company-id', /.+/);
+  const id = await card.getAttribute('data-company-id');
+  release();
+  await expect.poll(() => state.companyGetCounts.job_companies).toBeGreaterThan(0);
+  await expect(card).toHaveAttribute('data-company-id', id!);
+});
+
+test('a late failure for the old employer cannot restore its retry banner', async ({ page }) => {
+  await setupMockSupabase(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const rpc = '**/rest/v1/rpc/associate_job_company';
+  const firstSave = page.waitForRequest(rpc);
+  await page.route(rpc, async route => {
+    await delayed;
+    await route.fulfill({ status: 409, json: { message: 'expected_name_mismatch' } });
+  }, { times: 1 });
+  await page.goto('/');
+  await addJobViaModal(page, 'Alpha', 'Designer');
+  await firstSave;
+  const card = page.locator('.job-card').filter({ hasText: 'Designer' }).first();
+  await card.getByRole('button', { name: DE.board.editJob }).click();
+  await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Beta');
+  await page.getByRole('button', { name: DE.board.save }).click();
+  await expect(card).toHaveAttribute('data-company-id', /.+/);
+  const handled = page.waitForEvent('console', msg => msg.text().includes('Error associating job company'));
+  release();
+  await handled;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.getByTestId('company-association-retry-banner')).toHaveCount(0);
+  await expect(card).toContainText('Beta');
 });

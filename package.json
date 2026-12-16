@@ -23,6 +23,7 @@
     "unicode-segmenter": "^0.17.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@playwright/test": "^1.58.2",
     "@types/node": "^22.14.0",
     "@vercel/node": "^5.5.22",

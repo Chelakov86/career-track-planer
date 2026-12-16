@@ -109,6 +109,7 @@ export const useCompanies = (user: User | null) => {
   activeUserIdRef.current = userId;
   const isMountedRef = useRef(true);
   const requestIdRef = useRef(0);
+  const mutationVersion = useRef(0);
   const inFlightRef = useRef<{
     userId: string;
     promise: Promise<CompaniesFetchResult | null>;
@@ -192,11 +193,17 @@ export const useCompanies = (user: User | null) => {
         setLoading(true);
       }
 
-      const result = await loadCompaniesData(targetUserId, force);
-
-      if (!isMountedRef.current || requestIdRef.current !== requestId || activeUserIdRef.current !== targetUserId) {
-        return;
-      }
+      // A save or deletion can commit between the two reads. Refresh the whole
+      // snapshot so we also retain unrelated links from an interrupted initial load.
+      let version: number;
+      let result: CompaniesFetchResult | null;
+      do {
+        version = mutationVersion.current;
+        result = await loadCompaniesData(targetUserId, force);
+        if (!isMountedRef.current || requestIdRef.current !== requestId || activeUserIdRef.current !== targetUserId) {
+          return;
+        }
+      } while (version !== mutationVersion.current);
 
       if (!result) {
         setLoadFailed(true);
@@ -309,18 +316,23 @@ export const useCompanies = (user: User | null) => {
 
       // Ignore stale responses if the user signed out or switched accounts mid-request.
       if (isMountedRef.current && activeUserIdRef.current === ownerId) {
-        setCompaniesById((prev) => ({
-          ...prev,
-          [company.id]: prev[company.id]
-            ? { ...prev[company.id], ...company, createdAt: prev[company.id].createdAt }
-            : company,
-        }));
-        setAssociationsByJobId((prev) => ({
-          ...prev,
-          [association.jobId]: prev[association.jobId]
-            ? { ...prev[association.jobId], ...association, createdAt: prev[association.jobId].createdAt }
-            : association,
-        }));
+        mutationVersion.current += 1;
+        setCompaniesById((prev) => {
+          const existing = prev[company.id];
+          if (existing && existing.revision >= company.revision) return prev;
+          return {
+            ...prev,
+            [company.id]: { ...company, createdAt: existing?.createdAt ?? company.createdAt },
+          };
+        });
+        setAssociationsByJobId((prev) => {
+          const existing = prev[association.jobId];
+          if (existing && existing.revision >= association.revision) return prev;
+          return {
+            ...prev,
+            [association.jobId]: { ...association, createdAt: existing?.createdAt ?? association.createdAt },
+          };
+        });
       }
 
       return {
@@ -334,6 +346,7 @@ export const useCompanies = (user: User | null) => {
   );
 
   const removeAssociationForJob = useCallback((jobId: string) => {
+    mutationVersion.current += 1;
     setAssociationsByJobId((prev) => {
       if (!(jobId in prev)) return prev;
       const next = { ...prev };
