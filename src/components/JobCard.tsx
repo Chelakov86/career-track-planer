@@ -10,6 +10,7 @@ import { CompanyLogo } from './CompanyLogo';
 interface JobCardProps {
     job: JobApplication;
     language: Language;
+    companyIdentity?: { id: string; displayName: string } | null;
     logoUrl?: string | null;
     currentTime?: Date;
     isGhost?: boolean;
@@ -33,6 +34,7 @@ interface JobCardProps {
 export const JobCard: React.FC<JobCardProps> = React.memo(({
     job,
     language,
+    companyIdentity,
     logoUrl,
     currentTime = new Date(),
     isGhost = false,
@@ -116,6 +118,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
 
     return (
         <div
+            data-company-id={companyIdentity?.id ?? undefined}
             className={`job-card relative bg-white dark:bg-slate-800 p-3 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm transition-[transform,box-shadow,border-color,background-color,opacity] w-full max-w-full overflow-hidden ${isGhost ? 'shadow-2xl ring-2 ring-primary rotate-3 z-50 opacity-90' :
                     draggedItemId === job.id && !isGhost ? 'opacity-30 grayscale' :
                         'hover:shadow-md dark:hover:border-slate-700'
@@ -135,7 +138,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             )}
             {/* Company, role and actions */}
             <div className="flex gap-2.5 items-start mb-2">
-                <CompanyLogo name={job.company} logoUrl={logoUrl} size="md" />
+                <CompanyLogo name={companyIdentity?.displayName ?? job.company} logoUrl={logoUrl} size="md" />
                 <div className="min-w-0 flex-1">
                     {job.link ? (
                         <a

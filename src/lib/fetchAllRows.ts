@@ -1,11 +1,12 @@
 // PostgREST can cap a range below the requested size. Only an exact count
 // establishes completeness. Callers must order by a unique final key.
-export async function fetchAllRows<T extends { id: string }>(
+export async function fetchAllRows<T>(
   read: (from: number, to: number) => PromiseLike<{
     data: T[] | null;
     count: number | null;
     error: { message: string } | null;
-  }>
+  }>,
+  getKey: (row: T) => string = (row) => (row as { id: string }).id
 ): Promise<T[]> {
   const rows: T[] = [];
   const seen = new Set<string>();
@@ -19,8 +20,9 @@ export async function fetchAllRows<T extends { id: string }>(
     }
     total = count;
     for (const row of data) {
-      if (seen.has(row.id)) throw new Error('Overlapping query ranges');
-      seen.add(row.id);
+      const key = getKey(row);
+      if (seen.has(key)) throw new Error('Overlapping query ranges');
+      seen.add(key);
       rows.push(row);
     }
   } while (rows.length < total);

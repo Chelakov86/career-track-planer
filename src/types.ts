@@ -52,6 +52,68 @@ export interface JobApplication {
   interviewRounds?: InterviewRound[];
 }
 
+export type CompanyDomainProvenance =
+  | 'user_confirmed'
+  | 'candidate_confirmed'
+  | 'provider_exact'
+  | 'agent_hint'
+  | 'job_link_hint';
+
+export type CompanyLogoMode = 'automatic' | 'uploaded' | 'generated';
+
+export type CompanyReviewState = 'none' | 'ambiguous' | 'conflict';
+
+export type JobCompanyAssociationSource = 'automatic' | 'explicit' | 'separated';
+
+export type AssociateJobCompanyMode = 'automatic' | 'select' | 'separate';
+
+export interface Company {
+  id: string;
+  displayName: string;
+  normalizedName: string;
+  websiteDomain?: string | null;
+  domainProvenance?: CompanyDomainProvenance | null;
+  logoMode: CompanyLogoMode;
+  reviewState: CompanyReviewState;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JobCompanyAssociation {
+  jobId: string;
+  companyId: string;
+  normalizedCompanyNameSnapshot: string;
+  associationSource: JobCompanyAssociationSource;
+  needsReview: boolean;
+  domainHint?: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResolvedJobCompany {
+  company: Company | null;
+  association: JobCompanyAssociation | null;
+  isStale: boolean;
+}
+
+export interface AssociateJobCompanyParams {
+  jobId: string;
+  expectedCompanyName: string;
+  mode?: AssociateJobCompanyMode;
+  selectedCompanyId?: string | null;
+  domainHint?: string | null;
+  expectedAssociationRevision?: number | null;
+}
+
+export interface AssociateJobCompanyResult {
+  jobId: string;
+  company: Company;
+  association: JobCompanyAssociation;
+  createdCompany: boolean;
+}
+
 export interface ApplicationEvent {
   id: string;
   jobId: string;

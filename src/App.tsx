@@ -11,6 +11,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { FocusTimerProvider } from './contexts/FocusTimerContext';
 import { useJobs } from './hooks/useJobs';
+import { useCompanies } from './hooks/useCompanies';
 import { useApplicationEvents } from './hooks/useApplicationEvents';
 import { getSchedule } from './constants';
 import { getFocusEligibleBlockIds } from './lib/focusTimer';
@@ -49,6 +50,11 @@ const AppContent: React.FC = () => {
     refetchJobs,
     loading,
   } = useJobs(user);
+  const {
+    resolveCompanyForJob,
+    associateJobCompany,
+    removeAssociationForJob,
+  } = useCompanies(user);
   const {
     events: applicationEvents,
     loading: applicationEventsLoading,
@@ -111,6 +117,9 @@ const AppContent: React.FC = () => {
                 onUpdateStatus={updateStatus}
                 onDeleteJob={deleteJob}
                 onRefetchJobs={refetchJobs}
+                resolveCompanyForJob={resolveCompanyForJob}
+                onAssociateJobCompany={associateJobCompany}
+                onJobDeleted={removeAssociationForJob}
                 language={language}
                 loading={loading}
                 loadFailed={loadFailed}
