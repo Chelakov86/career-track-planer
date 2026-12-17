@@ -233,7 +233,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     onAction?: () => void;
   } | null>(null);
   const [pendingAssociationRetries, setPendingAssociationRetries] = useState<Record<string, PendingAssociationRetry>>({});
-  const associationAttempts = useRef(new Map<string, symbol>());
+  const associationAttempts = useRef(new Map<string, { expectedCompanyName: string }>());
+  const [savingJobId, setSavingJobId] = useState<string | null>(null);
   const activeUserIdRef = useRef<string | undefined>(userId);
   activeUserIdRef.current = userId;
   const isMountedRef = useRef(true);
@@ -254,6 +255,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   useEffect(() => {
     setViewMode(readBoardViewMode(userId));
     associationAttempts.current.clear();
+    setSavingJobId(null);
     setPendingAssociationRetries({});
   }, [userId]);
 
@@ -475,7 +477,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       return;
     }
 
-    const attempt = Symbol();
+    const attempt = { expectedCompanyName };
     associationAttempts.current.set(jobId, attempt);
     const isCurrent = () =>
       isMountedRef.current &&
@@ -517,34 +519,29 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
   }, [pendingAssociationRetries, associateSavedJob]);
 
-  // Clear pending retry warnings once background repair resolves the job or
-  // another client supersedes the employer name that originally failed.
-  useEffect(() => {
-    if (!resolveCompanyForJob) return;
-    setPendingAssociationRetries((prev) => {
-      const entries = Object.entries(prev) as Array<[string, PendingAssociationRetry]>;
-      if (entries.length === 0) return prev;
-      let changed = false;
-      const next: Record<string, PendingAssociationRetry> = {};
-      for (const [jobId, entry] of entries) {
-        const job = jobs.find((candidate) => candidate.id === jobId);
-        if (!job) {
-          changed = true;
-          continue;
-        }
-        const employerSuperseded =
-          normalizeCompanyName(job.company) !== normalizeCompanyName(entry.expectedCompanyName);
-        const resolved = resolveCompanyForJob(job);
-        const isResolved = resolved.association !== null && !resolved.isStale;
-        if (employerSuperseded || isResolved) {
-          changed = true;
-          continue;
-        }
-        next[jobId] = entry;
+  // Invalidate in-flight attempts as well as visible retries before a late
+  // failure can reinstate a warning for an employer changed on another client.
+  useLayoutEffect(() => {
+    const isObsolete = (jobId: string, expectedCompanyName: string) => {
+      // Optimistic edits and deletes can still roll back to the original employer.
+      if (jobId === savingJobId || jobId === jobToDelete?.id) return false;
+      const job = jobs.find(candidate => candidate.id === jobId);
+      if (!job || normalizeCompanyName(job.company) !== normalizeCompanyName(expectedCompanyName)) {
+        return true;
       }
-      return changed ? next : prev;
+      const resolved = resolveCompanyForJob?.(job);
+      return Boolean(resolved?.association && !resolved.isStale);
+    };
+
+    for (const [jobId, attempt] of associationAttempts.current) {
+      if (isObsolete(jobId, attempt.expectedCompanyName)) associationAttempts.current.delete(jobId);
+    }
+    setPendingAssociationRetries(prev => {
+      const entries = Object.entries<PendingAssociationRetry>(prev);
+      const remaining = entries.filter(([jobId, entry]) => !isObsolete(jobId, entry.expectedCompanyName));
+      return remaining.length === entries.length ? prev : Object.fromEntries(remaining);
     });
-  }, [jobs, resolveCompanyForJob]);
+  }, [jobs, resolveCompanyForJob, savingJobId, jobToDelete]);
 
   const handleSaveJob = async (data: Partial<JobApplication>) => {
     const ownerId = activeUserIdRef.current;
@@ -554,6 +551,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       if (data.id) {
         const previousCompany = jobs.find((candidate) => candidate.id === data.id)?.company;
         // Edit existing
+        setSavingJobId(data.id);
         const savedJob = await onEditJob({
           ...data,
           lastUpdated: today,
@@ -596,6 +594,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     } catch {
       if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
       setToast({ kind: 'error', text: t.board.errorSave });
+    } finally {
+      if (data.id && isMountedRef.current && activeUserIdRef.current === ownerId) {
+        setSavingJobId(null);
+      }
     }
   };
 

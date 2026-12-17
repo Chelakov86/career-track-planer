@@ -173,7 +173,7 @@ test.describe('Company identity association UI (#116)', () => {
     await page.getByRole('button', { name: DE.board.confirmDelete, exact: true }).click();
     await expect(card).not.toBeVisible({ timeout: 10000 });
     expect(state.companies.some((c) => c.id === betaCompanyId)).toBe(true);
-    expect(state.jobCompanies.some((a) => a.company_id === betaCompanyId)).toBe(false);
+    await expect.poll(() => state.jobCompanies.some((a) => a.company_id === betaCompanyId)).toBe(false);
 
     await addJobViaModal(page, 'beta ag', 'Senior Dev');
     const reusedCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Senior Dev' }).first();
@@ -235,8 +235,8 @@ test('a late initial metadata read cannot erase a newly saved link', async ({ pa
   await expect(card).toHaveAttribute('data-company-id', id!);
 });
 
-test('a late failure for the old employer cannot restore its retry banner', async ({ page }) => {
-  await setupMockSupabase(page);
+async function saveWithDelayedAssociationFailure(page: import('@playwright/test').Page) {
+  const state = await setupMockSupabase(page);
   let release!: () => void;
   const delayed = new Promise<void>(resolve => { release = resolve; });
   const rpc = '**/rest/v1/rpc/associate_job_company';
@@ -249,16 +249,67 @@ test('a late failure for the old employer cannot restore its retry banner', asyn
   await addJobViaModal(page, 'Alpha', 'Designer');
   await firstSave;
   const card = page.locator('.job-card').filter({ hasText: 'Designer' }).first();
+
+  const releaseFailure = async () => {
+    const handled = page.waitForEvent('console', msg => msg.text().includes('Error associating job company'));
+    release();
+    await handled;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.getByTestId('company-association-retry-banner')).toHaveCount(0);
+  };
+  return { state, card, releaseFailure };
+}
+
+test('a late failure for the old employer cannot restore its retry banner', async ({ page }) => {
+  const { card, releaseFailure } = await saveWithDelayedAssociationFailure(page);
   await card.getByRole('button', { name: DE.board.editJob }).click();
   await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Beta');
   await page.getByRole('button', { name: DE.board.save }).click();
   await expect(card).toHaveAttribute('data-company-id', /.+/);
-  const handled = page.waitForEvent('console', msg => msg.text().includes('Error associating job company'));
-  release();
-  await handled;
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await expect(page.getByTestId('company-association-retry-banner')).toHaveCount(0);
+  await releaseFailure();
   await expect(card).toContainText('Beta');
+});
+
+test('a late association failure after a remote employer change cannot restore the original retry', async ({ page }) => {
+  const { state, card, releaseFailure } = await saveWithDelayedAssociationFailure(page);
+  // A second client saves and links the new employer before the original RPC fails.
+  const saved = state.jobs.find(job => job.position === 'Designer')!;
+  saved.company = 'Acme Corp';
+  state.jobCompanies.push({ ...state.jobCompanies[0], job_id: saved.id });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(card).toContainText('Acme Corp');
+  await expect(card).toHaveAttribute('data-company-id', state.companies[0].id);
+  await releaseFailure();
+});
+
+test('a rejected employer edit keeps the original association retry usable', async ({ page }) => {
+  const state = await setupMockSupabase(page);
+  state.failAssociateCount = 1;
+  await page.goto('/');
+  await addJobViaModal(page, 'Alpha', 'Designer');
+  const banner = page.getByTestId('company-association-retry-banner');
+  await expect(banner).toContainText('Alpha');
+  const card = page.locator('.job-card').filter({ hasText: 'Designer' }).first();
+  await card.getByRole('button', { name: DE.board.editJob }).click();
+  await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Beta');
+  let rejectEdit!: () => void;
+  const pending = new Promise<void>(resolve => { rejectEdit = resolve; });
+  await page.route('**/rest/v1/jobs?*', async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    await pending;
+    await route.fulfill({ status: 403, json: { message: 'Edit rejected' } });
+  });
+  await page.getByRole('button', { name: DE.board.save }).click();
+  await expect(card).toContainText('Beta');
+  rejectEdit();
+  await expect(card).toContainText('Alpha');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: DE.modal.discard, exact: true }).click();
+  await expect(banner).toContainText('Alpha');
+  await page.getByTestId('company-association-retry-button').click();
+  await expect(card).toHaveAttribute('data-company-id', /.+/);
+  await expect(banner).toHaveCount(0);
+  expect(state.associateCalls.map(call => call.p_expected_company_name)).toEqual(['Alpha', 'Alpha']);
 });
 
 test.describe('Company pagination, error isolation and link repair (#117)', () => {
