@@ -96,6 +96,7 @@ The app uses three user-scoped tables in Supabase:
 - **`jobs`** — Job applications with status, company, position, location, salary, notes, and link
 - **`interview_rounds`** — Interview rounds linked to jobs with dates, times, meeting links, and status
 - **`application_events`** — An event log of application creation and status changes, written by database triggers and read by analytics
+- **`companies`** & **`job_companies`** — Account-owned employer identities and one-to-one job associations kept separate from `jobs` so identity updates never touch `jobs.updated_at` or `application_events`
 
 The repository contains incremental migrations, **not a complete database bootstrap**: there is no migration that creates the initial `jobs` table or its RLS policies. Start from an existing project/schema with `jobs.id`, `user_id`, `company`, `position`, `location`, `status`, `date_added`, `last_updated`, `notes`, and `salary`. Application Status values are `RESEARCH`, `TO_APPLY`, `APPLIED`, `INTERVIEW`, `OFFER`, and `REJECTED`; the event-log migration expects `status` to be `TEXT`. Preserve per-user RLS on `jobs`.
 
@@ -114,10 +115,69 @@ Run pending SQL files manually in the Supabase Dashboard SQL Editor. The filenam
 11. [`fix_application_event_local_date.sql`](migrations/fix_application_event_local_date.sql)
 12. [`fix_application_event_same_day_local_date.sql`](migrations/fix_application_event_same_day_local_date.sql)
 13. [`fix_application_event_date_validation.sql`](migrations/fix_application_event_date_validation.sql)
+14. [`add_integration_tokens.sql`](migrations/add_integration_tokens.sql)
+15. [`add_companies_and_job_companies.sql`](migrations/add_companies_and_job_companies.sql)
+16. [`add_company_backfill.sql`](migrations/add_company_backfill.sql)
 
-Check what has already been applied before running a file: some migrations are not safe to rerun. npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds and Application Events.
+Check what has already been applied before running a file: some earlier migrations are not safe to rerun (the company migrations `15` and `16` are idempotent and safe to rerun). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
 
 Analytics counts status transitions from the event log, so moving an application back and applying again records another application event. Existing applications receive best-effort backfilled events when the event-log migration runs. Interview counts use Interview Round dates; the timeline still derives milestones from application fields and rounds. See the [event-log decision](docs/adr/0001-application-event-log.md) for details.
+
+### Company Identity Backfill, Reconciliation, and Rollback
+
+Apply [`add_companies_and_job_companies.sql`](migrations/add_companies_and_job_companies.sql) before [`add_company_backfill.sql`](migrations/add_company_backfill.sql) in the Supabase SQL Editor. Both files make zero external provider calls and never modify `public.jobs`, `public.interview_rounds`, or `public.application_events`.
+
+**Run the rerunnable manual backfill** (strictly scoped per owner; preserves valid links, explicit/separated choices, and existing conflict flags; skips blank company names and reports exceptions):
+
+```sql
+-- Backfill a single account
+SELECT * FROM public.backfill_job_companies('<user-uuid>'::uuid);
+
+-- Or iterate all accounts deterministically, one owner at a time
+SELECT * FROM public.backfill_job_companies(NULL);
+```
+
+Each returned row satisfies `total_jobs = preserved_count + linked_count + repaired_count + conflict_count + skipped_blank_count + error_count`, with structured `exceptions` (`blank_company_name`, `conflict_needs_review`, `existing_conflict_needs_review`, or `error`). Re-running should report `linked_count = 0`, `repaired_count = 0`, `created_companies_count = 0`, and `conflict_count = 0`.
+
+**Reconciliation check** (`unlinked_non_blank` and `stale_links` should be `0` per owner):
+
+```sql
+SELECT
+  j.user_id,
+  COUNT(*) AS total_jobs,
+  COUNT(*) FILTER (WHERE public.normalize_company_name(COALESCE(j.company, '')) = '') AS blank_company_jobs,
+  COUNT(*) FILTER (
+    WHERE public.normalize_company_name(COALESCE(j.company, '')) <> ''
+      AND jc.job_id IS NULL
+  ) AS unlinked_non_blank,
+  COUNT(*) FILTER (
+    WHERE jc.job_id IS NOT NULL
+      AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
+  ) AS stale_links,
+  COUNT(*) FILTER (WHERE jc.needs_review IS TRUE) AS needs_review_links,
+  COUNT(*) FILTER (
+    WHERE jc.job_id IS NOT NULL
+      AND jc.normalized_company_name_snapshot = public.normalize_company_name(COALESCE(j.company, ''))
+      AND jc.needs_review IS FALSE
+  ) AS clean_valid_links
+FROM public.jobs AS j
+LEFT JOIN public.job_companies AS jc
+  ON jc.job_id = j.id
+ AND jc.user_id = j.user_id
+GROUP BY j.user_id
+ORDER BY j.user_id;
+```
+
+**Non-destructive rollback to local monograms** (preserves all `companies` records, `job_companies` associations, and original job text — do not drop tables):
+
+1. Revert the frontend deployment to the local-monogram build (or pause client-side association writes while keeping existing rows intact):
+   ```sql
+   -- Optional: halt new browser-initiated associations without deleting any data
+   REVOKE EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER) FROM authenticated;
+   -- Re-enable later:
+   GRANT EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER) TO authenticated;
+   ```
+2. Because company metadata errors are isolated from `jobs` and `application_events`, the board continues rendering every Job Application with its deterministic local monogram and zero impact on CRUD or analytics.
 
 ---
 

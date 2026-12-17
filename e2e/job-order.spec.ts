@@ -68,8 +68,50 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
         contentType: 'text/html', body: '<p>External job link</p>',
     }));
 
+    const alphaCompanyId = '00000000-0000-4000-8000-0000000000a1';
+    const zuluCompanyId = '00000000-0000-4000-8000-0000000000b2';
     const state = {
         rows: makeRows(),
+        companies: [
+            {
+                id: alphaCompanyId,
+                user_id: user.id,
+                display_name: 'Alpha',
+                normalized_name: 'alpha',
+                website_domain: null,
+                domain_provenance: null,
+                logo_mode: 'automatic',
+                review_state: 'none',
+                revision: 1,
+                created_at: '2026-10-23T10:00:00Z',
+                updated_at: '2026-10-23T10:00:00Z',
+            },
+            {
+                id: zuluCompanyId,
+                user_id: user.id,
+                display_name: 'Zulu',
+                normalized_name: 'zulu',
+                website_domain: null,
+                domain_provenance: null,
+                logo_mode: 'automatic',
+                review_state: 'none',
+                revision: 1,
+                created_at: '2026-10-24T10:00:00Z',
+                updated_at: '2026-10-24T10:00:00Z',
+            },
+        ],
+        jobCompanies: ids.map((id, index) => ({
+            job_id: id,
+            user_id: user.id,
+            company_id: index < 2 ? alphaCompanyId : zuluCompanyId,
+            normalized_company_name_snapshot: index < 2 ? 'alpha' : 'zulu',
+            association_source: 'automatic',
+            needs_review: false,
+            domain_hint: null,
+            revision: 1,
+            created_at: '2026-10-24T10:00:00Z',
+            updated_at: '2026-10-24T10:00:00Z',
+        })),
         reads: 0,
         orders: [] as (string | null)[],
         writes: [] as string[],
@@ -88,6 +130,10 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
                 // Intentionally vary response order even if ORDER BY is present:
                 // the board must also resolve ties independently of its input.
                 body = state.rows;
+            } else if (url.pathname === '/rest/v1/companies') {
+                body = state.companies;
+            } else if (url.pathname === '/rest/v1/job_companies') {
+                body = state.jobCompanies;
             } else if (url.pathname === '/auth/v1/user') {
                 body = user;
             }
@@ -184,6 +230,7 @@ for (const sortField of ['dateAdded', 'lastUpdated'] as const) {
         await expect.poll(() => state.reads).toBeGreaterThan(readsBefore);
         await expectOrder(page, [ids[3], ids[0], ids[1], ids[2]]);
         await expect(page.locator('.job-card').filter({ hasText: 'Changed elsewhere' })).toHaveCount(1);
-        expect(state.writes).toEqual([]);
+        // External employer changes may trigger company-link repair, but must never write to jobs or history tables.
+        expect(state.writes.filter(write => write !== 'POST /rest/v1/rpc/associate_job_company')).toEqual([]);
     });
 }

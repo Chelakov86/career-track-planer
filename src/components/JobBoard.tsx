@@ -1284,12 +1284,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         >
           {(() => {
             const job = jobs.find(j => j.id === draggedItemId);
-            const resolvedCompany = job ? resolveCompanyForJob?.(job)?.company ?? null : null;
+            const resolved = job ? resolveCompanyForJob?.(job) : undefined;
             return job ? (
               <JobCard
                 job={job}
                 language={language}
-                companyIdentity={resolvedCompany}
+                companyIdentity={resolved?.company ?? null}
+                companyStale={resolved?.isStale ?? false}
+                companyDiscoveryEligible={resolved?.discoveryEligible ?? false}
                 currentTime={currentTime}
                 isGhost={true}
                 onEdit={openEditModal}
@@ -2027,13 +2029,15 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                   ) : (
                     <>
                       {jobsToRender.map(job => {
-                        const resolvedCompany = resolveCompanyForJob?.(job)?.company ?? null;
+                        const resolved = resolveCompanyForJob?.(job);
                         return (
                         <JobCard
                           key={job.id}
                           job={job}
                           language={language}
-                          companyIdentity={resolvedCompany}
+                          companyIdentity={resolved?.company ?? null}
+                          companyStale={resolved?.isStale ?? false}
+                          companyDiscoveryEligible={resolved?.discoveryEligible ?? false}
                           currentTime={currentTime}
                           draggedItemId={draggedItemId}
                           onView={openViewModal}

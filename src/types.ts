@@ -96,6 +96,7 @@ export interface ResolvedJobCompany {
   company: Company | null;
   association: JobCompanyAssociation | null;
   isStale: boolean;
+  discoveryEligible: boolean;
 }
 
 export interface AssociateJobCompanyParams {

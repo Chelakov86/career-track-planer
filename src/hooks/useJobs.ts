@@ -44,16 +44,25 @@ const mapJobsWithRounds = (jobsData: any[], roundsData: any[] | null): JobApplic
     });
 
 type JobsResult = { jobs: JobApplication[]; roundsFailed: boolean };
+type JobsFetchSource = 'load' | 'visibility' | 'manual';
+
+export interface PersistedJobsSnapshot {
+    jobs: JobApplication[];
+    version: number;
+}
 
 export const useJobs = (user: User | null) => {
     const userId = user?.id ?? null;
     const [jobs, setJobs] = useState<JobApplication[]>([]);
+    const [persistedJobsSnapshot, setPersistedJobsSnapshot] = useState<PersistedJobsSnapshot | null>(null);
+    const [jobsSnapshotFailed, setJobsSnapshotFailed] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
     const [loading, setLoading] = useState(false);
     const [jobsRevision, setJobsRevision] = useState(0);
     const lastUserIdRef = useRef<string | null>(null);
     const isMountedRef = useRef(true);
     const requestIdRef = useRef(0);
+    const persistedSnapshotVersionRef = useRef(0);
     const inFlightRef = useRef<{
         userId: string;
         promise: Promise<JobsResult | null>;
@@ -122,9 +131,14 @@ export const useJobs = (user: User | null) => {
 
     const fetchJobs = useCallback(async (
         targetUserId: string,
-        options: { force?: boolean; silent?: boolean; bumpRevisionOnSuccess?: boolean } = {}
+        options: { force?: boolean; silent?: boolean; bumpRevisionOnSuccess?: boolean; source?: JobsFetchSource } = {}
     ) => {
-        const { force = false, silent = false, bumpRevisionOnSuccess = false } = options;
+        const {
+            force = false,
+            silent = false,
+            bumpRevisionOnSuccess = false,
+            source = 'manual',
+        } = options;
         const requestId = ++requestIdRef.current;
 
         if (!silent) {
@@ -138,8 +152,16 @@ export const useJobs = (user: User | null) => {
         }
 
         setLoadFailed(!result || result.roundsFailed);
+        setJobsSnapshotFailed(!result);
         if (result) {
             setJobs(result.jobs);
+            if (source === 'load' || source === 'visibility') {
+                persistedSnapshotVersionRef.current += 1;
+                setPersistedJobsSnapshot({
+                    jobs: result.jobs,
+                    version: persistedSnapshotVersionRef.current,
+                });
+            }
             if (bumpRevisionOnSuccess) {
                 markJobsPersisted();
             }
@@ -154,7 +176,9 @@ export const useJobs = (user: User | null) => {
             inFlightRef.current = null;
             requestIdRef.current += 1;
             setLoadFailed(false);
+            setJobsSnapshotFailed(false);
             setJobs([]);
+            setPersistedJobsSnapshot(null);
             setLoading(false);
         }
 
@@ -162,7 +186,7 @@ export const useJobs = (user: User | null) => {
             return;
         }
 
-        void fetchJobs(userId);
+        void fetchJobs(userId, { source: 'load' });
 
         return () => {
             requestIdRef.current += 1;
@@ -173,25 +197,31 @@ export const useJobs = (user: User | null) => {
     useEffect(() => {
         if (!userId) return;
 
-        const handleVisibilityChange = () => {
+        let lastHandledEvent: Event | null = null;
+        const handleVisibilityChange = (event: Event) => {
+            if (event === lastHandledEvent) return;
+            lastHandledEvent = event;
             if (document.visibilityState === 'visible') {
                 void fetchJobs(userId, {
                     force: true,
                     silent: true,
                     bumpRevisionOnSuccess: true,
+                    source: 'visibility',
                 });
             }
         };
 
+        document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('visibilitychange', handleVisibilityChange);
         return () => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('visibilitychange', handleVisibilityChange);
         };
     }, [userId, fetchJobs]);
 
     const refetchJobs = useCallback(async () => {
         if (userId) {
-            await fetchJobs(userId, { force: true });
+            await fetchJobs(userId, { force: true, source: 'manual' });
         }
     }, [userId, fetchJobs]);
 
@@ -362,6 +392,8 @@ export const useJobs = (user: User | null) => {
 
     return {
         jobs,
+        persistedJobsSnapshot,
+        jobsSnapshotFailed,
         loading,
         loadFailed,
         jobsRevision,

@@ -56,3 +56,345 @@ test('Company migration preserves Unicode identity, replayed separations and con
     await db.close();
   }
 });
+
+test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names, older-client edits, reruns and preserves full job history', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = new PGlite();
+  const ownerA = '00000000-0000-4000-8000-0000000000a1';
+  const ownerB = '00000000-0000-4000-8000-0000000000b2';
+
+  try {
+    await db.exec(`
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role;
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS
+        $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+
+      CREATE TABLE public.jobs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        company TEXT NOT NULL,
+        position TEXT NOT NULL,
+        location TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'RESEARCH',
+        date_added DATE NOT NULL DEFAULT CURRENT_DATE,
+        last_updated DATE NOT NULL DEFAULT CURRENT_DATE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00',
+        notes TEXT DEFAULT '',
+        salary TEXT,
+        link TEXT
+      );
+
+      CREATE TABLE public.interview_rounds (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        job_id UUID NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        round_name TEXT NOT NULL,
+        interview_date DATE NOT NULL,
+        status TEXT NOT NULL DEFAULT 'scheduled',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-02 10:00:00+00'
+      );
+
+      CREATE TABLE public.application_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        job_id UUID NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        occurred_on DATE NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00',
+        backfilled BOOLEAN NOT NULL DEFAULT FALSE
+      );
+
+      -- Mirror jobs.updated_at and application_events triggers so any accidental mutation to jobs is caught.
+      CREATE FUNCTION public.touch_jobs_updated_at() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        NEW.updated_at := clock_timestamp();
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER trg_jobs_updated_at
+        BEFORE UPDATE ON public.jobs
+        FOR EACH ROW EXECUTE FUNCTION public.touch_jobs_updated_at();
+
+      CREATE FUNCTION public.record_job_event() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP = 'INSERT' THEN
+          INSERT INTO public.application_events (job_id, user_id, from_status, to_status, occurred_on)
+          VALUES (NEW.id, NEW.user_id, NULL, NEW.status, NEW.date_added);
+        ELSIF TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM NEW.status THEN
+          INSERT INTO public.application_events (job_id, user_id, from_status, to_status, occurred_on)
+          VALUES (NEW.id, NEW.user_id, OLD.status, NEW.status, NEW.last_updated);
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER trg_jobs_events
+        AFTER INSERT OR UPDATE ON public.jobs
+        FOR EACH ROW EXECUTE FUNCTION public.record_job_event();
+    `);
+
+    await db.query('INSERT INTO auth.users (id) VALUES ($1), ($2)', [ownerA, ownerB]);
+
+    // Apply both Phase 2 migrations twice to confirm safe rerunnability.
+    const schemaMigration = readFileSync('migrations/add_companies_and_job_companies.sql', 'utf8');
+    const backfillMigration = readFileSync('migrations/add_company_backfill.sql', 'utf8');
+    await db.exec(schemaMigration);
+    await db.exec(backfillMigration);
+    await db.exec(backfillMigration);
+
+    // Verify least-privilege function grants.
+    const grants = await db.query<{
+      auth_backfill: boolean;
+      anon_backfill: boolean;
+      svc_backfill: boolean;
+      auth_internal: boolean;
+      auth_public_rpc: boolean;
+      anon_public_rpc: boolean;
+    }>(`
+      SELECT
+        has_function_privilege('authenticated', 'public.backfill_job_companies(uuid)', 'EXECUTE') AS auth_backfill,
+        has_function_privilege('anon', 'public.backfill_job_companies(uuid)', 'EXECUTE') AS anon_backfill,
+        has_function_privilege('service_role', 'public.backfill_job_companies(uuid)', 'EXECUTE') AS svc_backfill,
+        has_function_privilege('authenticated', 'public.associate_job_company_for_owner(uuid,uuid,text,text,uuid,text,integer)', 'EXECUTE') AS auth_internal,
+        has_function_privilege('authenticated', 'public.associate_job_company(uuid,text,text,uuid,text,integer)', 'EXECUTE') AS auth_public_rpc,
+        has_function_privilege('anon', 'public.associate_job_company(uuid,text,text,uuid,text,integer)', 'EXECUTE') AS anon_public_rpc
+    `);
+    expect(grants.rows[0]).toEqual({
+      auth_backfill: false,
+      anon_backfill: false,
+      svc_backfill: true,
+      auth_internal: false,
+      auth_public_rpc: true,
+      anon_public_rpc: false,
+    });
+
+    // Seed Owner A:
+    // - 2 already-linked Mercury jobs on separate confirmed domains (creating a homonym conflict for a 3rd Mercury job)
+    // - 1 explicitly chosen link that must be preserved
+    // - 1 stale link (older client edited jobs.company from 'Old Corp' to 'Microsoft')
+    // - 2 unlinked case/whitespace variants of Microsoft ('  Microsoft  ', 'microsoft')
+    // - 1 unlinked Mercury job (must be flagged needs_review = true because Owner A has 2 confirmed Mercury companies)
+    // - 2 blank/whitespace legacy company names (must be skipped and reported in exceptions)
+    const { rows: aJobs } = await db.query<{ id: string; tag: string }>(`
+      INSERT INTO public.jobs (user_id, company, position, status, date_added, last_updated, updated_at)
+      VALUES
+        ('${ownerA}', 'Mercury', 'a-mercury-1', 'APPLIED', '2026-06-01', '2026-06-01', '2026-06-01T10:00:00Z'),
+        ('${ownerA}', 'Mercury', 'a-mercury-2', 'INTERVIEW', '2026-06-02', '2026-06-02', '2026-06-02T10:00:00Z'),
+        ('${ownerA}', 'Mercury', 'a-mercury-conflict', 'RESEARCH', '2026-06-03', '2026-06-03', '2026-06-03T10:00:00Z'),
+        ('${ownerA}', 'Explicit Co', 'a-explicit', 'TO_APPLY', '2026-06-04', '2026-06-04', '2026-06-04T10:00:00Z'),
+        ('${ownerA}', 'Old Corp', 'a-stale-older-client', 'APPLIED', '2026-06-05', '2026-06-05', '2026-06-05T10:00:00Z'),
+        ('${ownerA}', '  Microsoft  ', 'a-ms-1', 'RESEARCH', '2026-06-06', '2026-06-06', '2026-06-06T10:00:00Z'),
+        ('${ownerA}', 'microsoft', 'a-ms-2', 'APPLIED', '2026-06-07', '2026-06-07', '2026-06-07T10:00:00Z'),
+        ('${ownerA}', '', 'a-blank-1', 'RESEARCH', '2026-06-08', '2026-06-08', '2026-06-08T10:00:00Z'),
+        ('${ownerA}', '   ', 'a-blank-2', 'RESEARCH', '2026-06-09', '2026-06-09', '2026-06-09T10:00:00Z')
+      RETURNING id, position AS tag
+    `);
+    const byTag = Object.fromEntries(aJobs.map((r) => [r.tag, r.id]));
+
+    // Add an interview round on Owner A's job to confirm rounds stay untouched.
+    await db.query(
+      `INSERT INTO public.interview_rounds (job_id, user_id, round_name, interview_date, status)
+       VALUES ($1, $2, 'Technical Screen', '2026-06-15', 'scheduled')`,
+      [byTag['a-mercury-2'], ownerA]
+    );
+
+    // Pre-associate Mercury 1 & 2 as distinct confirmed-domain companies, Explicit Co as explicit, and Old Corp before older-client edit.
+    await db.query(`SET request.jwt.claim.sub = '${ownerA}'`);
+    const m1 = (await db.query<{ company_id: string }>(
+      `SELECT company_id FROM public.associate_job_company($1, 'Mercury', 'automatic')`,
+      [byTag['a-mercury-1']]
+    )).rows[0];
+    const m2 = (await db.query<{ company_id: string }>(
+      `SELECT company_id FROM public.associate_job_company($1, 'Mercury', 'separate')`,
+      [byTag['a-mercury-2']]
+    )).rows[0];
+    await db.query(
+      `UPDATE public.companies
+       SET domain_provenance = 'user_confirmed',
+           website_domain = CASE WHEN id = $1 THEN 'mercury-one.example' ELSE 'mercury-two.example' END
+       WHERE id IN ($1, $2)`,
+      [m1.company_id, m2.company_id]
+    );
+
+    // Explicit choice pointing to an explicitly chosen company record (even with a different display name).
+    const explicitTarget = (await db.query<{ id: string }>(
+      `INSERT INTO public.companies (user_id, display_name, normalized_name)
+       VALUES ($1, 'Explicit Holdings GmbH', 'explicit holdings gmbh')
+       RETURNING id`,
+      [ownerA]
+    )).rows[0];
+    await db.query(
+      `SELECT * FROM public.associate_job_company($1, 'Explicit Co', 'select', $2)`,
+      [byTag['a-explicit'], explicitTarget.id]
+    );
+
+    // Link Old Corp then simulate an older client updating jobs.company directly to 'Microsoft' without touching job_companies.
+    await db.query(
+      `SELECT * FROM public.associate_job_company($1, 'Old Corp', 'automatic')`,
+      [byTag['a-stale-older-client']]
+    );
+    await db.query(
+      `UPDATE public.jobs SET company = 'Microsoft' WHERE id = $1`,
+      [byTag['a-stale-older-client']]
+    );
+
+    // Seed Owner B with overlapping names ('Mercury', 'Microsoft') + 12 extra jobs.
+    await db.query(`
+      INSERT INTO public.jobs (user_id, company, position, status, date_added, last_updated, updated_at)
+      VALUES
+        ('${ownerB}', 'Mercury', 'b-mercury-1', 'APPLIED', '2026-06-01', '2026-06-01', '2026-06-01T11:00:00Z'),
+        ('${ownerB}', 'mercury', 'b-mercury-2', 'RESEARCH', '2026-06-02', '2026-06-02', '2026-06-02T11:00:00Z'),
+        ('${ownerB}', 'Microsoft', 'b-ms-1', 'OFFER', '2026-06-03', '2026-06-03', '2026-06-03T11:00:00Z')
+    `);
+
+    // Clear JWT claim to simulate manual execution in SQL Editor (postgres/service_role).
+    await db.query(`RESET request.jwt.claim.sub`);
+
+    // Capture full before-snapshots of jobs, interview_rounds, and application_events.
+    const jobsBefore = (await db.query('SELECT * FROM public.jobs ORDER BY id')).rows;
+    const roundsBefore = (await db.query('SELECT * FROM public.interview_rounds ORDER BY id')).rows;
+    const eventsBefore = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+
+    // 1. Run owner-scoped backfill for Owner A only -> Owner B must remain untouched.
+    const runA = (await db.query<any>('SELECT * FROM public.backfill_job_companies($1)', [ownerA])).rows;
+    expect(runA).toHaveLength(1);
+    expect(runA[0]).toMatchObject({
+      user_id: ownerA,
+      total_jobs: 9,
+      preserved_count: 3, // m1, m2, explicit
+      repaired_count: 1, // stale older-client edit -> Microsoft
+      linked_count: 2, // a-ms-1, a-ms-2 reuse Microsoft
+      created_companies_count: 2, // Microsoft + Mercury conflict
+      conflict_count: 1, // a-mercury-conflict
+      skipped_blank_count: 2, // a-blank-1, a-blank-2
+      error_count: 0,
+    });
+    expect(runA[0].exceptions).toHaveLength(3);
+    expect(runA[0].exceptions.map((e: any) => e.reason).sort()).toEqual([
+      'blank_company_name',
+      'blank_company_name',
+      'conflict_needs_review',
+    ]);
+
+    // Verify Owner B still has 0 companies and 0 associations after Owner A's run.
+    expect((await db.query('SELECT id FROM public.companies WHERE user_id = $1', [ownerB])).rows).toHaveLength(0);
+    expect((await db.query('SELECT job_id FROM public.job_companies WHERE user_id = $1', [ownerB])).rows).toHaveLength(0);
+
+    // Verify Owner A's explicit link was preserved untouched.
+    const explicitAssoc = (await db.query<{ company_id: string; association_source: string }>(
+      'SELECT company_id, association_source FROM public.job_companies WHERE job_id = $1',
+      [byTag['a-explicit']]
+    )).rows[0];
+    expect(explicitAssoc).toEqual({
+      company_id: explicitTarget.id,
+      association_source: 'explicit',
+    });
+
+    // Verify Owner A's stale older-client job + both Microsoft variants share ONE Microsoft Company.
+    const msLinksA = (await db.query<{ company_id: string }>(
+      `SELECT DISTINCT company_id FROM public.job_companies WHERE job_id = ANY($1::uuid[])`,
+      [[byTag['a-stale-older-client'], byTag['a-ms-1'], byTag['a-ms-2']]]
+    )).rows;
+    expect(msLinksA).toHaveLength(1);
+
+    // 2. Run all-owners backfill -> Owner A is idempotent (0 new writes), Owner B gets cleanly backfilled.
+    const runAll = (await db.query<any>('SELECT * FROM public.backfill_job_companies(NULL)')).rows;
+    expect(runAll).toHaveLength(2);
+    expect(runAll[0]).toMatchObject({
+      user_id: ownerA,
+      total_jobs: 9,
+      preserved_count: 7,
+      linked_count: 0,
+      repaired_count: 0,
+      created_companies_count: 0,
+      conflict_count: 0,
+      skipped_blank_count: 2,
+      error_count: 0,
+    });
+    expect(runAll[0].exceptions.map((e: any) => e.reason).sort()).toEqual([
+      'blank_company_name',
+      'blank_company_name',
+      'existing_conflict_needs_review',
+    ]);
+    expect(runAll[1]).toMatchObject({
+      user_id: ownerB,
+      total_jobs: 3,
+      preserved_count: 0,
+      linked_count: 3,
+      repaired_count: 0,
+      created_companies_count: 2, // Mercury + Microsoft (isolated from Owner A!)
+      conflict_count: 0,
+      skipped_blank_count: 0,
+      error_count: 0,
+      exceptions: [],
+    });
+
+    // Owner B's Mercury and Microsoft companies must be completely distinct from Owner A's.
+    const sharedCompanyIds = await db.query(`
+      SELECT a.company_id
+      FROM public.job_companies a
+      JOIN public.job_companies b ON a.company_id = b.company_id
+      WHERE a.user_id = $1 AND b.user_id = $2
+    `, [ownerA, ownerB]);
+    expect(sharedCompanyIds.rows).toHaveLength(0);
+
+    // 3. Re-run all-owners backfill again -> zero new companies, zero duplicates.
+    const companiesCountAfterRun2 = (await db.query('SELECT COUNT(*)::int AS c FROM public.companies')).rows[0];
+    const runAllAgain = (await db.query<any>('SELECT * FROM public.backfill_job_companies(NULL)')).rows;
+    expect(runAllAgain[0].created_companies_count).toBe(0);
+    expect(runAllAgain[1].created_companies_count).toBe(0);
+    expect((await db.query('SELECT COUNT(*)::int AS c FROM public.companies')).rows[0]).toEqual(companiesCountAfterRun2);
+
+    // 4. Reconciliation query: zero unlinked non-blank jobs and zero stale links.
+    const reconciliation = (await db.query<any>(`
+      SELECT
+        j.user_id,
+        COUNT(*)::int AS total_jobs,
+        COUNT(*) FILTER (WHERE public.normalize_company_name(COALESCE(j.company, '')) = '')::int AS blank_company_jobs,
+        COUNT(*) FILTER (
+          WHERE public.normalize_company_name(COALESCE(j.company, '')) <> ''
+            AND jc.job_id IS NULL
+        )::int AS unlinked_non_blank,
+        COUNT(*) FILTER (
+          WHERE jc.job_id IS NOT NULL
+            AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
+        )::int AS stale_links,
+        COUNT(*) FILTER (WHERE jc.needs_review IS TRUE)::int AS needs_review_links
+      FROM public.jobs AS j
+      LEFT JOIN public.job_companies AS jc
+        ON jc.job_id = j.id
+       AND jc.user_id = j.user_id
+      GROUP BY j.user_id
+      ORDER BY j.user_id
+    `)).rows;
+    expect(reconciliation).toEqual([
+      {
+        user_id: ownerA,
+        total_jobs: 9,
+        blank_company_jobs: 2,
+        unlinked_non_blank: 0,
+        stale_links: 0,
+        needs_review_links: 1,
+      },
+      {
+        user_id: ownerB,
+        total_jobs: 3,
+        blank_company_jobs: 0,
+        unlinked_non_blank: 0,
+        stale_links: 0,
+        needs_review_links: 0,
+      },
+    ]);
+
+    // 5. Exact before/after snapshot equality on jobs, interview_rounds, and application_events.
+    expect((await db.query('SELECT * FROM public.jobs ORDER BY id')).rows).toEqual(jobsBefore);
+    expect((await db.query('SELECT * FROM public.interview_rounds ORDER BY id')).rows).toEqual(roundsBefore);
+    expect((await db.query('SELECT * FROM public.application_events ORDER BY id')).rows).toEqual(eventsBefore);
+  } finally {
+    await db.close();
+  }
+});

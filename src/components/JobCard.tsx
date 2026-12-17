@@ -11,6 +11,8 @@ interface JobCardProps {
     job: JobApplication;
     language: Language;
     companyIdentity?: { id: string; displayName: string } | null;
+    companyStale?: boolean;
+    companyDiscoveryEligible?: boolean;
     logoUrl?: string | null;
     currentTime?: Date;
     isGhost?: boolean;
@@ -35,6 +37,8 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     job,
     language,
     companyIdentity,
+    companyStale = false,
+    companyDiscoveryEligible = false,
     logoUrl,
     currentTime = new Date(),
     isGhost = false,
@@ -119,6 +123,8 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     return (
         <div
             data-company-id={companyIdentity?.id ?? undefined}
+            data-company-stale={companyStale ? 'true' : undefined}
+            data-company-discovery-eligible={companyDiscoveryEligible ? 'true' : 'false'}
             className={`job-card relative bg-white dark:bg-slate-800 p-3 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm transition-[transform,box-shadow,border-color,background-color,opacity] w-full max-w-full overflow-hidden ${isGhost ? 'shadow-2xl ring-2 ring-primary rotate-3 z-50 opacity-90' :
                     draggedItemId === job.id && !isGhost ? 'opacity-30 grayscale' :
                         'hover:shadow-md dark:hover:border-slate-700'

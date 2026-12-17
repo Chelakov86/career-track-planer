@@ -26,6 +26,7 @@ export interface MockSupabaseOptions {
     userId?: string;
     email?: string;
     nowMs?: number;
+    seedInitialCompany?: boolean;
 }
 
 export async function setupMockSupabase(page: Page, options: MockSupabaseOptions = {}) {
@@ -57,18 +58,25 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
     await page.route('**/src/lib/supabase.ts', route => route.fulfill({
         contentType: 'application/javascript',
         body: `import { createClient } from '/node_modules/.vite/deps/@supabase_supabase-js.js';
-            export const supabase = createClient('https://netbudget.supabase.co', 'test-anon-key');`,
+            export const supabase = createClient('https://netbudget.supabase.co', 'test-anon-key');
+            window.__mockSupabase = supabase;`,
     }));
 
+    const initialCompanyId = '00000000-0000-4000-8000-000000000300';
+    const seedInitialCompany = options.seedInitialCompany ?? true;
     const state = {
         userId: activeUser.id,
         cap: 1000,
         offsets: [] as number[],
+        companyOffsets: [] as number[],
+        jobCompanyOffsets: [] as number[],
         failAt: -1,
         failJobs: false,
         failAddJob: false,
         failRounds: false,
         failCompanies: false,
+        failCompaniesAtOffset: -1,
+        failJobCompaniesAtOffset: -1,
         failAssociateCount: 0,
         postJobsCount: 0,
         associateCalls: [] as Record<string, unknown>[],
@@ -88,8 +96,39 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 link: null,
             },
         ],
-        companies: [] as Record<string, any>[],
-        jobCompanies: [] as Record<string, any>[],
+        companies: (seedInitialCompany
+            ? [
+                {
+                    id: initialCompanyId,
+                    user_id: activeUser.id,
+                    display_name: 'Acme Corp',
+                    normalized_name: 'acme corp',
+                    website_domain: null,
+                    domain_provenance: null,
+                    logo_mode: 'automatic',
+                    review_state: 'none',
+                    revision: 1,
+                    created_at: `${today}T10:00:00Z`,
+                    updated_at: `${today}T10:00:00Z`,
+                },
+            ]
+            : []) as Record<string, any>[],
+        jobCompanies: (seedInitialCompany
+            ? [
+                {
+                    job_id: initialJobId,
+                    user_id: activeUser.id,
+                    company_id: initialCompanyId,
+                    normalized_company_name_snapshot: 'acme corp',
+                    association_source: 'automatic',
+                    needs_review: false,
+                    domain_hint: null,
+                    revision: 1,
+                    created_at: `${today}T10:00:00Z`,
+                    updated_at: `${today}T10:00:00Z`,
+                },
+            ]
+            : []) as Record<string, any>[],
         rounds: [] as Record<string, unknown>[],
         events: [
             {
@@ -227,28 +266,32 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
 
         if (url.pathname === '/rest/v1/companies' && method === 'GET') {
             state.companyGetCounts.companies++;
-            if (state.failCompanies) {
+            state.companyOffsets.push(offset);
+            if (state.failCompanies || offset === state.failCompaniesAtOffset) {
                 await route.fulfill({ status: 500, json: { message: 'Companies fetch failed' } });
                 return;
             }
             const userIdParam = url.searchParams.get('user_id');
-            const filtered = userIdParam?.startsWith('eq.')
+            const filtered = (userIdParam?.startsWith('eq.')
                 ? state.companies.filter((company) => company.user_id === userIdParam.slice(3))
-                : state.companies;
+                : [...state.companies]
+            ).sort((a, b) => String(a.id).localeCompare(String(b.id)));
             await respond(filtered);
             return;
         }
 
         if (url.pathname === '/rest/v1/job_companies' && method === 'GET') {
             state.companyGetCounts.job_companies++;
-            if (state.failCompanies) {
+            state.jobCompanyOffsets.push(offset);
+            if (state.failCompanies || offset === state.failJobCompaniesAtOffset) {
                 await route.fulfill({ status: 500, json: { message: 'Job companies fetch failed' } });
                 return;
             }
             const userIdParam = url.searchParams.get('user_id');
-            const filtered = userIdParam?.startsWith('eq.')
+            const filtered = (userIdParam?.startsWith('eq.')
                 ? state.jobCompanies.filter((assoc) => assoc.user_id === userIdParam.slice(3))
-                : state.jobCompanies;
+                : [...state.jobCompanies]
+            ).sort((a, b) => String(a.job_id).localeCompare(String(b.job_id)));
             await respond(filtered);
             return;
         }
@@ -282,6 +325,13 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             const mode = payload.p_mode ?? 'automatic';
             const nowIso = new Date().toISOString();
             const existingAssoc = state.jobCompanies.find((assoc) => assoc.job_id === job.id && assoc.user_id === activeUser.id);
+            if (
+                payload.p_expected_association_revision != null &&
+                (!existingAssoc || existingAssoc.revision !== payload.p_expected_association_revision)
+            ) {
+                await route.fulfill({ status: 409, json: { message: 'association_revision_conflict' } });
+                return;
+            }
 
             let company: Record<string, any> | undefined;
             let createdCompany = false;

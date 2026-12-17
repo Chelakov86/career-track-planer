@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAllRows } from '../lib/fetchAllRows';
 import { normalizeCompanyName } from '../lib/companyMonogram';
+import { findJobsNeedingCompanyRepair, resolveJobCompanyIdentity } from '../lib/companyIdentity';
 import { supabase } from '../lib/supabase';
+import type { PersistedJobsSnapshot } from './useJobs';
 import {
   AssociateJobCompanyParams,
   AssociateJobCompanyResult,
@@ -97,12 +99,23 @@ interface CompaniesFetchResult {
   associationsByJobId: Record<string, JobCompanyAssociation>;
 }
 
-export const useCompanies = (user: User | null) => {
+export interface UseCompaniesOptions {
+  jobs?: JobApplication[];
+  persistedJobsSnapshot?: PersistedJobsSnapshot | null;
+  jobsSnapshotFailed?: boolean;
+}
+
+export const useCompanies = (user: User | null, options: UseCompaniesOptions = {}) => {
   const userId = user?.id ?? null;
+  const { jobs, persistedJobsSnapshot = null, jobsSnapshotFailed = false } = options;
+
   const [companiesById, setCompaniesById] = useState<Record<string, Company>>({});
   const [associationsByJobId, setAssociationsByJobId] = useState<Record<string, JobCompanyAssociation>>({});
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [hasCompleteSnapshot, setHasCompleteSnapshot] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [snapshotGeneration, setSnapshotGeneration] = useState(0);
 
   const lastUserIdRef = useRef<string | null>(null);
   const activeUserIdRef = useRef<string | null>(userId);
@@ -110,6 +123,28 @@ export const useCompanies = (user: User | null) => {
   const isMountedRef = useRef(true);
   const requestIdRef = useRef(0);
   const mutationVersion = useRef(0);
+  const repairRunIdRef = useRef(0);
+  const perJobRequestSeqRef = useRef<Map<string, number>>(new Map());
+  const explicitInFlightJobsRef = useRef<Set<string>>(new Set());
+  const repairCycleKeyRef = useRef<string>('');
+  const repairAttemptedKeysRef = useRef<Set<string>>(new Set());
+  const associationsByJobIdRef = useRef<Record<string, JobCompanyAssociation>>(associationsByJobId);
+  associationsByJobIdRef.current = associationsByJobId;
+
+  const hasTrackedJobsRef = useRef(false);
+  const latestJobsByIdRef = useRef<Map<string, JobApplication>>(new Map());
+  if (jobs !== undefined) {
+    hasTrackedJobsRef.current = true;
+    const nextMap = new Map<string, JobApplication>();
+    for (const job of jobs) {
+      nextMap.set(job.id, job);
+    }
+    latestJobsByIdRef.current = nextMap;
+  } else {
+    hasTrackedJobsRef.current = false;
+    latestJobsByIdRef.current = new Map();
+  }
+
   const inFlightRef = useRef<{
     userId: string;
     promise: Promise<CompaniesFetchResult | null>;
@@ -185,10 +220,11 @@ export const useCompanies = (user: User | null) => {
   );
 
   const fetchCompanies = useCallback(
-    async (targetUserId: string, options: { force?: boolean; silent?: boolean } = {}) => {
-      const { force = false, silent = false } = options;
+    async (targetUserId: string, fetchOptions: { force?: boolean; silent?: boolean } = {}) => {
+      const { force = false, silent = false } = fetchOptions;
       const requestId = ++requestIdRef.current;
 
+      setIsRefreshing(true);
       if (!silent) {
         setLoading(true);
       }
@@ -197,21 +233,28 @@ export const useCompanies = (user: User | null) => {
       // snapshot so we also retain unrelated links from an interrupted initial load.
       let version: number;
       let result: CompaniesFetchResult | null;
+      let attempt = 0;
       do {
         version = mutationVersion.current;
-        result = await loadCompaniesData(targetUserId, force);
+        result = await loadCompaniesData(targetUserId, force || attempt > 0);
+        attempt += 1;
         if (!isMountedRef.current || requestIdRef.current !== requestId || activeUserIdRef.current !== targetUserId) {
           return;
         }
       } while (version !== mutationVersion.current);
 
       if (!result) {
+        // Incomplete or failed pages cannot justify creating, merging, or forgetting records.
         setLoadFailed(true);
+        setHasCompleteSnapshot(false);
       } else {
         setLoadFailed(false);
+        setHasCompleteSnapshot(true);
         setCompaniesById(result.companiesById);
         setAssociationsByJobId(result.associationsByJobId);
+        setSnapshotGeneration((prev) => prev + 1);
       }
+      setIsRefreshing(false);
       setLoading(false);
     },
     [loadCompaniesData]
@@ -223,9 +266,17 @@ export const useCompanies = (user: User | null) => {
       lastUserIdRef.current = userId;
       inFlightRef.current = null;
       requestIdRef.current += 1;
+      repairRunIdRef.current += 1;
+      perJobRequestSeqRef.current.clear();
+      explicitInFlightJobsRef.current.clear();
+      repairCycleKeyRef.current = '';
+      repairAttemptedKeysRef.current.clear();
       setCompaniesById({});
       setAssociationsByJobId({});
       setLoadFailed(false);
+      setHasCompleteSnapshot(false);
+      setIsRefreshing(false);
+      setSnapshotGeneration(0);
       setLoading(false);
     }
 
@@ -244,14 +295,19 @@ export const useCompanies = (user: User | null) => {
   useEffect(() => {
     if (!userId) return;
 
-    const handleVisibilityChange = () => {
+    let lastHandledEvent: Event | null = null;
+    const handleVisibilityChange = (event: Event) => {
+      if (event === lastHandledEvent) return;
+      lastHandledEvent = event;
       if (document.visibilityState === 'visible') {
         void fetchCompanies(userId, { force: true, silent: true });
       }
     };
 
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [userId, fetchCompanies]);
@@ -262,91 +318,232 @@ export const useCompanies = (user: User | null) => {
     }
   }, [userId, fetchCompanies]);
 
-  const associateJobCompany = useCallback(
-    async (params: AssociateJobCompanyParams): Promise<AssociateJobCompanyResult> => {
+  const runAssociation = useCallback(
+    async (
+      params: AssociateJobCompanyParams,
+      runOptions: { isRepair?: boolean } = {}
+    ): Promise<AssociateJobCompanyResult | null> => {
+      const { isRepair = false } = runOptions;
       const ownerId = activeUserIdRef.current;
       if (!ownerId) {
+        if (isRepair) return null;
         throw new Error('User is not authenticated');
       }
 
-      const { data, error } = await supabase.rpc('associate_job_company', {
-        p_job_id: params.jobId,
-        p_expected_company_name: params.expectedCompanyName,
-        p_mode: params.mode ?? 'automatic',
-        p_selected_company_id: params.selectedCompanyId ?? null,
-        p_domain_hint: params.domainHint ?? null,
-        p_expected_association_revision: params.expectedAssociationRevision ?? null,
-      });
+      const expectedNorm = normalizeCompanyName(params.expectedCompanyName);
+      const seq = (perJobRequestSeqRef.current.get(params.jobId) ?? 0) + 1;
+      perJobRequestSeqRef.current.set(params.jobId, seq);
 
-      if (error) {
-        console.error('Error associating job company:', error);
-        throw new Error(error.message);
+      if (!isRepair) {
+        explicitInFlightJobsRef.current.add(params.jobId);
       }
 
-      const row = (Array.isArray(data) ? data[0] : data) as DbAssociateRpcRow | null | undefined;
-      if (!row || !row.company_id || !row.job_id) {
-        throw new Error('Empty association response');
-      }
-
-      const nowIso = new Date().toISOString();
-      const company: Company = {
-        id: row.company_id,
-        displayName: row.company_display_name,
-        normalizedName: row.company_normalized_name,
-        websiteDomain: row.company_website_domain ?? null,
-        domainProvenance: row.company_domain_provenance ?? null,
-        logoMode: row.company_logo_mode,
-        reviewState: row.company_review_state,
-        revision: row.company_revision,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      const association: JobCompanyAssociation = {
-        jobId: row.job_id,
-        companyId: row.company_id,
-        normalizedCompanyNameSnapshot: row.normalized_company_name_snapshot,
-        associationSource: row.association_source,
-        needsReview: row.needs_review,
-        domainHint: row.domain_hint ?? null,
-        revision: row.association_revision,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      // Ignore stale responses if the user signed out or switched accounts mid-request.
-      if (isMountedRef.current && activeUserIdRef.current === ownerId) {
-        mutationVersion.current += 1;
-        setCompaniesById((prev) => {
-          const existing = prev[company.id];
-          if (existing && existing.revision >= company.revision) return prev;
-          return {
-            ...prev,
-            [company.id]: { ...company, createdAt: existing?.createdAt ?? company.createdAt },
-          };
+      try {
+        const { data, error } = await supabase.rpc('associate_job_company', {
+          p_job_id: params.jobId,
+          p_expected_company_name: params.expectedCompanyName,
+          p_mode: params.mode ?? 'automatic',
+          p_selected_company_id: params.selectedCompanyId ?? null,
+          p_domain_hint: params.domainHint ?? null,
+          p_expected_association_revision: params.expectedAssociationRevision ?? null,
         });
-        setAssociationsByJobId((prev) => {
-          const existing = prev[association.jobId];
-          if (existing && existing.revision >= association.revision) return prev;
-          return {
-            ...prev,
-            [association.jobId]: { ...association, createdAt: existing?.createdAt ?? association.createdAt },
-          };
-        });
-      }
 
-      return {
-        jobId: row.job_id,
-        company,
-        association,
-        createdCompany: Boolean(row.created_company),
-      };
+        if (error) {
+          console.error('Error associating job company:', error);
+          if (isRepair) return null;
+          throw new Error(error.message);
+        }
+
+        const row = (Array.isArray(data) ? data[0] : data) as DbAssociateRpcRow | null | undefined;
+        if (!row || !row.company_id || !row.job_id) {
+          if (isRepair) return null;
+          throw new Error('Empty association response');
+        }
+
+        const nowIso = new Date().toISOString();
+        const company: Company = {
+          id: row.company_id,
+          displayName: row.company_display_name,
+          normalizedName: row.company_normalized_name,
+          websiteDomain: row.company_website_domain ?? null,
+          domainProvenance: row.company_domain_provenance ?? null,
+          logoMode: row.company_logo_mode,
+          reviewState: row.company_review_state,
+          revision: row.company_revision,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        const association: JobCompanyAssociation = {
+          jobId: row.job_id,
+          companyId: row.company_id,
+          normalizedCompanyNameSnapshot: row.normalized_company_name_snapshot,
+          associationSource: row.association_source,
+          needsReview: row.needs_review,
+          domainHint: row.domain_hint ?? null,
+          revision: row.association_revision,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        // Ignore stale results if unmounted, signed out, account switched,
+        // superseded by a newer association call, or invalidated by a newer edit/delete.
+        const isCurrentAccount = isMountedRef.current && activeUserIdRef.current === ownerId;
+        const isLatestJobRequest = perJobRequestSeqRef.current.get(params.jobId) === seq;
+        let matchesCurrentJob = true;
+        if (hasTrackedJobsRef.current) {
+          const currentJob = latestJobsByIdRef.current.get(params.jobId);
+          if (!currentJob) {
+            matchesCurrentJob = !isRepair;
+          } else if (normalizeCompanyName(currentJob.company) !== expectedNorm) {
+            matchesCurrentJob = false;
+          }
+        }
+
+        if (isCurrentAccount && isLatestJobRequest && matchesCurrentJob) {
+          mutationVersion.current += 1;
+          setCompaniesById((prev) => {
+            const existing = prev[company.id];
+            if (existing && existing.revision >= company.revision) return prev;
+            return {
+              ...prev,
+              [company.id]: { ...company, createdAt: existing?.createdAt ?? company.createdAt },
+            };
+          });
+          setAssociationsByJobId((prev) => {
+            const existing = prev[association.jobId];
+            if (existing && existing.revision >= association.revision) return prev;
+            return {
+              ...prev,
+              [association.jobId]: { ...association, createdAt: existing?.createdAt ?? association.createdAt },
+            };
+          });
+        }
+
+        return {
+          jobId: row.job_id,
+          company,
+          association,
+          createdCompany: Boolean(row.created_company),
+        };
+      } finally {
+        if (!isRepair) {
+          explicitInFlightJobsRef.current.delete(params.jobId);
+        }
+      }
     },
     []
   );
 
+  const associateJobCompany = useCallback(
+    async (params: AssociateJobCompanyParams): Promise<AssociateJobCompanyResult> => {
+      const result = await runAssociation(params, { isRepair: false });
+      if (!result) {
+        throw new Error('Empty association response');
+      }
+      return result;
+    },
+    [runAssociation]
+  );
+
+  // On load and tab return, repair missing links or stale snapshots once both
+  // persisted jobs and complete paginated company snapshots are available.
+  useEffect(() => {
+    if (
+      !userId ||
+      !persistedJobsSnapshot ||
+      jobsSnapshotFailed ||
+      !hasCompleteSnapshot ||
+      loadFailed ||
+      loading ||
+      isRefreshing
+    ) {
+      return;
+    }
+
+    const cycleKey = `${persistedJobsSnapshot.version}:${snapshotGeneration}`;
+    if (repairCycleKeyRef.current !== cycleKey) {
+      repairCycleKeyRef.current = cycleKey;
+      repairAttemptedKeysRef.current.clear();
+    }
+
+    const candidates = findJobsNeedingCompanyRepair(
+      persistedJobsSnapshot.jobs,
+      associationsByJobIdRef.current
+    );
+    if (candidates.length === 0) {
+      return;
+    }
+
+    const ownerId = userId;
+    const runId = ++repairRunIdRef.current;
+    let cancelled = false;
+
+    void (async () => {
+      for (const candidate of candidates) {
+        if (
+          cancelled ||
+          !isMountedRef.current ||
+          activeUserIdRef.current !== ownerId ||
+          repairRunIdRef.current !== runId
+        ) {
+          return;
+        }
+
+        const attemptKey = `${candidate.jobId}:${candidate.expectedNormalizedName}`;
+        if (repairAttemptedKeysRef.current.has(attemptKey)) {
+          continue;
+        }
+        if (explicitInFlightJobsRef.current.has(candidate.jobId)) {
+          continue;
+        }
+
+        // Skip if the job was deleted or edited to another employer before its turn.
+        if (hasTrackedJobsRef.current) {
+          const currentJob = latestJobsByIdRef.current.get(candidate.jobId);
+          if (!currentJob || normalizeCompanyName(currentJob.company) !== candidate.expectedNormalizedName) {
+            continue;
+          }
+        }
+
+        // Skip if already repaired with a matching snapshot in the meantime.
+        const currentAssoc = associationsByJobIdRef.current[candidate.jobId];
+        if (currentAssoc && currentAssoc.normalizedCompanyNameSnapshot === candidate.expectedNormalizedName) {
+          continue;
+        }
+
+        repairAttemptedKeysRef.current.add(attemptKey);
+
+        await runAssociation(
+          {
+            jobId: candidate.jobId,
+            expectedCompanyName: candidate.expectedCompanyName,
+            mode: 'automatic',
+            expectedAssociationRevision: currentAssoc ? currentAssoc.revision : null,
+          },
+          { isRepair: true }
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    userId,
+    persistedJobsSnapshot,
+    jobsSnapshotFailed,
+    hasCompleteSnapshot,
+    loadFailed,
+    loading,
+    isRefreshing,
+    snapshotGeneration,
+    runAssociation,
+  ]);
+
   const removeAssociationForJob = useCallback((jobId: string) => {
     mutationVersion.current += 1;
+    perJobRequestSeqRef.current.set(jobId, (perJobRequestSeqRef.current.get(jobId) ?? 0) + 1);
     setAssociationsByJobId((prev) => {
       if (!(jobId in prev)) return prev;
       const next = { ...prev };
@@ -356,22 +553,14 @@ export const useCompanies = (user: User | null) => {
   }, []);
 
   const resolveCompanyForJob = useCallback(
-    (job: JobApplication): ResolvedJobCompany => {
-      const association = associationsByJobId[job.id] ?? null;
-      if (!association) {
-        return { company: null, association: null, isStale: false };
-      }
-
-      const normalizedJobCompany = normalizeCompanyName(job.company);
-      const isStale = association.normalizedCompanyNameSnapshot !== normalizedJobCompany;
-      if (isStale) {
-        return { company: null, association, isStale: true };
-      }
-
-      const company = companiesById[association.companyId] ?? null;
-      return { company, association, isStale: false };
-    },
-    [associationsByJobId, companiesById]
+    (job: JobApplication): ResolvedJobCompany =>
+      resolveJobCompanyIdentity(
+        job,
+        companiesById,
+        associationsByJobId,
+        hasCompleteSnapshot && !loadFailed
+      ),
+    [associationsByJobId, companiesById, hasCompleteSnapshot, loadFailed]
   );
 
   return {
@@ -379,6 +568,7 @@ export const useCompanies = (user: User | null) => {
     associationsByJobId,
     loading,
     loadFailed,
+    hasCompleteSnapshot,
     resolveCompanyForJob,
     associateJobCompany,
     removeAssociationForJob,

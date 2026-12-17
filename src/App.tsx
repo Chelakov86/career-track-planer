@@ -41,6 +41,8 @@ const AppContent: React.FC = () => {
 
   const {
     jobs,
+    persistedJobsSnapshot,
+    jobsSnapshotFailed,
     jobsRevision,
     loadFailed,
     addJob,
@@ -54,7 +56,7 @@ const AppContent: React.FC = () => {
     resolveCompanyForJob,
     associateJobCompany,
     removeAssociationForJob,
-  } = useCompanies(user);
+  } = useCompanies(user, { jobs, persistedJobsSnapshot, jobsSnapshotFailed });
   const {
     events: applicationEvents,
     loading: applicationEventsLoading,
