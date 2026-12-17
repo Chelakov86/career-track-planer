@@ -746,4 +746,187 @@ test.describe('Company pagination, error isolation and link repair (#117)', () =
     await page.waitForTimeout(250);
     await expect(cardB).toHaveAttribute('data-company-id', accountBCompanyId);
   });
+
+  test('retrying after an initial jobs load failure triggers initial missing-link repair immediately', async ({ page }) => {
+    const state = await setupMockSupabase(page, { seedInitialCompany: false });
+    state.failJobs = true;
+
+    await page.goto('/');
+    await expect(page.getByText(DE.board.errorLoad)).toBeVisible({ timeout: 10000 });
+    expect(state.associateCalls).toHaveLength(0);
+
+    // Recover jobs fetch and click Retry -> board loads and repairs Acme Corp without reload or tab return.
+    state.failJobs = false;
+    await page.getByRole('button', { name: DE.board.retry }).click();
+    const card = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Frontend Engineer' }).first();
+    await expect(card).toHaveAttribute('data-company-id', /^[0-9a-f-]{36}$/, { timeout: 10000 });
+    await expect(card).toHaveAttribute('data-company-discovery-eligible', 'true');
+    expect(state.associateCalls).toHaveLength(1);
+  });
+
+  test('clears the failed association retry banner once background repair succeeds on tab return', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    state.failAssociateCount = 1;
+
+    await page.goto('/');
+    await expect(page.getByText('Acme Corp').first()).toBeVisible({ timeout: 10000 });
+
+    await addJobViaModal(page, 'Contoso AG', 'Cloud Architect');
+    const card = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Cloud Architect' }).first();
+    await expect(card).toBeVisible({ timeout: 10000 });
+    const banner = page.getByTestId('company-association-retry-banner');
+    await expect(banner).toBeVisible({ timeout: 5000 });
+
+    // Return to tab -> background repair links Contoso AG and automatically clears the stale warning banner.
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await expect(card).toHaveAttribute('data-company-id', /^[0-9a-f-]{36}$/, { timeout: 10000 });
+    await expect(banner).toHaveCount(0, { timeout: 5000 });
+  });
+
+  test('account switching never sends the previous account repair request under the new session', async ({ page }) => {
+    const accountAId = '00000000-0000-4000-8000-0000000000a1';
+    const accountBId = '00000000-0000-4000-8000-0000000000b2';
+    const stateA = await setupMockSupabase(page, {
+      userId: accountAId,
+      email: 'account-a@example.invalid',
+      seedInitialCompany: false,
+    });
+    // Fail Account A's initial repair so Account A's persisted snapshot retains an unlinked job.
+    stateA.failAssociateCount = 1;
+    const accountAJobId = stateA.jobs[0].id;
+    const accountBJobId = '00000000-0000-4000-8000-0000000009b2';
+    const accountBCompanyId = '00000000-0000-4000-8000-00000000bbbb';
+
+    const repairRequests: Array<{ sub: string | null; jobId: string }> = [];
+    await page.route('**/rest/v1/rpc/associate_job_company', async (route) => {
+      const authHeader = route.request().headers().authorization ?? '';
+      let sub: string | null = null;
+      const token = authHeader.replace(/^Bearer\s+/i, '');
+      const parts = token.split('.');
+      if (parts.length >= 2) {
+        try {
+          sub = (JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: string }).sub ?? null;
+        } catch {
+          sub = null;
+        }
+      }
+      const body = (route.request().postDataJSON() ?? {}) as { p_job_id?: string };
+      repairRequests.push({ sub, jobId: String(body.p_job_id ?? '') });
+      await route.fallback();
+    });
+
+    await page.goto('/');
+    await expect.poll(() => repairRequests.length).toBe(1);
+    expect(repairRequests[0]).toEqual({ sub: accountAId, jobId: accountAJobId });
+
+    const expiresAt = Math.floor(Date.now() / 1000) + 86400 * 30;
+    const tokenB = [
+      'eyJhbGciOiJIUzI1NiJ9',
+      Buffer.from(JSON.stringify({ exp: expiresAt, sub: accountBId })).toString('base64url'),
+      'test-signature',
+    ].join('.');
+    const userB = {
+      id: accountBId,
+      email: 'account-b@example.invalid',
+      user_metadata: { full_name: 'Account B' },
+      app_metadata: {},
+      aud: 'authenticated',
+      created_at: '2026-01-01T00:00:00Z',
+    };
+    const today = stateA.jobs[0].date_added;
+
+    await page.route('https://netbudget.supabase.co/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/auth/v1/user') {
+        await route.fulfill({ json: userB });
+        return;
+      }
+      if (url.pathname === '/rest/v1/jobs') {
+        await route.fulfill({
+          json: [{
+            id: accountBJobId,
+            user_id: accountBId,
+            company: 'Account B Corp',
+            position: 'Staff Engineer B',
+            location: 'Remote',
+            status: 'RESEARCH',
+            date_added: today,
+            last_updated: today,
+            updated_at: `${today}T12:00:00Z`,
+            notes: '',
+            salary: null,
+            link: null,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      if (url.pathname === '/rest/v1/interview_rounds') {
+        await route.fulfill({ json: [], headers: rangeHeaders(0) });
+        return;
+      }
+      if (url.pathname === '/rest/v1/companies') {
+        await route.fulfill({
+          json: [{
+            id: accountBCompanyId,
+            user_id: accountBId,
+            display_name: 'Account B Corp',
+            normalized_name: 'account b corp',
+            website_domain: null,
+            domain_provenance: null,
+            logo_mode: 'automatic',
+            review_state: 'none',
+            revision: 1,
+            created_at: `${today}T12:00:00Z`,
+            updated_at: `${today}T12:00:00Z`,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      if (url.pathname === '/rest/v1/job_companies') {
+        await route.fulfill({
+          json: [{
+            job_id: accountBJobId,
+            user_id: accountBId,
+            company_id: accountBCompanyId,
+            normalized_company_name_snapshot: 'account b corp',
+            association_source: 'automatic',
+            needs_review: false,
+            domain_hint: null,
+            revision: 1,
+            created_at: `${today}T12:00:00Z`,
+            updated_at: `${today}T12:00:00Z`,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.evaluate(async (nextSession) => {
+      const client = (window as unknown as {
+        __mockSupabase: {
+          auth: {
+            setSession: (session: { access_token: string; refresh_token: string }) => Promise<unknown>;
+          };
+        };
+      }).__mockSupabase;
+      await client.auth.setSession({
+        access_token: nextSession.access_token,
+        refresh_token: nextSession.refresh_token,
+      });
+    }, { access_token: tokenB, refresh_token: 'test-refresh-b' });
+
+    const cardB = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Staff Engineer B' }).first();
+    await expect(cardB).toHaveAttribute('data-company-id', accountBCompanyId, { timeout: 10000 });
+    await page.waitForTimeout(250);
+
+    // Account B's session must NEVER send a repair request for Account A's job!
+    expect(repairRequests.filter((req) => req.sub === accountBId)).toEqual([]);
+  });
 });

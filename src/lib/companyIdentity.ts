@@ -84,6 +84,11 @@ export function findJobsNeedingCompanyRepair(
     }
 
     if (association.normalizedCompanyNameSnapshot !== normalizedName) {
+      // Explicit/separated associations already flagged for review stay preserved
+      // until the user explicitly resolves them in the editor.
+      if (association.associationSource !== 'automatic' && association.needsReview) {
+        continue;
+      }
       candidates.push({
         jobId: job.id,
         expectedCompanyName: job.company,

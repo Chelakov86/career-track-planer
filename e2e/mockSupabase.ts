@@ -338,9 +338,37 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             let needsReview = false;
             let associationSource = 'automatic';
 
-            if (mode === 'automatic' && existingAssoc && existingAssoc.normalized_company_name_snapshot === jobNorm) {
+            if (mode === 'automatic' && existingAssoc) {
                 company = state.companies.find((c) => c.id === existingAssoc.company_id && c.user_id === activeUser.id);
-                if (company) {
+                if (company && (existingAssoc.association_source === 'explicit' || existingAssoc.association_source === 'separated')) {
+                    if (existingAssoc.normalized_company_name_snapshot !== jobNorm && !existingAssoc.needs_review) {
+                        existingAssoc.needs_review = true;
+                        existingAssoc.revision += 1;
+                        existingAssoc.updated_at = nowIso;
+                    }
+                    await route.fulfill({
+                        contentType: 'application/json',
+                        body: JSON.stringify([{
+                            job_id: existingAssoc.job_id,
+                            company_id: company.id,
+                            company_display_name: company.display_name,
+                            company_normalized_name: company.normalized_name,
+                            company_website_domain: company.website_domain,
+                            company_domain_provenance: company.domain_provenance,
+                            company_logo_mode: company.logo_mode,
+                            company_review_state: company.review_state,
+                            company_revision: company.revision,
+                            association_source: existingAssoc.association_source,
+                            normalized_company_name_snapshot: existingAssoc.normalized_company_name_snapshot,
+                            needs_review: existingAssoc.needs_review,
+                            domain_hint: existingAssoc.domain_hint,
+                            association_revision: existingAssoc.revision,
+                            created_company: false,
+                        }]),
+                    });
+                    return;
+                }
+                if (company && existingAssoc.normalized_company_name_snapshot === jobNorm) {
                     await route.fulfill({
                         contentType: 'application/json',
                         body: JSON.stringify([{

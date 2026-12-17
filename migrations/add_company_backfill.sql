@@ -212,22 +212,50 @@ BEGIN
 
   ELSE
     -- Automatic mode: preserve unchanged explicit/separated or compatible existing link.
-    IF v_has_existing AND v_existing_assoc.normalized_company_name_snapshot = v_job_norm THEN
+    -- Automatic repair must never override an explicit or separated choice: if an older
+    -- client changed the job's company text on an explicit/separated association, preserve
+    -- the chosen Company and association_source while flagging needs_review = TRUE.
+    IF v_has_existing THEN
       SELECT c.*
       INTO v_company
       FROM public.companies AS c
       WHERE c.id = v_existing_assoc.company_id
         AND c.user_id = v_user_id;
 
-      IF v_existing_assoc.association_source IN ('explicit', 'separated')
-         OR v_domain_hint IS NULL
-         OR v_domain_hint IS NOT DISTINCT FROM v_existing_assoc.domain_hint
-         OR v_company.website_domain IS NULL
-         OR v_company.domain_provenance NOT IN ('user_confirmed', 'candidate_confirmed')
-         OR v_company.website_domain = v_domain_hint THEN
+      IF v_existing_assoc.association_source IN ('explicit', 'separated') THEN
+        IF v_existing_assoc.normalized_company_name_snapshot = v_job_norm
+           OR v_existing_assoc.needs_review THEN
+          RETURN QUERY
+          SELECT
+            v_existing_assoc.job_id,
+            v_company.id,
+            v_company.display_name,
+            v_company.normalized_name,
+            v_company.website_domain,
+            v_company.domain_provenance,
+            v_company.logo_mode,
+            v_company.review_state,
+            v_company.revision,
+            v_existing_assoc.association_source,
+            v_existing_assoc.normalized_company_name_snapshot,
+            v_existing_assoc.needs_review,
+            v_existing_assoc.domain_hint,
+            v_existing_assoc.revision,
+            FALSE;
+          RETURN;
+        END IF;
+
+        UPDATE public.job_companies AS jc
+        SET
+          needs_review = TRUE,
+          revision = jc.revision + 1
+        WHERE jc.job_id = p_job_id
+          AND jc.user_id = v_user_id
+        RETURNING * INTO v_assoc;
+
         RETURN QUERY
         SELECT
-          v_existing_assoc.job_id,
+          v_assoc.job_id,
           v_company.id,
           v_company.display_name,
           v_company.normalized_name,
@@ -236,13 +264,40 @@ BEGIN
           v_company.logo_mode,
           v_company.review_state,
           v_company.revision,
-          v_existing_assoc.association_source,
-          v_existing_assoc.normalized_company_name_snapshot,
-          v_existing_assoc.needs_review,
-          v_existing_assoc.domain_hint,
-          v_existing_assoc.revision,
+          v_assoc.association_source,
+          v_assoc.normalized_company_name_snapshot,
+          v_assoc.needs_review,
+          v_assoc.domain_hint,
+          v_assoc.revision,
           FALSE;
         RETURN;
+      END IF;
+
+      IF v_existing_assoc.normalized_company_name_snapshot = v_job_norm THEN
+        IF v_domain_hint IS NULL
+           OR v_domain_hint IS NOT DISTINCT FROM v_existing_assoc.domain_hint
+           OR v_company.website_domain IS NULL
+           OR v_company.domain_provenance NOT IN ('user_confirmed', 'candidate_confirmed')
+           OR v_company.website_domain = v_domain_hint THEN
+          RETURN QUERY
+          SELECT
+            v_existing_assoc.job_id,
+            v_company.id,
+            v_company.display_name,
+            v_company.normalized_name,
+            v_company.website_domain,
+            v_company.domain_provenance,
+            v_company.logo_mode,
+            v_company.review_state,
+            v_company.revision,
+            v_existing_assoc.association_source,
+            v_existing_assoc.normalized_company_name_snapshot,
+            v_existing_assoc.needs_review,
+            v_existing_assoc.domain_hint,
+            v_existing_assoc.revision,
+            FALSE;
+          RETURN;
+        END IF;
       END IF;
     END IF;
 
@@ -553,17 +608,32 @@ BEGIN
 
       v_had_existing := FOUND;
 
-      -- Preserve already-valid links, explicit/separated choices, and existing
-      -- conflict links awaiting review so repeated runs create no duplicates.
-      IF v_had_existing AND v_existing_assoc.normalized_company_name_snapshot = v_job_norm THEN
+      -- Preserve already-valid links, explicit/separated choices already flagged
+      -- for review, and existing conflict links so repeated runs create no duplicates.
+      IF v_had_existing
+         AND (
+           v_existing_assoc.normalized_company_name_snapshot = v_job_norm
+           OR (
+             v_existing_assoc.association_source IN ('explicit', 'separated')
+             AND v_existing_assoc.needs_review
+           )
+         ) THEN
         v_preserved_count := v_preserved_count + 1;
         IF v_existing_assoc.needs_review THEN
           v_exceptions := v_exceptions || pg_catalog.jsonb_build_array(
             pg_catalog.jsonb_build_object(
               'job_id', v_job.id,
               'company_id', v_existing_assoc.company_id,
-              'reason', 'existing_conflict_needs_review',
-              'detail', 'Preserved existing conflict link awaiting manual review'
+              'reason', CASE
+                WHEN v_existing_assoc.normalized_company_name_snapshot <> v_job_norm
+                  THEN 'existing_explicit_stale_needs_review'
+                ELSE 'existing_conflict_needs_review'
+              END,
+              'detail', CASE
+                WHEN v_existing_assoc.normalized_company_name_snapshot <> v_job_norm
+                  THEN 'Preserved explicit/separated association whose employer text changed; awaiting manual review'
+                ELSE 'Preserved existing conflict link awaiting manual review'
+              END
             )
           );
         END IF;
@@ -593,8 +663,18 @@ BEGIN
             pg_catalog.jsonb_build_object(
               'job_id', v_job.id,
               'company_id', v_result.company_id,
-              'reason', CASE WHEN v_had_existing THEN 'repaired_conflict_needs_review' ELSE 'conflict_needs_review' END,
-              'detail', 'Flagged for manual review due to ambiguous or conflicting company match'
+              'reason', CASE
+                WHEN v_had_existing AND v_existing_assoc.association_source IN ('explicit', 'separated')
+                  THEN 'explicit_stale_needs_review'
+                WHEN v_had_existing
+                  THEN 'repaired_conflict_needs_review'
+                ELSE 'conflict_needs_review'
+              END,
+              'detail', CASE
+                WHEN v_had_existing AND v_existing_assoc.association_source IN ('explicit', 'separated')
+                  THEN 'Preserved explicit/separated association and flagged for review after employer text changed'
+                ELSE 'Flagged for manual review due to ambiguous or conflicting company match'
+              END
             )
           );
         ELSIF v_had_existing THEN
@@ -676,6 +756,7 @@ COMMENT ON FUNCTION public.backfill_job_companies(UUID) IS
 --     COUNT(*) FILTER (
 --       WHERE jc.job_id IS NOT NULL
 --         AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
+--         AND NOT (jc.association_source IN ('explicit', 'separated') AND jc.needs_review IS TRUE)
 --     ) AS stale_links,
 --     COUNT(*) FILTER (WHERE jc.needs_review IS TRUE) AS needs_review_links,
 --     COUNT(*) FILTER (

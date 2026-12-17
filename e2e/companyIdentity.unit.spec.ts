@@ -266,6 +266,28 @@ test.describe('companyIdentity Unit Tests', () => {
         createdAt: '2026-06-01T00:00:00Z',
         updatedAt: '2026-06-01T00:00:00Z',
       },
+      'job-explicit-stale-unflagged': {
+        jobId: 'job-explicit-stale-unflagged',
+        companyId: 'c3',
+        normalizedCompanyNameSnapshot: 'old explicit',
+        associationSource: 'separated',
+        needsReview: false,
+        domainHint: null,
+        revision: 2,
+        createdAt: '2026-06-01T00:00:00Z',
+        updatedAt: '2026-06-01T00:00:00Z',
+      },
+      'job-explicit-stale-flagged': {
+        jobId: 'job-explicit-stale-flagged',
+        companyId: 'c4',
+        normalizedCompanyNameSnapshot: 'old explicit 2',
+        associationSource: 'explicit',
+        needsReview: true,
+        domainHint: null,
+        revision: 3,
+        createdAt: '2026-06-01T00:00:00Z',
+        updatedAt: '2026-06-01T00:00:00Z',
+      },
     };
 
     const candidates = findJobsNeedingCompanyRepair(
@@ -275,6 +297,8 @@ test.describe('companyIdentity Unit Tests', () => {
         { id: 'job-blank', company: '   ', dateAdded: '2026-06-01' },
         { id: 'job-stale', company: 'New Corp', dateAdded: '2026-06-02' },
         { id: 'job-conflict-valid', company: 'Mercury', dateAdded: '2026-06-03' },
+        { id: 'job-explicit-stale-unflagged', company: 'Renamed Explicit', dateAdded: '2026-06-03' },
+        { id: 'job-explicit-stale-flagged', company: 'Renamed Explicit 2', dateAdded: '2026-06-04' },
         { id: 'job-missing-earlier', company: 'Alpha GmbH', dateAdded: '2026-06-01' },
       ],
       associationsByJobId
@@ -293,6 +317,13 @@ test.describe('companyIdentity Unit Tests', () => {
         expectedCompanyName: 'New Corp',
         expectedNormalizedName: 'new corp',
         expectedAssociationRevision: 4,
+        reason: 'stale',
+      },
+      {
+        jobId: 'job-explicit-stale-unflagged',
+        expectedCompanyName: 'Renamed Explicit',
+        expectedNormalizedName: 'renamed explicit',
+        expectedAssociationRevision: 2,
         reason: 'stale',
       },
       {

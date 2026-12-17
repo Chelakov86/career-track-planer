@@ -153,6 +153,7 @@ SELECT
   COUNT(*) FILTER (
     WHERE jc.job_id IS NOT NULL
       AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
+      AND NOT (jc.association_source IN ('explicit', 'separated') AND jc.needs_review IS TRUE)
   ) AS stale_links,
   COUNT(*) FILTER (WHERE jc.needs_review IS TRUE) AS needs_review_links,
   COUNT(*) FILTER (
@@ -170,14 +171,15 @@ ORDER BY j.user_id;
 
 **Non-destructive rollback to local monograms** (preserves all `companies` records, `job_companies` associations, and original job text — do not drop tables):
 
-1. Revert the frontend deployment to the local-monogram build (or pause client-side association writes while keeping existing rows intact):
+1. Revert the frontend deployment to the local-monogram build. If you also want to halt new browser-initiated associations without deleting any data, run this rollback statement by itself:
    ```sql
-   -- Optional: halt new browser-initiated associations without deleting any data
    REVOKE EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER) FROM authenticated;
-   -- Re-enable later:
-   GRANT EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER) TO authenticated;
    ```
 2. Because company metadata errors are isolated from `jobs` and `application_events`, the board continues rendering every Job Application with its deterministic local monogram and zero impact on CRUD or analytics.
+3. When you are ready to re-enable browser-initiated associations later, run this separate recovery statement:
+   ```sql
+   GRANT EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER) TO authenticated;
+   ```
 
 ---
 

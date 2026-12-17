@@ -114,6 +114,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [hasCompleteSnapshot, setHasCompleteSnapshot] = useState(false);
+  const [stateOwnerId, setStateOwnerId] = useState<string | null>(null);
+  const [completeSnapshotOwnerId, setCompleteSnapshotOwnerId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [snapshotGeneration, setSnapshotGeneration] = useState(0);
 
@@ -247,9 +249,12 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         // Incomplete or failed pages cannot justify creating, merging, or forgetting records.
         setLoadFailed(true);
         setHasCompleteSnapshot(false);
+        setCompleteSnapshotOwnerId(null);
       } else {
         setLoadFailed(false);
         setHasCompleteSnapshot(true);
+        setStateOwnerId(targetUserId);
+        setCompleteSnapshotOwnerId(targetUserId);
         setCompaniesById(result.companiesById);
         setAssociationsByJobId(result.associationsByJobId);
         setSnapshotGeneration((prev) => prev + 1);
@@ -271,10 +276,13 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       explicitInFlightJobsRef.current.clear();
       repairCycleKeyRef.current = '';
       repairAttemptedKeysRef.current.clear();
+      associationsByJobIdRef.current = {};
       setCompaniesById({});
       setAssociationsByJobId({});
       setLoadFailed(false);
       setHasCompleteSnapshot(false);
+      setStateOwnerId(null);
+      setCompleteSnapshotOwnerId(null);
       setIsRefreshing(false);
       setSnapshotGeneration(0);
       setLoading(false);
@@ -402,6 +410,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
         if (isCurrentAccount && isLatestJobRequest && matchesCurrentJob) {
           mutationVersion.current += 1;
+          setStateOwnerId(ownerId);
           setCompaniesById((prev) => {
             const existing = prev[company.id];
             if (existing && existing.revision >= company.revision) return prev;
@@ -447,11 +456,13 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   );
 
   // On load and tab return, repair missing links or stale snapshots once both
-  // persisted jobs and complete paginated company snapshots are available.
+  // persisted jobs and complete paginated company snapshots match the active owner.
   useEffect(() => {
     if (
       !userId ||
       !persistedJobsSnapshot ||
+      persistedJobsSnapshot.userId !== userId ||
+      completeSnapshotOwnerId !== userId ||
       jobsSnapshotFailed ||
       !hasCompleteSnapshot ||
       loadFailed ||
@@ -532,6 +543,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   }, [
     userId,
     persistedJobsSnapshot,
+    completeSnapshotOwnerId,
     jobsSnapshotFailed,
     hasCompleteSnapshot,
     loadFailed,
@@ -553,14 +565,23 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   }, []);
 
   const resolveCompanyForJob = useCallback(
-    (job: JobApplication): ResolvedJobCompany =>
-      resolveJobCompanyIdentity(
+    (job: JobApplication): ResolvedJobCompany => {
+      if (!userId || stateOwnerId !== userId) {
+        return {
+          company: null,
+          association: null,
+          isStale: false,
+          discoveryEligible: false,
+        };
+      }
+      return resolveJobCompanyIdentity(
         job,
         companiesById,
         associationsByJobId,
-        hasCompleteSnapshot && !loadFailed
-      ),
-    [associationsByJobId, companiesById, hasCompleteSnapshot, loadFailed]
+        hasCompleteSnapshot && !loadFailed && completeSnapshotOwnerId === userId
+      );
+    },
+    [userId, stateOwnerId, completeSnapshotOwnerId, associationsByJobId, companiesById, hasCompleteSnapshot, loadFailed]
   );
 
   return {

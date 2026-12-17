@@ -496,6 +496,36 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
   }, [pendingAssociationRetries, associateSavedJob]);
 
+  // Clear pending retry warnings once background repair or metadata refresh resolves them.
+  useEffect(() => {
+    if (!resolveCompanyForJob) return;
+    setPendingAssociationRetries((prev) => {
+      const entries = Object.entries(prev) as Array<[string, PendingAssociationRetry]>;
+      if (entries.length === 0) return prev;
+      let changed = false;
+      const next: Record<string, PendingAssociationRetry> = {};
+      for (const [jobId, entry] of entries) {
+        const job = jobs.find((candidate) => candidate.id === jobId);
+        if (!job) {
+          changed = true;
+          continue;
+        }
+        const resolved = resolveCompanyForJob(job);
+        const resolvedForExpected =
+          resolved.association !== null &&
+          !resolved.isStale &&
+          resolved.association.normalizedCompanyNameSnapshot ===
+            normalizeCompanyName(entry.expectedCompanyName);
+        if (resolvedForExpected) {
+          changed = true;
+          continue;
+        }
+        next[jobId] = entry;
+      }
+      return changed ? next : prev;
+    });
+  }, [jobs, resolveCompanyForJob]);
+
   const handleSaveJob = async (data: Partial<JobApplication>) => {
     const today = formatLocalDate();
 

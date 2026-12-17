@@ -47,6 +47,7 @@ type JobsResult = { jobs: JobApplication[]; roundsFailed: boolean };
 type JobsFetchSource = 'load' | 'visibility' | 'manual';
 
 export interface PersistedJobsSnapshot {
+    userId: string;
     jobs: JobApplication[];
     version: number;
 }
@@ -60,9 +61,13 @@ export const useJobs = (user: User | null) => {
     const [loading, setLoading] = useState(false);
     const [jobsRevision, setJobsRevision] = useState(0);
     const lastUserIdRef = useRef<string | null>(null);
+    const activeUserIdRef = useRef<string | null>(userId);
+    activeUserIdRef.current = userId;
     const isMountedRef = useRef(true);
     const requestIdRef = useRef(0);
     const persistedSnapshotVersionRef = useRef(0);
+    const hasPersistedSnapshotForUserRef = useRef(false);
+    const lastJobsFetchFailedRef = useRef(false);
     const inFlightRef = useRef<{
         userId: string;
         promise: Promise<JobsResult | null>;
@@ -147,17 +152,29 @@ export const useJobs = (user: User | null) => {
 
         const result = await loadJobsData(targetUserId, force);
 
-        if (!isMountedRef.current || requestIdRef.current !== requestId) {
+        if (!isMountedRef.current || requestIdRef.current !== requestId || activeUserIdRef.current !== targetUserId) {
             return;
         }
 
+        const wasJobsFetchFailed = lastJobsFetchFailedRef.current;
+        lastJobsFetchFailedRef.current = !result;
         setLoadFailed(!result || result.roundsFailed);
         setJobsSnapshotFailed(!result);
         if (result) {
             setJobs(result.jobs);
-            if (source === 'load' || source === 'visibility') {
+            // Populate the repair snapshot on initial load, tab return, or recovery
+            // after an initial/previous jobs fetch failure (e.g. clicking Retry),
+            // while skipping routine post-save refetches handled by JobBoard.
+            if (
+                source === 'load' ||
+                source === 'visibility' ||
+                !hasPersistedSnapshotForUserRef.current ||
+                wasJobsFetchFailed
+            ) {
+                hasPersistedSnapshotForUserRef.current = true;
                 persistedSnapshotVersionRef.current += 1;
                 setPersistedJobsSnapshot({
+                    userId: targetUserId,
                     jobs: result.jobs,
                     version: persistedSnapshotVersionRef.current,
                 });
@@ -175,6 +192,8 @@ export const useJobs = (user: User | null) => {
             lastUserIdRef.current = userId;
             inFlightRef.current = null;
             requestIdRef.current += 1;
+            hasPersistedSnapshotForUserRef.current = false;
+            lastJobsFetchFailedRef.current = false;
             setLoadFailed(false);
             setJobsSnapshotFailed(false);
             setJobs([]);

@@ -175,7 +175,8 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     // Seed Owner A:
     // - 2 already-linked Mercury jobs on separate confirmed domains (creating a homonym conflict for a 3rd Mercury job)
     // - 1 explicitly chosen link that must be preserved
-    // - 1 stale link (older client edited jobs.company from 'Old Corp' to 'Microsoft')
+    // - 1 separated link whose job text is later changed by an older client (must preserve separated Company & flag needs_review)
+    // - 1 stale automatic link (older client edited jobs.company from 'Old Corp' to 'Microsoft')
     // - 2 unlinked case/whitespace variants of Microsoft ('  Microsoft  ', 'microsoft')
     // - 1 unlinked Mercury job (must be flagged needs_review = true because Owner A has 2 confirmed Mercury companies)
     // - 2 blank/whitespace legacy company names (must be skipped and reported in exceptions)
@@ -186,6 +187,7 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
         ('${ownerA}', 'Mercury', 'a-mercury-2', 'INTERVIEW', '2026-06-02', '2026-06-02', '2026-06-02T10:00:00Z'),
         ('${ownerA}', 'Mercury', 'a-mercury-conflict', 'RESEARCH', '2026-06-03', '2026-06-03', '2026-06-03T10:00:00Z'),
         ('${ownerA}', 'Explicit Co', 'a-explicit', 'TO_APPLY', '2026-06-04', '2026-06-04', '2026-06-04T10:00:00Z'),
+        ('${ownerA}', 'Separated Co', 'a-separated-stale', 'TO_APPLY', '2026-06-04', '2026-06-04', '2026-06-04T10:30:00Z'),
         ('${ownerA}', 'Old Corp', 'a-stale-older-client', 'APPLIED', '2026-06-05', '2026-06-05', '2026-06-05T10:00:00Z'),
         ('${ownerA}', '  Microsoft  ', 'a-ms-1', 'RESEARCH', '2026-06-06', '2026-06-06', '2026-06-06T10:00:00Z'),
         ('${ownerA}', 'microsoft', 'a-ms-2', 'APPLIED', '2026-06-07', '2026-06-07', '2026-06-07T10:00:00Z'),
@@ -232,6 +234,16 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
       [byTag['a-explicit'], explicitTarget.id]
     );
 
+    // Manually separate Separated Co, then simulate an older client editing jobs.company to 'Microsoft'.
+    const separatedStale = (await db.query<{ company_id: string }>(
+      `SELECT company_id FROM public.associate_job_company($1, 'Separated Co', 'separate')`,
+      [byTag['a-separated-stale']]
+    )).rows[0];
+    await db.query(
+      `UPDATE public.jobs SET company = 'Microsoft' WHERE id = $1`,
+      [byTag['a-separated-stale']]
+    );
+
     // Link Old Corp then simulate an older client updating jobs.company directly to 'Microsoft' without touching job_companies.
     await db.query(
       `SELECT * FROM public.associate_job_company($1, 'Old Corp', 'automatic')`,
@@ -264,21 +276,57 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(runA).toHaveLength(1);
     expect(runA[0]).toMatchObject({
       user_id: ownerA,
-      total_jobs: 9,
+      total_jobs: 10,
       preserved_count: 3, // m1, m2, explicit
-      repaired_count: 1, // stale older-client edit -> Microsoft
+      repaired_count: 1, // stale automatic older-client edit -> Microsoft
       linked_count: 2, // a-ms-1, a-ms-2 reuse Microsoft
       created_companies_count: 2, // Microsoft + Mercury conflict
-      conflict_count: 1, // a-mercury-conflict
+      conflict_count: 2, // a-mercury-conflict + a-separated-stale flagged for review
       skipped_blank_count: 2, // a-blank-1, a-blank-2
       error_count: 0,
     });
-    expect(runA[0].exceptions).toHaveLength(3);
+    expect(runA[0].exceptions).toHaveLength(4);
     expect(runA[0].exceptions.map((e: any) => e.reason).sort()).toEqual([
       'blank_company_name',
       'blank_company_name',
       'conflict_needs_review',
+      'explicit_stale_needs_review',
     ]);
+
+    // Verify manually separated link whose job text changed was PRESERVED (not overwritten by Microsoft) and flagged for review.
+    const separatedStaleAssoc = (await db.query<{
+      company_id: string;
+      association_source: string;
+      needs_review: boolean;
+      normalized_company_name_snapshot: string;
+      revision: number;
+    }>(
+      'SELECT company_id, association_source, needs_review, normalized_company_name_snapshot, revision FROM public.job_companies WHERE job_id = $1',
+      [byTag['a-separated-stale']]
+    )).rows[0];
+    expect(separatedStaleAssoc).toEqual({
+      company_id: separatedStale.company_id,
+      association_source: 'separated',
+      needs_review: true,
+      normalized_company_name_snapshot: 'separated co',
+      revision: 2,
+    });
+
+    // Direct automatic RPC call on the stale separated link also preserves it without overwriting or bumping revision.
+    await db.query(`SET request.jwt.claim.sub = '${ownerA}'`);
+    const directRepairSeparated = (await db.query<any>(
+      `SELECT company_id, association_source, needs_review, association_revision, created_company
+       FROM public.associate_job_company($1, 'Microsoft', 'automatic')`,
+      [byTag['a-separated-stale']]
+    )).rows[0];
+    expect(directRepairSeparated).toEqual({
+      company_id: separatedStale.company_id,
+      association_source: 'separated',
+      needs_review: true,
+      association_revision: 2,
+      created_company: false,
+    });
+    await db.query(`RESET request.jwt.claim.sub`);
 
     // Verify Owner B still has 0 companies and 0 associations after Owner A's run.
     expect((await db.query('SELECT id FROM public.companies WHERE user_id = $1', [ownerB])).rows).toHaveLength(0);
@@ -306,8 +354,8 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(runAll).toHaveLength(2);
     expect(runAll[0]).toMatchObject({
       user_id: ownerA,
-      total_jobs: 9,
-      preserved_count: 7,
+      total_jobs: 10,
+      preserved_count: 8,
       linked_count: 0,
       repaired_count: 0,
       created_companies_count: 0,
@@ -319,6 +367,7 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
       'blank_company_name',
       'blank_company_name',
       'existing_conflict_needs_review',
+      'existing_explicit_stale_needs_review',
     ]);
     expect(runAll[1]).toMatchObject({
       user_id: ownerB,
@@ -362,6 +411,7 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
         COUNT(*) FILTER (
           WHERE jc.job_id IS NOT NULL
             AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
+            AND NOT (jc.association_source IN ('explicit', 'separated') AND jc.needs_review IS TRUE)
         )::int AS stale_links,
         COUNT(*) FILTER (WHERE jc.needs_review IS TRUE)::int AS needs_review_links
       FROM public.jobs AS j
@@ -374,11 +424,11 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(reconciliation).toEqual([
       {
         user_id: ownerA,
-        total_jobs: 9,
+        total_jobs: 10,
         blank_company_jobs: 2,
         unlinked_non_blank: 0,
         stale_links: 0,
-        needs_review_links: 1,
+        needs_review_links: 2,
       },
       {
         user_id: ownerB,
