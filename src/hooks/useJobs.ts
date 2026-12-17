@@ -44,16 +44,30 @@ const mapJobsWithRounds = (jobsData: any[], roundsData: any[] | null): JobApplic
     });
 
 type JobsResult = { jobs: JobApplication[]; roundsFailed: boolean };
+type JobsFetchSource = 'load' | 'visibility' | 'manual';
+
+export interface PersistedJobsSnapshot {
+    userId: string;
+    jobs: JobApplication[];
+    version: number;
+}
 
 export const useJobs = (user: User | null) => {
     const userId = user?.id ?? null;
     const [jobs, setJobs] = useState<JobApplication[]>([]);
+    const [persistedJobsSnapshot, setPersistedJobsSnapshot] = useState<PersistedJobsSnapshot | null>(null);
+    const [jobsSnapshotFailed, setJobsSnapshotFailed] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
     const [loading, setLoading] = useState(false);
     const [jobsRevision, setJobsRevision] = useState(0);
     const lastUserIdRef = useRef<string | null>(null);
+    const activeUserIdRef = useRef<string | null>(userId);
+    activeUserIdRef.current = userId;
     const isMountedRef = useRef(true);
     const requestIdRef = useRef(0);
+    const persistedSnapshotVersionRef = useRef(0);
+    const hasPersistedSnapshotForUserRef = useRef(false);
+    const lastJobsFetchFailedRef = useRef(false);
     const inFlightRef = useRef<{
         userId: string;
         promise: Promise<JobsResult | null>;
@@ -122,9 +136,17 @@ export const useJobs = (user: User | null) => {
 
     const fetchJobs = useCallback(async (
         targetUserId: string,
-        options: { force?: boolean; silent?: boolean; bumpRevisionOnSuccess?: boolean } = {}
+        options: { force?: boolean; silent?: boolean; bumpRevisionOnSuccess?: boolean; source?: JobsFetchSource } = {}
     ) => {
-        const { force = false, silent = false, bumpRevisionOnSuccess = false } = options;
+        if (!isMountedRef.current || activeUserIdRef.current !== targetUserId) {
+            return;
+        }
+        const {
+            force = false,
+            silent = false,
+            bumpRevisionOnSuccess = false,
+            source = 'manual',
+        } = options;
         const requestId = ++requestIdRef.current;
 
         if (!silent) {
@@ -133,13 +155,33 @@ export const useJobs = (user: User | null) => {
 
         const result = await loadJobsData(targetUserId, force);
 
-        if (!isMountedRef.current || requestIdRef.current !== requestId) {
+        if (!isMountedRef.current || requestIdRef.current !== requestId || activeUserIdRef.current !== targetUserId) {
             return;
         }
 
+        const wasJobsFetchFailed = lastJobsFetchFailedRef.current;
+        lastJobsFetchFailedRef.current = !result;
         setLoadFailed(!result || result.roundsFailed);
+        setJobsSnapshotFailed(!result);
         if (result) {
             setJobs(result.jobs);
+            // Populate the repair snapshot on initial load, tab return, or recovery
+            // after an initial/previous jobs fetch failure (e.g. clicking Retry),
+            // while skipping routine post-save refetches handled by JobBoard.
+            if (
+                source === 'load' ||
+                source === 'visibility' ||
+                !hasPersistedSnapshotForUserRef.current ||
+                wasJobsFetchFailed
+            ) {
+                hasPersistedSnapshotForUserRef.current = true;
+                persistedSnapshotVersionRef.current += 1;
+                setPersistedJobsSnapshot({
+                    userId: targetUserId,
+                    jobs: result.jobs,
+                    version: persistedSnapshotVersionRef.current,
+                });
+            }
             if (bumpRevisionOnSuccess) {
                 markJobsPersisted();
             }
@@ -153,8 +195,12 @@ export const useJobs = (user: User | null) => {
             lastUserIdRef.current = userId;
             inFlightRef.current = null;
             requestIdRef.current += 1;
+            hasPersistedSnapshotForUserRef.current = false;
+            lastJobsFetchFailedRef.current = false;
             setLoadFailed(false);
+            setJobsSnapshotFailed(false);
             setJobs([]);
+            setPersistedJobsSnapshot(null);
             setLoading(false);
         }
 
@@ -162,7 +208,7 @@ export const useJobs = (user: User | null) => {
             return;
         }
 
-        void fetchJobs(userId);
+        void fetchJobs(userId, { source: 'load' });
 
         return () => {
             requestIdRef.current += 1;
@@ -173,30 +219,37 @@ export const useJobs = (user: User | null) => {
     useEffect(() => {
         if (!userId) return;
 
-        const handleVisibilityChange = () => {
+        let lastHandledEvent: Event | null = null;
+        const handleVisibilityChange = (event: Event) => {
+            if (event === lastHandledEvent) return;
+            lastHandledEvent = event;
             if (document.visibilityState === 'visible') {
                 void fetchJobs(userId, {
                     force: true,
                     silent: true,
                     bumpRevisionOnSuccess: true,
+                    source: 'visibility',
                 });
             }
         };
 
+        document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('visibilitychange', handleVisibilityChange);
         return () => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('visibilitychange', handleVisibilityChange);
         };
     }, [userId, fetchJobs]);
 
     const refetchJobs = useCallback(async () => {
-        if (userId) {
-            await fetchJobs(userId, { force: true });
+        if (userId && activeUserIdRef.current === userId) {
+            await fetchJobs(userId, { force: true, source: 'manual' });
         }
     }, [userId, fetchJobs]);
 
     const addJob = async (job: JobApplication): Promise<JobApplication> => {
-        if (!userId) {
+        const ownerId = userId;
+        if (!ownerId || activeUserIdRef.current !== ownerId) {
             throw new Error('User is not authenticated');
         }
 
@@ -206,7 +259,7 @@ export const useJobs = (user: User | null) => {
         setJobs(prev => [newJobWithTempId, ...prev]);
 
         const dbJob = {
-            user_id: userId,
+            user_id: ownerId,
             company: job.company,
             position: job.position,
             location: job.location,
@@ -226,8 +279,10 @@ export const useJobs = (user: User | null) => {
 
         if (error || !data) {
             console.error('Error adding job:', error);
-            // Revert optimistic update
-            setJobs(prev => prev.filter(j => j.id !== tempId));
+            // Revert optimistic update only if still on the same account
+            if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+                setJobs(prev => prev.filter(j => j.id !== tempId));
+            }
             throw new Error(error?.message || 'Failed to add job');
         }
 
@@ -247,14 +302,17 @@ export const useJobs = (user: User | null) => {
             interviewRounds: job.interviewRounds ?? []
         };
 
-        // Replace temp ID with durable server ID
-        setJobs(prev => prev.map(j => j.id === tempId ? persistedJob : j));
-        markJobsPersisted();
+        // Replace temp ID with durable server ID only if still on the same account
+        if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+            setJobs(prev => prev.map(j => j.id === tempId ? persistedJob : j));
+            markJobsPersisted();
+        }
         return persistedJob;
     };
 
     const editJob = async (updatedJob: JobApplication): Promise<JobApplication> => {
-        if (!userId) {
+        const ownerId = userId;
+        if (!ownerId || activeUserIdRef.current !== ownerId) {
             throw new Error('User is not authenticated');
         }
 
@@ -290,13 +348,17 @@ export const useJobs = (user: User | null) => {
 
         if (error) {
             console.error('Error updating job:', error);
-            setJobs(previousJobs);
+            if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+                setJobs(previousJobs);
+            }
             throw new Error(error.message);
         }
 
-        applyServerUpdatedAt(updatedJob.id, data?.updated_at);
-        if (statusChanged || !existingJob) {
-            markJobsPersisted();
+        if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+            applyServerUpdatedAt(updatedJob.id, data?.updated_at);
+            if (statusChanged || !existingJob) {
+                markJobsPersisted();
+            }
         }
         return {
             ...updatedJob,
@@ -306,7 +368,8 @@ export const useJobs = (user: User | null) => {
     };
 
     const updateStatus = async (id: string, status: ApplicationStatus) => {
-        if (!userId) return;
+        const ownerId = userId;
+        if (!ownerId || activeUserIdRef.current !== ownerId) return;
 
         const previousJobs = [...jobs];
         const existingJob = jobs.find(job => job.id === id);
@@ -330,9 +393,11 @@ export const useJobs = (user: User | null) => {
 
         if (error) {
             console.error('Error updating status:', error);
-            setJobs(previousJobs);
+            if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+                setJobs(previousJobs);
+            }
             throw new Error(error.message);
-        } else {
+        } else if (isMountedRef.current && activeUserIdRef.current === ownerId) {
             applyServerUpdatedAt(id, data?.updated_at);
             if (statusChanged) {
                 markJobsPersisted();
@@ -341,7 +406,8 @@ export const useJobs = (user: User | null) => {
     };
 
     const deleteJob = async (id: string) => {
-        if (!userId) return;
+        const ownerId = userId;
+        if (!ownerId || activeUserIdRef.current !== ownerId) return;
 
         const previousJobs = [...jobs];
         setJobs(prev => prev.filter(j => j.id !== id));
@@ -353,15 +419,19 @@ export const useJobs = (user: User | null) => {
 
         if (error) {
             console.error('Error deleting job:', error);
-            setJobs(previousJobs); // Revert
+            if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+                setJobs(previousJobs); // Revert
+            }
             throw new Error(error.message);
-        } else {
+        } else if (isMountedRef.current && activeUserIdRef.current === ownerId) {
             markJobsPersisted();
         }
     };
 
     return {
         jobs,
+        persistedJobsSnapshot,
+        jobsSnapshotFailed,
         loading,
         loadFailed,
         jobsRevision,
