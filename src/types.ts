@@ -102,6 +102,7 @@ export interface ResolvedJobCompany {
 export interface AssociateJobCompanyParams {
   jobId: string;
   expectedCompanyName: string;
+  expectedOwnerId?: string;
   mode?: AssociateJobCompanyMode;
   selectedCompanyId?: string | null;
   domainHint?: string | null;

@@ -223,6 +223,9 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
   const fetchCompanies = useCallback(
     async (targetUserId: string, fetchOptions: { force?: boolean; silent?: boolean } = {}) => {
+      if (!isMountedRef.current || activeUserIdRef.current !== targetUserId) {
+        return;
+      }
       const { force = false, silent = false } = fetchOptions;
       const requestId = ++requestIdRef.current;
 
@@ -333,7 +336,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     ): Promise<AssociateJobCompanyResult | null> => {
       const { isRepair = false } = runOptions;
       const ownerId = activeUserIdRef.current;
-      if (!ownerId) {
+      if (!ownerId || (params.expectedOwnerId && params.expectedOwnerId !== ownerId)) {
         if (isRepair) return null;
         throw new Error('User is not authenticated');
       }

@@ -236,6 +236,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const associationAttempts = useRef(new Map<string, symbol>());
   const activeUserIdRef = useRef<string | undefined>(userId);
   activeUserIdRef.current = userId;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -451,15 +459,28 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     );
   };
 
-  const associateSavedJob = useCallback(async (jobId: string, expectedCompanyName: string) => {
-    if (!onAssociateJobCompany || !normalizeCompanyName(expectedCompanyName)) {
+  const associateSavedJob = useCallback(async (
+    jobId: string,
+    expectedCompanyName: string,
+    expectedOwnerId?: string
+  ) => {
+    const ownerId = expectedOwnerId ?? activeUserIdRef.current;
+    if (
+      !isMountedRef.current ||
+      !onAssociateJobCompany ||
+      !normalizeCompanyName(expectedCompanyName) ||
+      !ownerId ||
+      activeUserIdRef.current !== ownerId
+    ) {
       return;
     }
 
-    const ownerId = activeUserIdRef.current;
     const attempt = Symbol();
     associationAttempts.current.set(jobId, attempt);
-    const isCurrent = () => activeUserIdRef.current === ownerId && associationAttempts.current.get(jobId) === attempt;
+    const isCurrent = () =>
+      isMountedRef.current &&
+      activeUserIdRef.current === ownerId &&
+      associationAttempts.current.get(jobId) === attempt;
     setPendingAssociationRetries((prev) => {
       if (!(jobId in prev)) return prev;
       return {
@@ -469,7 +490,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
 
     try {
-      await onAssociateJobCompany({ jobId, expectedCompanyName });
+      await onAssociateJobCompany({ jobId, expectedCompanyName, expectedOwnerId: ownerId });
       if (!isCurrent()) return;
       setPendingAssociationRetries((prev) => {
         if (!(jobId in prev)) return prev;
@@ -496,7 +517,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
   }, [pendingAssociationRetries, associateSavedJob]);
 
-  // Clear pending retry warnings once background repair or metadata refresh resolves them.
+  // Clear pending retry warnings once background repair resolves the job or
+  // another client supersedes the employer name that originally failed.
   useEffect(() => {
     if (!resolveCompanyForJob) return;
     setPendingAssociationRetries((prev) => {
@@ -510,13 +532,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           changed = true;
           continue;
         }
+        const employerSuperseded =
+          normalizeCompanyName(job.company) !== normalizeCompanyName(entry.expectedCompanyName);
         const resolved = resolveCompanyForJob(job);
-        const resolvedForExpected =
-          resolved.association !== null &&
-          !resolved.isStale &&
-          resolved.association.normalizedCompanyNameSnapshot ===
-            normalizeCompanyName(entry.expectedCompanyName);
-        if (resolvedForExpected) {
+        const isResolved = resolved.association !== null && !resolved.isStale;
+        if (employerSuperseded || isResolved) {
           changed = true;
           continue;
         }
@@ -527,6 +547,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   }, [jobs, resolveCompanyForJob]);
 
   const handleSaveJob = async (data: Partial<JobApplication>) => {
+    const ownerId = activeUserIdRef.current;
     const today = formatLocalDate();
 
     try {
@@ -539,14 +560,16 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           // Preserve link field - convert empty string to undefined for optional field
           link: data.link && data.link.trim() ? data.link.trim() : undefined
         } as JobApplication);
+        if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         await onRefetchJobs?.();
+        if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         setShowModal(false);
 
         const employerChanged =
           previousCompany === undefined ||
           normalizeCompanyName(previousCompany) !== normalizeCompanyName(savedJob.company);
         if (employerChanged || pendingAssociationRetries[savedJob.id]) {
-          void associateSavedJob(savedJob.id, savedJob.company);
+          void associateSavedJob(savedJob.id, savedJob.company, ownerId);
         }
       } else {
         // Create new
@@ -564,11 +587,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           link: data.link && data.link.trim() ? data.link.trim() : undefined
         };
         const savedJob = await onAddJob(job);
+        if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         await onRefetchJobs?.();
+        if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         setShowModal(false);
-        void associateSavedJob(savedJob.id, savedJob.company);
+        void associateSavedJob(savedJob.id, savedJob.company, ownerId);
       }
     } catch {
+      if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
       setToast({ kind: 'error', text: t.board.errorSave });
     }
   };

@@ -929,4 +929,211 @@ test.describe('Company pagination, error isolation and link repair (#117)', () =
     // Account B's session must NEVER send a repair request for Account A's job!
     expect(repairRequests.filter((req) => req.sub === accountBId)).toEqual([]);
   });
+
+  test('clears obsolete employer retry banner when another client changes the employer and background repair succeeds', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    state.failAssociateCount = 1;
+
+    await page.goto('/');
+    await expect(page.getByText('Acme Corp').first()).toBeVisible({ timeout: 10000 });
+
+    await addJobViaModal(page, 'Contoso AG', 'Solutions Architect');
+    const card = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Solutions Architect' }).first();
+    await expect(card).toBeVisible({ timeout: 10000 });
+    const banner = page.getByTestId('company-association-retry-banner');
+    await expect(banner).toBeVisible({ timeout: 5000 });
+    await expect(banner).toContainText('Contoso AG');
+
+    // Another client renames the job's employer to Northwind GmbH before tab return.
+    const savedJob = state.jobs.find((j) => j.position === 'Solutions Architect')!;
+    savedJob.company = 'Northwind GmbH';
+
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await expect(card).toContainText('Northwind GmbH', { timeout: 10000 });
+    await expect(card).toHaveAttribute('data-company-id', /^[0-9a-f-]{36}$/, { timeout: 10000 });
+    await expect(banner).toHaveCount(0, { timeout: 5000 });
+  });
+
+  test('account switching during a pending save does not stall the new account board or associate under the new session', async ({ page }) => {
+    const accountAId = '00000000-0000-4000-8000-0000000000a1';
+    const accountBId = '00000000-0000-4000-8000-0000000000b2';
+    const stateA = await setupMockSupabase(page, {
+      userId: accountAId,
+      email: 'account-a@example.invalid',
+    });
+    const today = stateA.jobs[0].date_added;
+    const accountBJobId = '00000000-0000-4000-8000-0000000009b2';
+    const accountBCompanyId = '00000000-0000-4000-8000-00000000bbbb';
+
+    const associateRequests: Array<{ sub: string | null; jobId: string }> = [];
+    await page.route('**/rest/v1/rpc/associate_job_company', async (route) => {
+      const token = (route.request().headers().authorization ?? '').replace(/^Bearer\s+/i, '');
+      let sub: string | null = null;
+      const parts = token.split('.');
+      if (parts.length >= 2) {
+        try {
+          sub = (JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: string }).sub ?? null;
+        } catch {
+          sub = null;
+        }
+      }
+      const body = (route.request().postDataJSON() ?? {}) as { p_job_id?: string };
+      associateRequests.push({ sub, jobId: String(body.p_job_id ?? '') });
+      await route.fallback();
+    });
+
+    let releasePendingSave!: () => void;
+    const pendingSaveGate = new Promise<void>((resolve) => {
+      releasePendingSave = resolve;
+    });
+    const postJobRequest = page.waitForRequest(
+      (req) => req.url().includes('/rest/v1/jobs') && req.method() === 'POST'
+    );
+    await page.route('**/rest/v1/jobs*', async (route) => {
+      if (route.request().method() === 'POST') {
+        await pendingSaveGate;
+      }
+      await route.fallback();
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('Acme Corp').first()).toBeVisible({ timeout: 10000 });
+
+    // Start creating a job under Account A; POST /rest/v1/jobs stays pending.
+    await page.getByRole('button', { name: DE.board.addJob }).first().click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Pending Save Co');
+    await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Pending Role A');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await postJobRequest;
+
+    // Prepare Account B routes with a gated GET /rest/v1/jobs so we can release Account A's save
+    // while Account B's initial load is actively in flight.
+    let releaseAccountBJobs!: () => void;
+    const accountBJobsGate = new Promise<void>((resolve) => {
+      releaseAccountBJobs = resolve;
+    });
+    const accountBJobsRequested = page.waitForRequest(
+      (req) => req.url().includes('/rest/v1/jobs') && req.method() === 'GET' && req.url().includes(accountBId)
+    );
+
+    const expiresAt = Math.floor(Date.now() / 1000) + 86400 * 30;
+    const tokenB = [
+      'eyJhbGciOiJIUzI1NiJ9',
+      Buffer.from(JSON.stringify({ exp: expiresAt, sub: accountBId })).toString('base64url'),
+      'test-signature',
+    ].join('.');
+    const userB = {
+      id: accountBId,
+      email: 'account-b@example.invalid',
+      user_metadata: { full_name: 'Account B' },
+      app_metadata: {},
+      aud: 'authenticated',
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    await page.route('https://netbudget.supabase.co/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/auth/v1/user') {
+        await route.fulfill({ json: userB });
+        return;
+      }
+      if (url.pathname === '/rest/v1/jobs' && route.request().method() === 'GET' && url.search.includes(accountBId)) {
+        await accountBJobsGate;
+        await route.fulfill({
+          json: [{
+            id: accountBJobId,
+            user_id: accountBId,
+            company: 'Account B Corp',
+            position: 'Loaded Role B',
+            location: 'Berlin',
+            status: 'RESEARCH',
+            date_added: today,
+            last_updated: today,
+            updated_at: `${today}T12:00:00Z`,
+            notes: '',
+            salary: null,
+            link: null,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      if (url.pathname === '/rest/v1/interview_rounds' && url.search.includes(accountBId)) {
+        await route.fulfill({ json: [], headers: rangeHeaders(0) });
+        return;
+      }
+      if (url.pathname === '/rest/v1/companies' && url.search.includes(accountBId)) {
+        await route.fulfill({
+          json: [{
+            id: accountBCompanyId,
+            user_id: accountBId,
+            display_name: 'Account B Corp',
+            normalized_name: 'account b corp',
+            website_domain: null,
+            domain_provenance: null,
+            logo_mode: 'automatic',
+            review_state: 'none',
+            revision: 1,
+            created_at: `${today}T12:00:00Z`,
+            updated_at: `${today}T12:00:00Z`,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      if (url.pathname === '/rest/v1/job_companies' && url.search.includes(accountBId)) {
+        await route.fulfill({
+          json: [{
+            job_id: accountBJobId,
+            user_id: accountBId,
+            company_id: accountBCompanyId,
+            normalized_company_name_snapshot: 'account b corp',
+            association_source: 'automatic',
+            needs_review: false,
+            domain_hint: null,
+            revision: 1,
+            created_at: `${today}T12:00:00Z`,
+            updated_at: `${today}T12:00:00Z`,
+          }],
+          headers: rangeHeaders(1),
+        });
+        return;
+      }
+      await route.fallback();
+    });
+
+    // Switch to Account B while Account A's POST /rest/v1/jobs is still in flight.
+    await page.evaluate(async (nextSession) => {
+      const client = (window as unknown as {
+        __mockSupabase: {
+          auth: {
+            setSession: (session: { access_token: string; refresh_token: string }) => Promise<unknown>;
+          };
+        };
+      }).__mockSupabase;
+      await client.auth.setSession({
+        access_token: nextSession.access_token,
+        refresh_token: nextSession.refresh_token,
+      });
+    }, { access_token: tokenB, refresh_token: 'test-refresh-b' });
+
+    await accountBJobsRequested;
+
+    // Release Account A's pending save while Account B's initial jobs fetch is still pending,
+    // then release Account B's jobs fetch.
+    releasePendingSave();
+    await page.waitForTimeout(100);
+    releaseAccountBJobs();
+
+    // Account B's board must finish loading (not stuck) with Account B's job and zero leaked association RPCs.
+    const cardB = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Loaded Role B' }).first();
+    await expect(cardB).toHaveAttribute('data-company-id', accountBCompanyId, { timeout: 10000 });
+    await expect(page.getByText(DE.board.loading)).toHaveCount(0);
+    await expect(page.getByText('Pending Role A')).toHaveCount(0);
+    await page.waitForTimeout(200);
+    expect(associateRequests).toEqual([]);
+  });
 });

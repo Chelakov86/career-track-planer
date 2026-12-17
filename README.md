@@ -151,7 +151,8 @@ SELECT
       AND jc.job_id IS NULL
   ) AS unlinked_non_blank,
   COUNT(*) FILTER (
-    WHERE jc.job_id IS NOT NULL
+    WHERE public.normalize_company_name(COALESCE(j.company, '')) <> ''
+      AND jc.job_id IS NOT NULL
       AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
       AND NOT (jc.association_source IN ('explicit', 'separated') AND jc.needs_review IS TRUE)
   ) AS stale_links,

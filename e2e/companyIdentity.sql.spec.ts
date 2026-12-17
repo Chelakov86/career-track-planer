@@ -192,7 +192,8 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
         ('${ownerA}', '  Microsoft  ', 'a-ms-1', 'RESEARCH', '2026-06-06', '2026-06-06', '2026-06-06T10:00:00Z'),
         ('${ownerA}', 'microsoft', 'a-ms-2', 'APPLIED', '2026-06-07', '2026-06-07', '2026-06-07T10:00:00Z'),
         ('${ownerA}', '', 'a-blank-1', 'RESEARCH', '2026-06-08', '2026-06-08', '2026-06-08T10:00:00Z'),
-        ('${ownerA}', '   ', 'a-blank-2', 'RESEARCH', '2026-06-09', '2026-06-09', '2026-06-09T10:00:00Z')
+        ('${ownerA}', '   ', 'a-blank-2', 'RESEARCH', '2026-06-09', '2026-06-09', '2026-06-09T10:00:00Z'),
+        ('${ownerA}', 'Former Linked Co', 'a-linked-renamed-blank', 'RESEARCH', '2026-06-10', '2026-06-10', '2026-06-10T10:00:00Z')
       RETURNING id, position AS tag
     `);
     const byTag = Object.fromEntries(aJobs.map((r) => [r.tag, r.id]));
@@ -254,6 +255,16 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
       [byTag['a-stale-older-client']]
     );
 
+    // Link Former Linked Co then rename jobs.company to whitespace (backfill skips blank names; reconciliation must not count it as stale).
+    await db.query(
+      `SELECT * FROM public.associate_job_company($1, 'Former Linked Co', 'automatic')`,
+      [byTag['a-linked-renamed-blank']]
+    );
+    await db.query(
+      `UPDATE public.jobs SET company = '   ' WHERE id = $1`,
+      [byTag['a-linked-renamed-blank']]
+    );
+
     // Seed Owner B with overlapping names ('Mercury', 'Microsoft') + 12 extra jobs.
     await db.query(`
       INSERT INTO public.jobs (user_id, company, position, status, date_added, last_updated, updated_at)
@@ -276,17 +287,18 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(runA).toHaveLength(1);
     expect(runA[0]).toMatchObject({
       user_id: ownerA,
-      total_jobs: 10,
+      total_jobs: 11,
       preserved_count: 3, // m1, m2, explicit
       repaired_count: 1, // stale automatic older-client edit -> Microsoft
       linked_count: 2, // a-ms-1, a-ms-2 reuse Microsoft
       created_companies_count: 2, // Microsoft + Mercury conflict
       conflict_count: 2, // a-mercury-conflict + a-separated-stale flagged for review
-      skipped_blank_count: 2, // a-blank-1, a-blank-2
+      skipped_blank_count: 3, // a-blank-1, a-blank-2, a-linked-renamed-blank
       error_count: 0,
     });
-    expect(runA[0].exceptions).toHaveLength(4);
+    expect(runA[0].exceptions).toHaveLength(5);
     expect(runA[0].exceptions.map((e: any) => e.reason).sort()).toEqual([
+      'blank_company_name',
       'blank_company_name',
       'blank_company_name',
       'conflict_needs_review',
@@ -354,16 +366,17 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(runAll).toHaveLength(2);
     expect(runAll[0]).toMatchObject({
       user_id: ownerA,
-      total_jobs: 10,
+      total_jobs: 11,
       preserved_count: 8,
       linked_count: 0,
       repaired_count: 0,
       created_companies_count: 0,
       conflict_count: 0,
-      skipped_blank_count: 2,
+      skipped_blank_count: 3,
       error_count: 0,
     });
     expect(runAll[0].exceptions.map((e: any) => e.reason).sort()).toEqual([
+      'blank_company_name',
       'blank_company_name',
       'blank_company_name',
       'existing_conflict_needs_review',
@@ -409,7 +422,8 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
             AND jc.job_id IS NULL
         )::int AS unlinked_non_blank,
         COUNT(*) FILTER (
-          WHERE jc.job_id IS NOT NULL
+          WHERE public.normalize_company_name(COALESCE(j.company, '')) <> ''
+            AND jc.job_id IS NOT NULL
             AND jc.normalized_company_name_snapshot <> public.normalize_company_name(COALESCE(j.company, ''))
             AND NOT (jc.association_source IN ('explicit', 'separated') AND jc.needs_review IS TRUE)
         )::int AS stale_links,
@@ -424,8 +438,8 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect(reconciliation).toEqual([
       {
         user_id: ownerA,
-        total_jobs: 10,
-        blank_company_jobs: 2,
+        total_jobs: 11,
+        blank_company_jobs: 3,
         unlinked_non_blank: 0,
         stale_links: 0,
         needs_review_links: 2,
