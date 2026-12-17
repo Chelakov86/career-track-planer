@@ -195,8 +195,10 @@ export const useJobs = (user: User | null) => {
         }
     }, [userId, fetchJobs]);
 
-    const addJob = async (job: JobApplication) => {
-        if (!userId) return;
+    const addJob = async (job: JobApplication): Promise<JobApplication> => {
+        if (!userId) {
+            throw new Error('User is not authenticated');
+        }
 
         // Optimistic update
         const tempId = crypto.randomUUID();
@@ -222,24 +224,39 @@ export const useJobs = (user: User | null) => {
             .select()
             .single();
 
-        if (error) {
+        if (error || !data) {
             console.error('Error adding job:', error);
             // Revert optimistic update
             setJobs(prev => prev.filter(j => j.id !== tempId));
-            throw new Error(error.message);
-        } else if (data) {
-            // Replace temp ID with real ID
-            setJobs(prev => prev.map(j => j.id === tempId ? {
-                ...j,
-                id: data.id,
-                updatedAt: data.updated_at ?? undefined
-            } : j));
-            markJobsPersisted();
+            throw new Error(error?.message || 'Failed to add job');
         }
+
+        const persistedJob: JobApplication = {
+            ...job,
+            id: data.id,
+            company: data.company ?? job.company,
+            position: data.position ?? job.position,
+            location: data.location ?? job.location,
+            status: (data.status as ApplicationStatus) ?? job.status,
+            dateAdded: data.date_added ?? job.dateAdded,
+            lastUpdated: data.last_updated ?? job.lastUpdated,
+            updatedAt: data.updated_at ?? undefined,
+            notes: data.notes ?? job.notes,
+            salary: data.salary ?? job.salary,
+            link: data.link != null ? data.link : undefined,
+            interviewRounds: job.interviewRounds ?? []
+        };
+
+        // Replace temp ID with durable server ID
+        setJobs(prev => prev.map(j => j.id === tempId ? persistedJob : j));
+        markJobsPersisted();
+        return persistedJob;
     };
 
-    const editJob = async (updatedJob: JobApplication) => {
-        if (!userId) return;
+    const editJob = async (updatedJob: JobApplication): Promise<JobApplication> => {
+        if (!userId) {
+            throw new Error('User is not authenticated');
+        }
 
         const previousJobs = [...jobs];
         setJobs(prev => prev.map(j => j.id === updatedJob.id ? updatedJob : j));
@@ -275,12 +292,17 @@ export const useJobs = (user: User | null) => {
             console.error('Error updating job:', error);
             setJobs(previousJobs);
             throw new Error(error.message);
-        } else {
-            applyServerUpdatedAt(updatedJob.id, data?.updated_at);
-            if (statusChanged || !existingJob) {
-                markJobsPersisted();
-            }
         }
+
+        applyServerUpdatedAt(updatedJob.id, data?.updated_at);
+        if (statusChanged || !existingJob) {
+            markJobsPersisted();
+        }
+        return {
+            ...updatedJob,
+            lastUpdated: date,
+            updatedAt: data?.updated_at ?? updatedJob.updatedAt
+        };
     };
 
     const updateStatus = async (id: string, status: ApplicationStatus) => {

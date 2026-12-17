@@ -279,6 +279,11 @@ export const TRANSLATIONS = {
       errorSave: 'Could not save the job. Please try again.',
       errorStatusUpdate: 'Could not update the status. Please try again.',
       errorDelete: 'Could not delete the job. Please try again.',
+      companyAssociationFailed: 'Application saved, but linking {company} failed.',
+      companyAssociationFailedMultiple: 'Applications saved, but linking {count} companies failed.',
+      retryCompanyAssociation: 'Retry linking',
+      retryingCompanyAssociation: 'Linking...',
+      dismissNotice: 'Dismiss',
       viewSwitch: {
         label: 'View mode',
         board: 'Board',
@@ -747,6 +752,11 @@ export const TRANSLATIONS = {
       errorSave: 'Speichern fehlgeschlagen. Bitte versuche es erneut.',
       errorStatusUpdate: 'Status konnte nicht aktualisiert werden. Bitte versuche es erneut.',
       errorDelete: 'Löschen fehlgeschlagen. Bitte versuche es erneut.',
+      companyAssociationFailed: 'Bewerbung gespeichert, aber die Verknüpfung für {company} ist fehlgeschlagen.',
+      companyAssociationFailedMultiple: 'Bewerbungen gespeichert, aber die Verknüpfung für {count} Firmen ist fehlgeschlagen.',
+      retryCompanyAssociation: 'Erneut verknüpfen',
+      retryingCompanyAssociation: 'Verknüpfe...',
+      dismissNotice: 'Ausblenden',
       viewSwitch: {
         label: 'Ansicht',
         board: 'Board',

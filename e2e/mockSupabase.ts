@@ -1,5 +1,6 @@
 import { Page } from '@playwright/test';
 import { formatLocalDate } from '../src/lib/date';
+import { normalizeCompanyName } from '../src/lib/companyMonogram';
 
 export function rangeHeaders(total: number, offset = 0, size = total) {
     const range = size ? `${offset}-${offset + size - 1}` : '*';
@@ -65,7 +66,12 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         offsets: [] as number[],
         failAt: -1,
         failJobs: false,
+        failAddJob: false,
         failRounds: false,
+        failCompanies: false,
+        failAssociateCount: 0,
+        postJobsCount: 0,
+        associateCalls: [] as Record<string, unknown>[],
         jobs: [
             {
                 id: initialJobId,
@@ -82,6 +88,8 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 link: null,
             },
         ],
+        companies: [] as Record<string, any>[],
+        jobCompanies: [] as Record<string, any>[],
         rounds: [] as Record<string, unknown>[],
         events: [
             {
@@ -100,9 +108,14 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             interview_rounds: 0,
             application_events: 0,
         },
+        companyGetCounts: {
+            companies: 0,
+            job_companies: 0,
+        },
     };
 
     let nextIdCounter = 2;
+    let nextCompanyCounter = 1;
 
     await page.route('https://**/*', async route => {
         const request = route.request();
@@ -145,8 +158,13 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 return;
             }
             if (method === 'POST') {
+                state.postJobsCount++;
+                if (state.failAddJob) {
+                    await route.fulfill({ status: 500, json: { message: 'Job insert failed' } });
+                    return;
+                }
                 const payload = request.postDataJSON();
-                const id = `00000000-0000-4000-8000-00000000010${nextIdCounter++}`;
+                const id = `00000000-0000-4000-8000-${String(100 + nextIdCounter++).padStart(12, '0')}`;
                 const created = {
                     ...payload,
                     id,
@@ -155,7 +173,7 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 state.jobs = [created, ...state.jobs];
                 // Mirror Postgres AFTER INSERT trigger on jobs
                 state.events.push({
-                    id: `00000000-0000-4000-8000-00000000020${nextIdCounter++}`,
+                    id: `00000000-0000-4000-8000-${String(200 + nextIdCounter++).padStart(12, '0')}`,
                     job_id: id,
                     user_id: activeUser.id,
                     from_status: null,
@@ -200,9 +218,199 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 const idParam = url.searchParams.get('id');
                 const targetId = idParam?.replace(/^eq\./, '');
                 state.jobs = state.jobs.filter(job => job.id !== targetId);
+                // Cascade delete only the association row; retain the Company.
+                state.jobCompanies = state.jobCompanies.filter(assoc => assoc.job_id !== targetId);
                 await route.fulfill({ status: 204 });
                 return;
             }
+        }
+
+        if (url.pathname === '/rest/v1/companies' && method === 'GET') {
+            state.companyGetCounts.companies++;
+            if (state.failCompanies) {
+                await route.fulfill({ status: 500, json: { message: 'Companies fetch failed' } });
+                return;
+            }
+            const userIdParam = url.searchParams.get('user_id');
+            const filtered = userIdParam?.startsWith('eq.')
+                ? state.companies.filter((company) => company.user_id === userIdParam.slice(3))
+                : state.companies;
+            await respond(filtered);
+            return;
+        }
+
+        if (url.pathname === '/rest/v1/job_companies' && method === 'GET') {
+            state.companyGetCounts.job_companies++;
+            if (state.failCompanies) {
+                await route.fulfill({ status: 500, json: { message: 'Job companies fetch failed' } });
+                return;
+            }
+            const userIdParam = url.searchParams.get('user_id');
+            const filtered = userIdParam?.startsWith('eq.')
+                ? state.jobCompanies.filter((assoc) => assoc.user_id === userIdParam.slice(3))
+                : state.jobCompanies;
+            await respond(filtered);
+            return;
+        }
+
+        if (url.pathname === '/rest/v1/rpc/associate_job_company' && method === 'POST') {
+            const payload = (request.postDataJSON() ?? {}) as Record<string, any>;
+            state.associateCalls.push(payload);
+            if (state.failAssociateCount > 0) {
+                state.failAssociateCount--;
+                await route.fulfill({ status: 500, json: { message: 'Temporary association failure' } });
+                return;
+            }
+
+            const job = state.jobs.find((candidate) => candidate.id === payload.p_job_id && candidate.user_id === activeUser.id);
+            if (!job) {
+                await route.fulfill({ status: 404, json: { message: 'job_not_found' } });
+                return;
+            }
+
+            const jobNorm = normalizeCompanyName(job.company);
+            const expectedNorm = normalizeCompanyName(String(payload.p_expected_company_name ?? ''));
+            if (!jobNorm || !expectedNorm) {
+                await route.fulfill({ status: 400, json: { message: 'empty_company_name' } });
+                return;
+            }
+            if (jobNorm !== expectedNorm) {
+                await route.fulfill({ status: 409, json: { message: 'expected_name_mismatch' } });
+                return;
+            }
+
+            const mode = payload.p_mode ?? 'automatic';
+            const nowIso = new Date().toISOString();
+            const existingAssoc = state.jobCompanies.find((assoc) => assoc.job_id === job.id && assoc.user_id === activeUser.id);
+
+            let company: Record<string, any> | undefined;
+            let createdCompany = false;
+            let needsReview = false;
+            let associationSource = 'automatic';
+
+            if (mode === 'automatic' && existingAssoc && existingAssoc.normalized_company_name_snapshot === jobNorm) {
+                company = state.companies.find((c) => c.id === existingAssoc.company_id && c.user_id === activeUser.id);
+                if (company) {
+                    await route.fulfill({
+                        contentType: 'application/json',
+                        body: JSON.stringify([{
+                            job_id: existingAssoc.job_id,
+                            company_id: company.id,
+                            company_display_name: company.display_name,
+                            company_normalized_name: company.normalized_name,
+                            company_website_domain: company.website_domain,
+                            company_domain_provenance: company.domain_provenance,
+                            company_logo_mode: company.logo_mode,
+                            company_review_state: company.review_state,
+                            company_revision: company.revision,
+                            association_source: existingAssoc.association_source,
+                            normalized_company_name_snapshot: existingAssoc.normalized_company_name_snapshot,
+                            needs_review: existingAssoc.needs_review,
+                            domain_hint: existingAssoc.domain_hint,
+                            association_revision: existingAssoc.revision,
+                            created_company: false,
+                        }]),
+                    });
+                    return;
+                }
+            }
+
+            if (mode === 'select') {
+                company = state.companies.find((c) => c.id === payload.p_selected_company_id && c.user_id === activeUser.id);
+                if (!company) {
+                    await route.fulfill({ status: 404, json: { message: 'company_not_found' } });
+                    return;
+                }
+                associationSource = 'explicit';
+            } else if (mode === 'separate') {
+                company = {
+                    id: `00000000-0000-4000-8000-${String(300 + nextCompanyCounter++).padStart(12, '0')}`,
+                    user_id: activeUser.id,
+                    display_name: job.company.trim().replace(/\s+/g, ' '),
+                    normalized_name: jobNorm,
+                    website_domain: null,
+                    domain_provenance: null,
+                    logo_mode: 'automatic',
+                    review_state: 'none',
+                    revision: 1,
+                    created_at: nowIso,
+                    updated_at: nowIso,
+                };
+                state.companies.push(company);
+                createdCompany = true;
+                associationSource = 'separated';
+            } else {
+                const nameMatches = state.companies.filter((c) => c.user_id === activeUser.id && c.normalized_name === jobNorm);
+                if (nameMatches.length === 1 && nameMatches[0].review_state !== 'conflict') {
+                    company = nameMatches[0];
+                } else {
+                    const isConflict = nameMatches.length > 1 || (nameMatches.length === 1 && nameMatches[0].review_state === 'conflict');
+                    company = {
+                        id: `00000000-0000-4000-8000-${String(300 + nextCompanyCounter++).padStart(12, '0')}`,
+                        user_id: activeUser.id,
+                        display_name: job.company.trim().replace(/\s+/g, ' '),
+                        normalized_name: jobNorm,
+                        website_domain: null,
+                        domain_provenance: null,
+                        logo_mode: 'automatic',
+                        review_state: isConflict ? 'conflict' : 'none',
+                        revision: 1,
+                        created_at: nowIso,
+                        updated_at: nowIso,
+                    };
+                    state.companies.push(company);
+                    createdCompany = true;
+                    needsReview = isConflict;
+                }
+            }
+
+            let assoc: Record<string, any>;
+            if (existingAssoc) {
+                existingAssoc.company_id = company.id;
+                existingAssoc.normalized_company_name_snapshot = jobNorm;
+                existingAssoc.association_source = associationSource;
+                existingAssoc.needs_review = needsReview;
+                existingAssoc.domain_hint = payload.p_domain_hint ?? null;
+                existingAssoc.revision += 1;
+                existingAssoc.updated_at = nowIso;
+                assoc = existingAssoc;
+            } else {
+                assoc = {
+                    job_id: job.id,
+                    user_id: activeUser.id,
+                    company_id: company.id,
+                    normalized_company_name_snapshot: jobNorm,
+                    association_source: associationSource,
+                    needs_review: needsReview,
+                    domain_hint: payload.p_domain_hint ?? null,
+                    revision: 1,
+                    created_at: nowIso,
+                    updated_at: nowIso,
+                };
+                state.jobCompanies.push(assoc);
+            }
+
+            await route.fulfill({
+                contentType: 'application/json',
+                body: JSON.stringify([{
+                    job_id: assoc.job_id,
+                    company_id: company.id,
+                    company_display_name: company.display_name,
+                    company_normalized_name: company.normalized_name,
+                    company_website_domain: company.website_domain,
+                    company_domain_provenance: company.domain_provenance,
+                    company_logo_mode: company.logo_mode,
+                    company_review_state: company.review_state,
+                    company_revision: company.revision,
+                    association_source: assoc.association_source,
+                    normalized_company_name_snapshot: assoc.normalized_company_name_snapshot,
+                    needs_review: assoc.needs_review,
+                    domain_hint: assoc.domain_hint,
+                    association_revision: assoc.revision,
+                    created_company: createdCompany,
+                }]),
+            });
+            return;
         }
 
         if (url.pathname === '/rest/v1/interview_rounds' && method === 'GET') {

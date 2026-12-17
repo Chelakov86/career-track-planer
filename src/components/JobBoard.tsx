@@ -1,8 +1,15 @@
 import React, { useState, useRef, useLayoutEffect, useEffect, useMemo, useCallback } from 'react';
-import { JobApplication, ApplicationStatus, Language } from '../types';
+import {
+  JobApplication,
+  ApplicationStatus,
+  Language,
+  AssociateJobCompanyParams,
+  AssociateJobCompanyResult,
+  ResolvedJobCompany,
+} from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
-import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle } from 'lucide-react';
+import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
 import { JobCard } from './JobCard';
 import { JobModal } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
@@ -13,6 +20,7 @@ import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
+import { normalizeCompanyName } from '../lib/companyMonogram';
 
 // Debounce hook for search
 function useDebounce<T>(value: T, delay: number): T {
@@ -69,20 +77,43 @@ const readBoardState = (): Partial<BoardPersistState> => {
   }
 };
 
+interface PendingAssociationRetry {
+  jobId: string;
+  expectedCompanyName: string;
+  retrying: boolean;
+}
+
 interface JobBoardProps {
   jobs: JobApplication[];
   userId?: string;
-  onAddJob: (job: JobApplication) => Promise<void>;
-  onEditJob: (job: JobApplication) => Promise<void>;
+  onAddJob: (job: JobApplication) => Promise<JobApplication>;
+  onEditJob: (job: JobApplication) => Promise<JobApplication>;
   onUpdateStatus: (id: string, status: ApplicationStatus) => Promise<void>;
   onDeleteJob: (id: string) => Promise<void>;
   onRefetchJobs?: () => void | Promise<void>;
+  resolveCompanyForJob?: (job: JobApplication) => ResolvedJobCompany;
+  onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
+  onJobDeleted?: (jobId: string) => void;
   language: Language;
   loading?: boolean;
   loadFailed?: boolean;
 }
 
-export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEditJob, onUpdateStatus, onDeleteJob, onRefetchJobs, language, loading, loadFailed = false }) => {
+export const JobBoard: React.FC<JobBoardProps> = ({
+  jobs,
+  userId,
+  onAddJob,
+  onEditJob,
+  onUpdateStatus,
+  onDeleteJob,
+  onRefetchJobs,
+  resolveCompanyForJob,
+  onAssociateJobCompany,
+  onJobDeleted,
+  language,
+  loading,
+  loadFailed = false,
+}) => {
   const restoredBoardState = useRef(readBoardState());
   const hasRestoredMobileOpen = useRef((restoredBoardState.current.mobileOpenStatuses?.length ?? 0) > 0);
 
@@ -201,6 +232,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
     actionLabel?: string;
     onAction?: () => void;
   } | null>(null);
+  const [pendingAssociationRetries, setPendingAssociationRetries] = useState<Record<string, PendingAssociationRetry>>({});
+  const associationAttempts = useRef(new Map<string, symbol>());
+  const activeUserIdRef = useRef<string | undefined>(userId);
+  activeUserIdRef.current = userId;
 
   useEffect(() => {
     if (!toast) return;
@@ -210,6 +245,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
 
   useEffect(() => {
     setViewMode(readBoardViewMode(userId));
+    associationAttempts.current.clear();
+    setPendingAssociationRetries({});
   }, [userId]);
 
   const handleSelectViewMode = useCallback((nextMode: BoardViewMode) => {
@@ -414,19 +451,73 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
     );
   };
 
+  const associateSavedJob = useCallback(async (jobId: string, expectedCompanyName: string) => {
+    if (!onAssociateJobCompany || !normalizeCompanyName(expectedCompanyName)) {
+      return;
+    }
+
+    const ownerId = activeUserIdRef.current;
+    const attempt = Symbol();
+    associationAttempts.current.set(jobId, attempt);
+    const isCurrent = () => activeUserIdRef.current === ownerId && associationAttempts.current.get(jobId) === attempt;
+    setPendingAssociationRetries((prev) => {
+      if (!(jobId in prev)) return prev;
+      return {
+        ...prev,
+        [jobId]: { jobId, expectedCompanyName, retrying: true },
+      };
+    });
+
+    try {
+      await onAssociateJobCompany({ jobId, expectedCompanyName });
+      if (!isCurrent()) return;
+      setPendingAssociationRetries((prev) => {
+        if (!(jobId in prev)) return prev;
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    } catch {
+      if (!isCurrent()) return;
+      setPendingAssociationRetries((prev) => ({
+        ...prev,
+        [jobId]: { jobId, expectedCompanyName, retrying: false },
+      }));
+    } finally {
+      if (isCurrent()) associationAttempts.current.delete(jobId);
+    }
+  }, [onAssociateJobCompany]);
+
+  const handleRetryPendingAssociations = useCallback(() => {
+    const entries = (Object.values(pendingAssociationRetries) as PendingAssociationRetry[])
+      .filter((entry) => !entry.retrying);
+    entries.forEach((entry) => {
+      void associateSavedJob(entry.jobId, entry.expectedCompanyName);
+    });
+  }, [pendingAssociationRetries, associateSavedJob]);
+
   const handleSaveJob = async (data: Partial<JobApplication>) => {
     const today = formatLocalDate();
 
     try {
       if (data.id) {
+        const previousCompany = jobs.find((candidate) => candidate.id === data.id)?.company;
         // Edit existing
-        await onEditJob({
+        const savedJob = await onEditJob({
           ...data,
           lastUpdated: today,
           // Preserve link field - convert empty string to undefined for optional field
           link: data.link && data.link.trim() ? data.link.trim() : undefined
         } as JobApplication);
         await onRefetchJobs?.();
+        setShowModal(false);
+
+        const employerChanged =
+          previousCompany === undefined ||
+          normalizeCompanyName(previousCompany) !== normalizeCompanyName(savedJob.company);
+        if (employerChanged || pendingAssociationRetries[savedJob.id]) {
+          void associateSavedJob(savedJob.id, savedJob.company);
+        }
       } else {
         // Create new
         const job: JobApplication = {
@@ -442,10 +533,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
           // Preserve link field - convert empty string to undefined for optional field
           link: data.link && data.link.trim() ? data.link.trim() : undefined
         };
-        await onAddJob(job);
+        const savedJob = await onAddJob(job);
         await onRefetchJobs?.();
+        setShowModal(false);
+        void associateSavedJob(savedJob.id, savedJob.company);
       }
-      setShowModal(false);
     } catch {
       setToast({ kind: 'error', text: t.board.errorSave });
     }
@@ -453,11 +545,20 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
 
   const confirmDelete = async () => {
     if (!jobToDelete) return;
+    const deletedJobId = jobToDelete.id;
     const where = jobToDelete.company
       ? `${jobToDelete.company}: ${t.board.deleted}`
       : t.board.deleted;
     try {
-      await onDeleteJob(jobToDelete.id);
+      await onDeleteJob(deletedJobId);
+      associationAttempts.current.delete(deletedJobId);
+      setPendingAssociationRetries((prev) => {
+        if (!(deletedJobId in prev)) return prev;
+        const next = { ...prev };
+        delete next[deletedJobId];
+        return next;
+      });
+      onJobDeleted?.(deletedJobId);
       setJobToDelete(null);
       setToast({ kind: 'info', text: where });
     } catch {
@@ -1183,10 +1284,12 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
         >
           {(() => {
             const job = jobs.find(j => j.id === draggedItemId);
+            const resolvedCompany = job ? resolveCompanyForJob?.(job)?.company ?? null : null;
             return job ? (
               <JobCard
                 job={job}
                 language={language}
+                companyIdentity={resolvedCompany}
                 currentTime={currentTime}
                 isGhost={true}
                 onEdit={openEditModal}
@@ -1695,6 +1798,50 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
         </div>
       </div>
 
+      {/* Recoverable failed company association banner */}
+      {(() => {
+        const pendingEntries = Object.values(pendingAssociationRetries) as PendingAssociationRetry[];
+        if (pendingEntries.length === 0) return null;
+        const anyRetrying = pendingEntries.some((entry) => entry.retrying);
+        const message =
+          pendingEntries.length === 1
+            ? t.board.companyAssociationFailed.replace('{company}', pendingEntries[0].expectedCompanyName)
+            : t.board.companyAssociationFailedMultiple.replace('{count}', String(pendingEntries.length));
+        return (
+          <div
+            role="alert"
+            data-testid="company-association-retry-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-950 dark:text-amber-100 shrink-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{message}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="company-association-retry-button"
+                disabled={anyRetrying}
+                onClick={handleRetryPendingAssociations}
+                className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-8 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${anyRetrying ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{anyRetrying ? t.board.retryingCompanyAssociation : t.board.retryCompanyAssociation}</span>
+              </button>
+              <button
+                type="button"
+                disabled={anyRetrying}
+                onClick={() => setPendingAssociationRetries({})}
+                aria-label={t.board.dismissNotice}
+                className="min-w-[44px] min-h-[44px] sm:min-w-8 sm:min-h-8 inline-flex items-center justify-center rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Mobile stage navigation is provided by the accordion headers below. */}
 
       {/* Mobile Filters Sheet */}
@@ -1879,11 +2026,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
                     </div>
                   ) : (
                     <>
-                      {jobsToRender.map(job => (
+                      {jobsToRender.map(job => {
+                        const resolvedCompany = resolveCompanyForJob?.(job)?.company ?? null;
+                        return (
                         <JobCard
                           key={job.id}
                           job={job}
                           language={language}
+                          companyIdentity={resolvedCompany}
                           currentTime={currentTime}
                           draggedItemId={draggedItemId}
                           onView={openViewModal}
@@ -1904,7 +2054,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({ jobs, userId, onAddJob, onEd
                           onTouchMove={handleTouchMove}
                           onTouchEnd={handleTouchEnd}
                         />
-                      ))}
+                        );
+                      })}
                       {jobsByStatus[status].length > pageSize && (
                         <div className="space-y-2 pt-1">
                           <p className="text-xs text-gray-500 dark:text-gray-400">
