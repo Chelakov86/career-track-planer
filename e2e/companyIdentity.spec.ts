@@ -1942,4 +1942,167 @@ test.describe('Company selection, website corrections, separation and review res
     await expect(page.getByTestId('company-identity-save-error')).toHaveText(DE.modal.companyIdentity.conflictError);
     expect(flaggedRecord.website_domain).toBe('concurrent-win.com');
   });
+
+  test('guards un-refreshed relinks at RPC boundary, clears stale domain hints, counts stale confirm accurately, and keeps revision guard across separate toggle', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    const today = state.jobs[0].date_added;
+    const acmeId = state.companies[0].id;
+    state.companies[0].website_domain = 'acme.com';
+    state.companies[0].domain_provenance = 'user_confirmed';
+
+    const otherCompanyId = '00000000-0000-4000-8000-000000000370';
+    const staleCompanyId = '00000000-0000-4000-8000-000000000371';
+    const staleJobId = '00000000-0000-4000-8000-000000000171';
+    state.companies.push(
+      {
+        id: otherCompanyId,
+        user_id: state.userId,
+        display_name: 'Other Co',
+        normalized_name: 'other co',
+        website_domain: 'other.com',
+        domain_provenance: 'user_confirmed',
+        logo_mode: 'automatic',
+        review_state: 'none',
+        revision: 1,
+        created_at: `${today}T09:00:00Z`,
+        updated_at: `${today}T09:00:00Z`,
+      },
+      {
+        id: staleCompanyId,
+        user_id: state.userId,
+        display_name: 'Old Name GmbH',
+        normalized_name: 'old name gmbh',
+        website_domain: 'oldname.de',
+        domain_provenance: 'user_confirmed',
+        logo_mode: 'automatic',
+        review_state: 'none',
+        revision: 1,
+        created_at: `${today}T09:01:00Z`,
+        updated_at: `${today}T09:01:00Z`,
+      }
+    );
+    state.jobs.push({
+      id: staleJobId,
+      user_id: state.userId,
+      company: 'Renamed Brand',
+      position: 'Stale Link Engineer',
+      location: 'Berlin',
+      status: 'RESEARCH',
+      date_added: today,
+      last_updated: today,
+      updated_at: `${today}T10:00:00Z`,
+      notes: '',
+      salary: null,
+      link: null,
+    });
+    state.jobCompanies.push({
+      job_id: staleJobId,
+      user_id: state.userId,
+      company_id: staleCompanyId,
+      normalized_company_name_snapshot: 'old name gmbh',
+      association_source: 'explicit',
+      needs_review: true,
+      domain_hint: null,
+      revision: 2,
+      created_at: `${today}T10:00:00Z`,
+      updated_at: `${today}T10:00:00Z`,
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('Stale Link Engineer').first()).toBeVisible({ timeout: 10000 });
+
+    // 1. Stale needs_review link (isStale: true) -> clicking Confirm must show single-application
+    //    affected count (NOT double-counted 2) and reviewResolvedNotice!
+    const staleCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Stale Link Engineer' }).first();
+    await staleCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('review-confirm-current-button').click();
+    await expect(page.getByTestId('company-identity-summary')).toContainText(DE.modal.companyIdentity.affectedSingle);
+    await expect(page.getByTestId('company-scope-notice')).toHaveText(
+      DE.modal.companyIdentity.reviewResolvedNotice.replace('{company}', 'Old Name GmbH')
+    );
+    await page.getByRole('button', { name: DE.board.cancel }).click();
+    await page.getByRole('dialog', { name: DE.modal.discardTitle }).getByRole('button', { name: DE.modal.discard }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+
+    // 2. Un-refreshed concurrent relink: another tab relinks Acme job to Other Co WITHOUT any
+    //    visibilitychange refresh in this tab. Saving an identity-only website edit must fail at
+    //    update_company_website with association_revision_conflict and leave Acme untouched!
+    const acmeCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Frontend Engineer' }).first();
+    await acmeCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('acme-stale-tab.com');
+
+    // Server relinks jobCompanies[0] away from acmeId -> otherCompanyId while acmeId.revision stays 1.
+    state.jobCompanies[0].company_id = otherCompanyId;
+    state.jobCompanies[0].revision = 2;
+
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByTestId('company-identity-save-error')).toHaveText(DE.modal.companyIdentity.conflictError);
+    expect(state.companies.find((c) => c.id === acmeId)?.website_domain).toBe('acme.com');
+    expect(state.companies.find((c) => c.id === otherCompanyId)?.website_domain).toBe('other.com');
+    await page.getByRole('button', { name: DE.board.cancel }).click();
+    await page.getByRole('dialog', { name: DE.modal.discardTitle }).getByRole('button', { name: DE.modal.discard }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+
+    // 3. Toggling Separate ON and back OFF preserves the captured revision guard against a
+    //    concurrent edit + tab-return refresh.
+    await acmeCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('other-draft.com');
+
+    // Concurrent edit bumps Other Co revision 1 -> 2 and tab-return refreshes the modal.
+    const otherRecord = state.companies.find((c) => c.id === otherCompanyId)!;
+    otherRecord.website_domain = 'other-concurrent.com';
+    otherRecord.revision = 2;
+    const prevGets = state.companyGetCounts.companies;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => state.companyGetCounts.companies).toBeGreaterThan(prevGets);
+
+    // Toggle Separate ON then immediately back OFF -> captured rev 1 must still trigger conflict!
+    await page.getByTestId('separate-company-button').click();
+    await page.getByTestId('separate-company-button').click();
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByTestId('company-identity-save-error')).toHaveText(DE.modal.companyIdentity.conflictError);
+    expect(otherRecord.website_domain).toBe('other-concurrent.com');
+    await page.getByRole('button', { name: DE.board.cancel }).click();
+    await page.getByRole('dialog', { name: DE.modal.discardTitle }).getByRole('button', { name: DE.modal.discard }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+
+    // 4. Create job with website -> clear website -> create second same-name job with a new
+    //    website: stale domain_hint is cleared so both jobs reuse one Company cleanly!
+    await page.getByRole('button', { name: DE.board.addJob }).first().click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Pulse');
+    await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Pulse Role 1');
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('pulse.com');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+
+    const pulseCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Pulse Role 1' }).first();
+    await pulseCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+
+    await page.getByRole('button', { name: DE.board.addJob }).first().click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Pulse');
+    await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Pulse Role 2');
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('pulse.io');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+
+    const pulseCompanies = state.companies.filter((c) => c.normalized_name === 'pulse');
+    expect(pulseCompanies).toHaveLength(1);
+    expect(pulseCompanies[0].website_domain).toBe('pulse.io');
+  });
 });

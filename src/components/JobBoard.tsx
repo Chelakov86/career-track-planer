@@ -565,7 +565,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     const message = error instanceof Error ? error.message : String(error ?? '');
     return (
       message.includes('company_revision_conflict') ||
-      message.includes('association_revision_conflict')
+      message.includes('association_revision_conflict') ||
+      message.includes('company_not_found')
     );
   };
 
@@ -743,10 +744,15 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               (desiredDomain === null || currentCompanyProvenance === 'user_confirmed');
 
             if (!alreadyMatchesConfirmed) {
+              const websiteAssociationRevision = assocResult
+                ? assocResult.association.revision
+                : (identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null);
               await onUpdateCompanyWebsite({
                 companyId: targetCompanyId,
                 websiteDomain: desiredDomain,
                 expectedRevision: targetCompanyRevision,
+                jobId: job.id,
+                expectedAssociationRevision: websiteAssociationRevision,
                 expectedOwnerId: ownerId,
               });
               if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;

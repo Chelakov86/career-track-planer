@@ -484,6 +484,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         p_company_id: params.companyId,
         p_website_domain: params.websiteDomain ?? null,
         p_expected_revision: params.expectedRevision,
+        p_job_id: params.jobId ?? null,
+        p_expected_association_revision: params.expectedAssociationRevision ?? null,
       });
 
       if (error) {
@@ -519,6 +521,19 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             ...prev,
             [updated.id]: { ...updated, createdAt: existing?.createdAt ?? updated.createdAt },
           };
+        });
+        setAssociationsByJobId((prev) => {
+          let changed = false;
+          const next: Record<string, JobCompanyAssociation> = {};
+          for (const [jobId, assoc] of Object.entries<JobCompanyAssociation>(prev)) {
+            if (assoc.companyId === updated.id && assoc.domainHint !== null) {
+              changed = true;
+              next[jobId] = { ...assoc, domainHint: null };
+            } else {
+              next[jobId] = assoc;
+            }
+          }
+          return changed ? next : prev;
         });
       }
 

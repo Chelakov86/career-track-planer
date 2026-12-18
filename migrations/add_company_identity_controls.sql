@@ -987,13 +987,23 @@ REVOKE ALL ON FUNCTION public.is_valid_company_website_domain(TEXT) FROM PUBLIC,
 GRANT EXECUTE ON FUNCTION public.is_valid_company_website_domain(TEXT) TO authenticated, service_role;
 
 -- 3. Revision-guarded, owner-scoped RPC to set or clear a Company's confirmed
---    website domain. Never renames the Company and never touches public.jobs.
---    Invalidates cached provider artwork when an automatic-mode Company's
---    domain changes, while preserving uploaded or generated preferences.
+--    website domain. Optionally verifies the calling Job Application's link
+--    (company_id, needs_review = FALSE, and association revision) under the
+--    same owner advisory lock so un-refreshed tabs cannot mutate an old
+--    Company after a concurrent relink, separation, or review flag. Clears
+--    pending job_companies.domain_hint values for the updated Company without
+--    bumping association revisions, never renames the Company, and never
+--    touches public.jobs. Invalidates cached provider artwork when an
+--    automatic-mode Company's domain changes, while preserving uploaded or
+--    generated preferences.
+DROP FUNCTION IF EXISTS public.update_company_website(UUID, TEXT, INTEGER);
+
 CREATE OR REPLACE FUNCTION public.update_company_website(
   p_company_id UUID,
   p_website_domain TEXT,
-  p_expected_revision INTEGER
+  p_expected_revision INTEGER,
+  p_job_id UUID DEFAULT NULL,
+  p_expected_association_revision INTEGER DEFAULT NULL
 )
 RETURNS TABLE (
   id UUID,
@@ -1015,6 +1025,7 @@ DECLARE
   v_user_id UUID;
   v_domain TEXT;
   v_company public.companies%ROWTYPE;
+  v_assoc public.job_companies%ROWTYPE;
   v_next_provenance TEXT;
   v_domain_changed BOOLEAN;
   v_clear_provider_logo BOOLEAN;
@@ -1053,6 +1064,27 @@ BEGIN
     RAISE EXCEPTION 'company_not_found' USING ERRCODE = 'P0002';
   END IF;
 
+  IF p_job_id IS NOT NULL OR p_expected_association_revision IS NOT NULL THEN
+    IF p_job_id IS NULL THEN
+      RAISE EXCEPTION 'association_revision_conflict' USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT jc.*
+    INTO v_assoc
+    FROM public.job_companies AS jc
+    WHERE jc.job_id = p_job_id
+      AND jc.user_id = v_user_id
+    FOR UPDATE;
+
+    IF NOT FOUND
+       OR v_assoc.company_id <> v_company.id
+       OR v_assoc.needs_review
+       OR (p_expected_association_revision IS NOT NULL
+           AND v_assoc.revision <> p_expected_association_revision) THEN
+      RAISE EXCEPTION 'association_revision_conflict' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
   IF v_company.revision <> p_expected_revision THEN
     RAISE EXCEPTION 'company_revision_conflict' USING ERRCODE = 'P0001';
   END IF;
@@ -1060,6 +1092,14 @@ BEGIN
   v_next_provenance := CASE WHEN v_domain IS NOT NULL THEN 'user_confirmed' ELSE NULL END;
   v_domain_changed := v_company.website_domain IS DISTINCT FROM v_domain;
   v_clear_provider_logo := v_domain_changed AND v_company.logo_mode = 'automatic';
+
+  -- Clear pending domain hints on links to this Company once the user
+  -- explicitly confirms or clears its website, without bumping link revisions.
+  UPDATE public.job_companies AS jc
+  SET domain_hint = NULL
+  WHERE jc.user_id = v_user_id
+    AND jc.company_id = v_company.id
+    AND jc.domain_hint IS NOT NULL;
 
   IF NOT v_domain_changed
      AND v_company.domain_provenance IS NOT DISTINCT FROM v_next_provenance
@@ -1108,8 +1148,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER) TO authenticated;
+REVOKE ALL ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER, UUID, INTEGER) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER, UUID, INTEGER) TO authenticated;
 
 -- 4. Update the shared owner-scoped matcher to:
 --    a) enforce is_valid_company_website_domain on domain hints,
@@ -1686,5 +1726,5 @@ COMMENT ON TABLE public.icann_public_suffix_rules IS
   'Server-only ICANN Public Suffix List rules for database-boundary employer website validation';
 COMMENT ON FUNCTION public.is_valid_company_website_domain(TEXT) IS
   'Validates normalized ASCII lowercase employer domains against the ICANN Public Suffix List and rejects bare public suffixes, IPs, local hosts, and shared hiring platforms';
-COMMENT ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER) IS
-  'Owner-scoped, revision-guarded RPC to set or clear a Company confirmed website without mutating display_name or public.jobs';
+COMMENT ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER, UUID, INTEGER) IS
+  'Owner-scoped, revision- and link-guarded RPC to set or clear a Company confirmed website without mutating display_name or public.jobs';

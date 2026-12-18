@@ -453,8 +453,7 @@ export const TRANSLATIONS = {
         conflictError: "This employer was updated elsewhere. Review the latest details and save again.",
         reviewRequiredBeforeWebsite: "Confirm, select, or separate the employer before saving a website for this application.",
         saveIdentityError: "Application saved, but updating company details failed. Please try saving again.",
-        saveIdentityOnlyError: "Could not update company details. Please try again.",
-        linkedEmployerLabel: "Linked employer"
+        saveIdentityOnlyError: "Could not update company details. Please try again."
       }
     },
     calendarImport: {
@@ -970,8 +969,7 @@ export const TRANSLATIONS = {
         conflictError: "Dieser Arbeitgeber wurde inzwischen anderweitig aktualisiert. Prüfe die aktuellen Angaben und speichere erneut.",
         reviewRequiredBeforeWebsite: "Bitte bestätige, wähle oder trenne zuerst den Arbeitgeber, bevor du eine Website für diese Bewerbung speicherst.",
         saveIdentityError: "Bewerbung gespeichert, aber das Aktualisieren der Firmendaten ist fehlgeschlagen. Bitte speichere erneut.",
-        saveIdentityOnlyError: "Firmendaten konnten nicht aktualisiert werden. Bitte versuche es erneut.",
-        linkedEmployerLabel: "Verknüpfter Arbeitgeber"
+        saveIdentityOnlyError: "Firmendaten konnten nicht aktualisiert werden. Bitte versuche es erneut."
       }
     },
     calendarImport: {

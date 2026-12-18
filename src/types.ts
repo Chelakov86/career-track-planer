@@ -121,6 +121,8 @@ export interface UpdateCompanyWebsiteParams {
   companyId: string;
   websiteDomain: string | null;
   expectedRevision: number;
+  jobId?: string | null;
+  expectedAssociationRevision?: number | null;
   expectedOwnerId?: string;
 }
 

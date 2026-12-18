@@ -108,6 +108,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const initialCompany = resolvedCompany?.company ?? null;
     const initialAssociation = resolvedCompany?.association ?? null;
     const initialCompanyId = initialCompany?.id ?? null;
+    const linkedCompanyId = initialCompanyId ?? initialAssociation?.companyId ?? null;
     const initialWebsiteDomain = initialCompany?.websiteDomain ?? '';
     const hasNeedsReview = Boolean(
         baselineJob.id &&
@@ -294,7 +295,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const companySelectionChanged = Boolean(
         separateCompany ||
         confirmCurrentReview ||
-        (selectedCompanyId !== null && selectedCompanyId !== initialCompanyId)
+        (selectedCompanyId !== null && (selectedCompanyId !== linkedCompanyId || hasNeedsReview))
     );
 
     // Interview Rounds persist independently of the application form.
@@ -460,14 +461,17 @@ export const JobModal: React.FC<JobModalProps> = ({
     const handleToggleSeparate = useCallback(() => {
         setIdentitySaveError(null);
         setWebsiteError(null);
-        setStagedWebsiteTarget(null);
         if (!separateCompany) {
             setSeparateCompany(true);
+            if (selectedCompanyId && selectedCompanyId !== linkedCompanyId) {
+                setStagedWebsiteTarget(null);
+            }
             setSelectedCompanyId(null);
             setConfirmCurrentReview(false);
             if (!websiteTouchedByUser || websiteInput.trim() === initialWebsiteDomain) {
                 setWebsiteInput('');
                 setWebsiteTouchedByUser(false);
+                setStagedWebsiteTarget(null);
             }
         } else {
             setSeparateCompany(false);
@@ -475,7 +479,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 setWebsiteInput(initialWebsiteDomain);
             }
         }
-    }, [separateCompany, websiteTouchedByUser, websiteInput, initialWebsiteDomain]);
+    }, [separateCompany, selectedCompanyId, linkedCompanyId, websiteTouchedByUser, websiteInput, initialWebsiteDomain]);
 
     const reviewCurrentCompany =
         initialCompany ?? (initialAssociation ? companiesById[initialAssociation.companyId] ?? null : null);
@@ -517,27 +521,27 @@ export const JobModal: React.FC<JobModalProps> = ({
         return companies
             .filter(
                 (candidate) =>
-                    candidate.id !== initialCompanyId &&
+                    candidate.id !== linkedCompanyId &&
                     candidate.normalizedName === normalizedFormCompany &&
                     candidate.reviewState !== 'conflict'
             )
             .sort((a, b) => (companyUsageCounts[b.id] ?? 0) - (companyUsageCounts[a.id] ?? 0));
-    }, [hasNeedsReview, companies, initialCompanyId, normalizedFormCompany, companyUsageCounts]);
+    }, [hasNeedsReview, companies, linkedCompanyId, normalizedFormCompany, companyUsageCounts]);
 
     const effectiveAffectedCount = useMemo(() => {
         if (separateCompany) return 1;
         if (selectedCompany) {
             const existingCount = companyUsageCounts[selectedCompany.id] ?? 0;
-            const alreadyLinkedHere = baselineJob.id && initialCompanyId === selectedCompany.id;
+            const alreadyLinkedHere = Boolean(baselineJob.id && linkedCompanyId === selectedCompany.id);
             return alreadyLinkedHere ? Math.max(1, existingCount) : existingCount + 1;
         }
         if (effectiveTargetCompany) {
             const existingCount = companyUsageCounts[effectiveTargetCompany.id] ?? 0;
-            const alreadyLinkedHere = baselineJob.id && initialCompanyId === effectiveTargetCompany.id;
+            const alreadyLinkedHere = Boolean(baselineJob.id && linkedCompanyId === effectiveTargetCompany.id);
             return alreadyLinkedHere ? Math.max(1, existingCount) : existingCount + 1;
         }
         return 1;
-    }, [separateCompany, selectedCompany, companyUsageCounts, baselineJob.id, initialCompanyId, effectiveTargetCompany]);
+    }, [separateCompany, selectedCompany, companyUsageCounts, baselineJob.id, linkedCompanyId, effectiveTargetCompany]);
 
     const canOfferSeparate = Boolean(
         !saving &&
@@ -753,10 +757,19 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (separateCompany) {
             return ci.scopeSeparateCompany;
         }
-        if (confirmCurrentReview && initialCompany) {
-            return ci.reviewResolvedNotice.replace('{company}', initialCompany.displayName);
+        if (
+            (confirmCurrentReview || (hasNeedsReview && selectedCompany?.id === linkedCompanyId)) &&
+            reviewCurrentCompany
+        ) {
+            const base = ci.reviewResolvedNotice.replace('{company}', reviewCurrentCompany.displayName);
+            if (websiteChanged && effectiveAffectedCount > 1) {
+                return `${base} ${ci.scopeSharedWebsite
+                    .replace('{count}', String(effectiveAffectedCount))
+                    .replace('{company}', reviewCurrentCompany.displayName)}`;
+            }
+            return base;
         }
-        if (selectedCompany && selectedCompany.id !== initialCompanyId) {
+        if (selectedCompany && selectedCompany.id !== linkedCompanyId) {
             const base = ci.scopeSelectCompany.replace('{company}', selectedCompany.displayName);
             if (websiteChanged && effectiveAffectedCount > 1) {
                 return `${base} ${ci.scopeSharedWebsite
@@ -791,9 +804,11 @@ export const JobModal: React.FC<JobModalProps> = ({
     }, [
         separateCompany,
         confirmCurrentReview,
+        hasNeedsReview,
+        reviewCurrentCompany,
         initialCompany,
         selectedCompany,
-        initialCompanyId,
+        linkedCompanyId,
         websiteChanged,
         effectiveAffectedCount,
         isExistingUnchangedLink,

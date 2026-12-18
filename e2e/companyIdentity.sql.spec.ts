@@ -527,8 +527,8 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       anon_psl_select: boolean;
     }>(`
       SELECT
-        has_function_privilege('authenticated', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS auth_exec,
-        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS anon_exec,
+        has_function_privilege('authenticated', 'public.update_company_website(uuid, text, integer, uuid, integer)', 'EXECUTE') AS auth_exec,
+        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer, uuid, integer)', 'EXECUTE') AS anon_exec,
         has_table_privilege('authenticated', 'public.icann_public_suffix_rules', 'SELECT') AS auth_psl_select,
         has_table_privilege('anon', 'public.icann_public_suffix_rules', 'SELECT') AS anon_psl_select
     `)).rows[0];
@@ -814,6 +814,76 @@ test('Company identity controls migration (#118) guards shared domains by owner/
         [novaUkJob.id, nova2.company_id, nova2.association_revision, nova2.company_revision]
       )
     ).rejects.toThrow(/company_revision_conflict/);
+
+    // 6d. Confirming then clearing a website clears stale job_companies.domain_hint
+    //     (without bumping association revision) so a later same-name job with a
+    //     new domain_hint reuses the Company cleanly instead of spawning a conflict.
+    const clearHintJobs = (await db.query<{ id: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Pulse', 'Pulse Role 1'),
+        ($1, 'Pulse', 'Pulse Role 2')
+      RETURNING id
+    `, [ownerA])).rows;
+    const [pulseJob1, pulseJob2] = clearHintJobs;
+
+    const pulse1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'automatic', NULL, 'pulse.com', NULL)`,
+      [pulseJob1.id]
+    )).rows[0];
+    const pulseConfirmed = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'pulse.com', $2, $3, $4)`,
+      [pulse1.company_id, pulse1.company_revision, pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    const pulseCleared = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, NULL, $2, $3, $4)`,
+      [pulse1.company_id, pulseConfirmed.revision, pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    expect(pulseCleared.website_domain).toBeNull();
+    const pulse1AssocAfterClear = (await db.query<{ domain_hint: string | null; revision: number }>(
+      `SELECT domain_hint, revision FROM public.job_companies WHERE job_id = $1`,
+      [pulseJob1.id]
+    )).rows[0];
+    expect(pulse1AssocAfterClear).toEqual({
+      domain_hint: null,
+      revision: pulse1.association_revision,
+    });
+
+    const pulse2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'automatic', NULL, 'pulse.io', NULL)`,
+      [pulseJob2.id]
+    )).rows[0];
+    expect(pulse2.company_id).toBe(pulse1.company_id);
+    expect(pulse2.needs_review).toBe(false);
+
+    // 6e. update_company_website with p_job_id rejects un-refreshed concurrent relink/separation
+    //     or needs_review even when the old Company's revision did not change.
+    const pulseSeparated = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'separate', NULL, NULL, $2)`,
+      [pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    expect(pulseSeparated.company_id).not.toBe(pulse1.company_id);
+
+    // Old Company pulse1.company_id is STILL at pulseCleared.revision, but pulseJob1 moved to pulseSeparated!
+    await expect(
+      db.query(
+        `SELECT * FROM public.update_company_website($1, 'stale-relink.io', $2, $3, $4)`,
+        [pulse1.company_id, pulseCleared.revision, pulseJob1.id, pulse1.association_revision]
+      )
+    ).rejects.toThrow(/association_revision_conflict/);
+    const pulse1AfterRejectedWrite = (await db.query<{ website_domain: string | null }>(
+      `SELECT website_domain FROM public.companies WHERE id = $1`,
+      [pulse1.company_id]
+    )).rows[0];
+    expect(pulse1AfterRejectedWrite.website_domain).toBeNull();
+
+    // Also reject when the link is flagged needs_review = TRUE (e.g. concurrent rename of explicit link).
+    await db.query(`UPDATE public.job_companies SET needs_review = TRUE WHERE job_id = $1`, [pulseJob1.id]);
+    await expect(
+      db.query(
+        `SELECT * FROM public.update_company_website($1, 'flagged-write.io', $2, $3, $4)`,
+        [pulseSeparated.company_id, pulseSeparated.company_revision, pulseJob1.id, pulseSeparated.association_revision]
+      )
+    ).rejects.toThrow(/association_revision_conflict/);
 
     // 7. Cross-account denial: Owner B cannot update Owner A's Company or select it.
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerB]);
