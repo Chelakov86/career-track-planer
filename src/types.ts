@@ -130,8 +130,11 @@ export interface JobCompanyIdentitySubmission {
   selectedCompanyId?: string | null;
   websiteDomain?: string | null;
   websiteChanged: boolean;
-  expectedAssociationRevision?: number | null;
+  matchingDomainHint?: string | null;
+  expectedWebsiteTargetCompanyId?: string | null;
   expectedCompanyRevision?: number | null;
+  expectedCompanyWasConflict?: boolean;
+  expectedAssociationRevision?: number | null;
 }
 
 export interface ApplicationEvent {

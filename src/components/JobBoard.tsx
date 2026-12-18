@@ -589,6 +589,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
 
       const currentResolved = resolveCompanyForJob?.(job) ?? null;
+      const previousCompanyId =
+        currentResolved?.association?.companyId ?? currentResolved?.company?.id ?? null;
       const needsAssociationCall = Boolean(
         onAssociateJobCompany &&
         (
@@ -607,46 +609,111 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         identity.expectedCompanyRevision ?? currentResolved?.company?.revision ?? null;
       let currentCompanyDomain: string | null = currentResolved?.company?.websiteDomain ?? null;
       let currentCompanyProvenance = currentResolved?.company?.domainProvenance ?? null;
+      let assocResult: AssociateJobCompanyResult | null = null;
 
       try {
         if (needsAssociationCall && onAssociateJobCompany) {
-          const assocResult = await onAssociateJobCompany({
+          assocResult = await onAssociateJobCompany({
             jobId: job.id,
             expectedCompanyName: job.company,
             expectedOwnerId: ownerId,
             mode: identity.mode,
             selectedCompanyId: identity.mode === 'select' ? (identity.selectedCompanyId ?? null) : null,
-            domainHint: identity.mode === 'automatic' ? (identity.websiteDomain ?? null) : null,
+            domainHint:
+              identity.mode === 'automatic'
+                ? (identity.matchingDomainHint ?? (identity.websiteChanged ? (identity.websiteDomain ?? null) : null))
+                : null,
             expectedAssociationRevision:
               identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null,
           });
           if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
           targetCompanyId = assocResult.company.id;
-          targetCompanyRevision = assocResult.company.revision;
           currentCompanyDomain = assocResult.company.websiteDomain ?? null;
           currentCompanyProvenance = assocResult.company.domainProvenance ?? null;
+
+          // Preserve the captured revision when editing an existing Company so
+          // a concurrent edit cannot be silently overwritten via the association
+          // response. Only newly created Companies (or an expected +1 bump from
+          // clearing conflict on select) advance from the captured revision.
+          if (identity.mode === 'separate' || assocResult.createdCompany) {
+            targetCompanyRevision = assocResult.company.revision;
+          } else if (
+            identity.expectedCompanyRevision != null &&
+            identity.expectedWebsiteTargetCompanyId === assocResult.company.id
+          ) {
+            targetCompanyRevision =
+              identity.mode === 'select' &&
+              identity.expectedCompanyWasConflict &&
+              assocResult.company.reviewState === 'none'
+                ? identity.expectedCompanyRevision + 1
+                : identity.expectedCompanyRevision;
+          } else {
+            targetCompanyRevision = identity.expectedCompanyRevision ?? assocResult.company.revision;
+          }
           clearPendingAssociationRetry(job.id);
         }
 
-        if (
-          identity.websiteChanged &&
-          onUpdateCompanyWebsite &&
-          targetCompanyId &&
-          targetCompanyRevision !== null
-        ) {
-          const desiredDomain = identity.websiteDomain ?? null;
-          const alreadyMatchesConfirmed =
-            currentCompanyDomain === desiredDomain &&
-            (desiredDomain === null || currentCompanyProvenance === 'user_confirmed');
+        if (identity.websiteChanged && onUpdateCompanyWebsite) {
+          // Verify separation actually moved this application to a fresh Company
+          // before mutating its website.
+          if (
+            identity.mode === 'separate' &&
+            assocResult &&
+            (!assocResult.createdCompany ||
+              (previousCompanyId !== null && assocResult.company.id === previousCompanyId))
+          ) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              errorMessage: t.modal.companyIdentity.conflictError,
+            };
+          }
 
-          if (!alreadyMatchesConfirmed) {
-            await onUpdateCompanyWebsite({
-              companyId: targetCompanyId,
-              websiteDomain: desiredDomain,
-              expectedRevision: targetCompanyRevision,
-              expectedOwnerId: ownerId,
-            });
-            if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+          // Never apply a staged website edit to a preserved/flagged link or a
+          // Company other than the one the form showed.
+          const returnedNeedsReview = Boolean(
+            assocResult &&
+            (assocResult.association.needsReview || assocResult.company.reviewState === 'conflict')
+          );
+          const mismatchedExpectedCompany = Boolean(
+            assocResult &&
+            identity.mode !== 'separate' &&
+            (
+              (identity.expectedWebsiteTargetCompanyId &&
+                assocResult.company.id !== identity.expectedWebsiteTargetCompanyId) ||
+              (!identity.expectedWebsiteTargetCompanyId &&
+                !assocResult.createdCompany &&
+                assocResult.company.normalizedName !== normalizeCompanyName(job.company))
+            )
+          );
+
+          if (returnedNeedsReview || mismatchedExpectedCompany) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              errorMessage: t.modal.companyIdentity.reviewRequiredBeforeWebsite,
+            };
+          }
+
+          if (targetCompanyId && targetCompanyRevision !== null) {
+            const desiredDomain = identity.websiteDomain ?? null;
+            const alreadyMatchesConfirmed =
+              currentCompanyDomain === desiredDomain &&
+              (desiredDomain === null || currentCompanyProvenance === 'user_confirmed');
+
+            if (!alreadyMatchesConfirmed) {
+              await onUpdateCompanyWebsite({
+                companyId: targetCompanyId,
+                websiteDomain: desiredDomain,
+                expectedRevision: targetCompanyRevision,
+                expectedOwnerId: ownerId,
+              });
+              if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+            }
           }
         }
 
@@ -662,6 +729,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return {
           keepOpen: true,
           savedJob: job,
+          resetStagedRevision: isConflict,
           errorMessage: isConflict
             ? t.modal.companyIdentity.conflictError
             : isIdentityOnly
@@ -714,7 +782,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
 
         const hasExplicitIdentityStep = Boolean(
-          identity && (identity.companyIdentityDirty || identity.mode !== 'automatic' || identity.websiteChanged)
+          identity &&
+            (identity.companyIdentityDirty ||
+              identity.mode !== 'automatic' ||
+              identity.websiteChanged ||
+              Boolean(identity.matchingDomainHint))
         );
         if (hasExplicitIdentityStep && identity) {
           setFormData(savedJob);
@@ -750,7 +822,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
 
         const hasExplicitIdentityStep = Boolean(
-          identity && (identity.mode !== 'automatic' || identity.websiteChanged)
+          identity &&
+            (identity.mode !== 'automatic' ||
+              identity.websiteChanged ||
+              Boolean(identity.matchingDomainHint))
         );
         if (hasExplicitIdentityStep && identity) {
           setFormData(savedJob);

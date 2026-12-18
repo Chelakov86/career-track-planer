@@ -1538,4 +1538,273 @@ test.describe('Company selection, website corrections, separation and review res
     await expect(page.getByRole('dialog')).toBeHidden();
     expect(stripeRecord.website_domain).toBe('stripe.dev');
   });
+
+  test('adding a free-text job with collapsed website never clears the matched employer website, and free-text domain disambiguates homonyms', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    const today = state.jobs[0].date_added;
+    // Give existing Acme Corp a confirmed website and seed two Mercury Companies.
+    state.companies[0].website_domain = 'acme.com';
+    state.companies[0].domain_provenance = 'user_confirmed';
+
+    const mercuryUsId = '00000000-0000-4000-8000-000000000331';
+    const mercuryUkId = '00000000-0000-4000-8000-000000000332';
+    state.companies.push(
+      {
+        id: mercuryUsId,
+        user_id: state.userId,
+        display_name: 'Mercury',
+        normalized_name: 'mercury',
+        website_domain: 'mercury.com',
+        domain_provenance: 'user_confirmed',
+        logo_mode: 'automatic',
+        review_state: 'none',
+        revision: 1,
+        created_at: `${today}T09:00:00Z`,
+        updated_at: `${today}T09:00:00Z`,
+      },
+      {
+        id: mercuryUkId,
+        user_id: state.userId,
+        display_name: 'Mercury',
+        normalized_name: 'mercury',
+        website_domain: 'mercury.co.uk',
+        domain_provenance: 'user_confirmed',
+        logo_mode: 'automatic',
+        review_state: 'none',
+        revision: 1,
+        created_at: `${today}T09:01:00Z`,
+        updated_at: `${today}T09:01:00Z`,
+      }
+    );
+
+    await page.goto('/');
+    await expect(page.getByText('Acme Corp').first()).toBeVisible({ timeout: 10000 });
+
+    // 1. Free-text add "Acme Corp" with website section untouched -> must NOT clear acme.com!
+    await addJobViaModal(page, 'Acme Corp', 'Site Reliability Engineer');
+    const acmeJob2 = state.jobs.find((j) => j.position === 'Site Reliability Engineer');
+    await expect.poll(() => state.jobCompanies.find((a) => a.job_id === acmeJob2?.id)?.company_id).toBe(state.companies[0].id);
+    expect(state.companies[0].website_domain).toBe('acme.com');
+    expect(state.updateWebsiteCalls).toHaveLength(0);
+
+    // 2. Free-text add "Mercury" + "mercury.co.uk" -> passes domain hint and matches mercuryUkId cleanly without creating a 3rd conflict Company.
+    await page.getByRole('button', { name: DE.board.addJob }).first().click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Mercury');
+    await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('UK Platform Engineer');
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('mercury.co.uk');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+
+    const mercuryNewJob = state.jobs.find((j) => j.position === 'UK Platform Engineer');
+    const mercuryNewAssoc = state.jobCompanies.find((a) => a.job_id === mercuryNewJob?.id);
+    expect(mercuryNewAssoc?.company_id).toBe(mercuryUkId);
+    expect(mercuryNewAssoc?.needs_review).toBe(false);
+    expect(state.companies.filter((c) => c.normalized_name === 'mercury')).toHaveLength(2);
+  });
+
+  test('renaming an explicitly linked application refuses to overwrite the previous employer website, and second separation isolates siblings', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    const today = state.jobs[0].date_added;
+    // Initial Acme job has an explicit link with acme.com.
+    state.companies[0].website_domain = 'acme.com';
+    state.companies[0].domain_provenance = 'user_confirmed';
+    state.jobCompanies[0].association_source = 'explicit';
+
+    // Seed a previously separated Company shared by two siblings (Job S1 has association_source='separated').
+    const sharedSepCompanyId = '00000000-0000-4000-8000-000000000340';
+    state.companies.push({
+      id: sharedSepCompanyId,
+      user_id: state.userId,
+      display_name: 'Orbit',
+      normalized_name: 'orbit',
+      website_domain: 'orbit-us.com',
+      domain_provenance: 'user_confirmed',
+      logo_mode: 'automatic',
+      review_state: 'none',
+      revision: 1,
+      created_at: `${today}T09:00:00Z`,
+      updated_at: `${today}T09:00:00Z`,
+    });
+    const sepJob1 = '00000000-0000-4000-8000-000000000141';
+    const sepJob2 = '00000000-0000-4000-8000-000000000142';
+    state.jobs.push(
+      {
+        id: sepJob1,
+        user_id: state.userId,
+        company: 'Orbit',
+        position: 'Orbit EU Role',
+        location: 'Berlin',
+        status: 'RESEARCH',
+        date_added: today,
+        last_updated: today,
+        updated_at: `${today}T10:00:00Z`,
+        notes: '',
+        salary: null,
+        link: null,
+      },
+      {
+        id: sepJob2,
+        user_id: state.userId,
+        company: 'Orbit',
+        position: 'Orbit US Role',
+        location: 'Austin',
+        status: 'RESEARCH',
+        date_added: today,
+        last_updated: today,
+        updated_at: `${today}T10:01:00Z`,
+        notes: '',
+        salary: null,
+        link: null,
+      }
+    );
+    state.jobCompanies.push(
+      {
+        job_id: sepJob1,
+        user_id: state.userId,
+        company_id: sharedSepCompanyId,
+        normalized_company_name_snapshot: 'orbit',
+        association_source: 'separated',
+        needs_review: false,
+        domain_hint: null,
+        revision: 2,
+        created_at: `${today}T10:00:00Z`,
+        updated_at: `${today}T10:00:00Z`,
+      },
+      {
+        job_id: sepJob2,
+        user_id: state.userId,
+        company_id: sharedSepCompanyId,
+        normalized_company_name_snapshot: 'orbit',
+        association_source: 'automatic',
+        needs_review: false,
+        domain_hint: null,
+        revision: 1,
+        created_at: `${today}T10:01:00Z`,
+        updated_at: `${today}T10:01:00Z`,
+      }
+    );
+
+    await page.goto('/');
+    await expect(page.getByText('Orbit EU Role').first()).toBeVisible({ timeout: 10000 });
+
+    // 1. Rename explicitly-linked Acme job to Beta and enter beta.com -> Acme's acme.com must NOT be overwritten!
+    const acmeCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Frontend Engineer' }).first();
+    await acmeCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Beta');
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('beta.com');
+    await page.getByRole('button', { name: DE.board.save }).click();
+
+    await expect(page.getByTestId('company-identity-save-error')).toHaveText(
+      DE.modal.companyIdentity.reviewRequiredBeforeWebsite
+    );
+    expect(state.companies[0].website_domain).toBe('acme.com');
+    expect(state.updateWebsiteCalls).toHaveLength(0);
+
+    // Now click Separate inside the open modal and save -> creates Beta with beta.com without touching Acme!
+    await page.getByTestId('separate-company-button').click();
+    await page.getByTestId('company-website-input').fill('beta.com');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+    expect(state.companies[0].website_domain).toBe('acme.com');
+    const betaAssoc = state.jobCompanies.find((a) => a.job_id === state.jobs[0].id);
+    expect(betaAssoc?.company_id).not.toBe(state.companies[0].id);
+    expect(state.companies.find((c) => c.id === betaAssoc?.company_id)?.website_domain).toBe('beta.com');
+
+    // 2. Separate Orbit EU Role a second time and assign orbit-eu.de -> Orbit US Role keeps orbit-us.com!
+    const orbitEuCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Orbit EU Role' }).first();
+    await orbitEuCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('separate-company-button').click();
+    await page.getByTestId('company-website-input').fill('orbit-eu.de');
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByRole('dialog')).toBeHidden({ timeout: 10000 });
+
+    const orbitEuAssoc = state.jobCompanies.find((a) => a.job_id === sepJob1);
+    const orbitUsAssoc = state.jobCompanies.find((a) => a.job_id === sepJob2);
+    expect(orbitEuAssoc?.company_id).not.toBe(sharedSepCompanyId);
+    expect(orbitUsAssoc?.company_id).toBe(sharedSepCompanyId);
+    expect(state.companies.find((c) => c.id === sharedSepCompanyId)?.website_domain).toBe('orbit-us.com');
+    expect(state.companies.find((c) => c.id === orbitEuAssoc?.company_id)?.website_domain).toBe('orbit-eu.de');
+  });
+
+  test('tab-return refresh and select-plus-website save preserve captured revision guard against concurrent edits', async ({ page }) => {
+    const state = await setupMockSupabase(page);
+    const today = state.jobs[0].date_added;
+    state.companies[0].website_domain = 'acme.com';
+    state.companies[0].domain_provenance = 'user_confirmed';
+
+    const otherCompanyId = '00000000-0000-4000-8000-000000000350';
+    state.companies.push({
+      id: otherCompanyId,
+      user_id: state.userId,
+      display_name: 'Linear',
+      normalized_name: 'linear',
+      website_domain: 'linear.app',
+      domain_provenance: 'user_confirmed',
+      logo_mode: 'automatic',
+      review_state: 'none',
+      revision: 1,
+      created_at: `${today}T09:00:00Z`,
+      updated_at: `${today}T09:00:00Z`,
+    });
+
+    await page.goto('/');
+    await expect(page.getByText('Acme Corp').first()).toBeVisible({ timeout: 10000 });
+
+    // 1. Stage a website edit on Acme (rev 1), then simulate concurrent edit + tab-return visibility refresh (rev 2).
+    const acmeCard = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Frontend Engineer' }).first();
+    await acmeCard.getByRole('button', { name: DE.board.viewDetails }).click();
+    await page.getByRole('button', { name: DE.board.edit, exact: true }).click();
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('acme-draft.de');
+
+    // Concurrent edit bumps server revision to 2 and tab-return fetches the refreshed company.
+    state.companies[0].website_domain = 'acme-concurrent.com';
+    state.companies[0].revision = 2;
+    const prevGets = state.companyGetCounts.companies;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => state.companyGetCounts.companies).toBeGreaterThan(prevGets);
+
+    // Saving must STILL send captured expectedRevision = 1 and fail with conflict instead of overwriting acme-concurrent.com!
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByTestId('company-identity-save-error')).toHaveText(DE.modal.companyIdentity.conflictError);
+    expect(state.companies[0].website_domain).toBe('acme-concurrent.com');
+    expect(state.updateWebsiteCalls[state.updateWebsiteCalls.length - 1]).toMatchObject({
+      p_company_id: state.companies[0].id,
+      p_expected_revision: 1,
+    });
+
+    // Discard modal cleanly.
+    await page.getByRole('button', { name: DE.board.cancel }).click();
+    await page.getByRole('dialog', { name: DE.modal.discardTitle }).getByRole('button', { name: DE.modal.discard }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+
+    // 2. Select saved Company Linear (seen at rev 1) + edit its website while server concurrently bumps Linear to rev 2.
+    await page.getByRole('button', { name: DE.board.addJob }).first().click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.company, exact: true }).fill('Lin');
+    await page.getByTestId(`company-suggestion-${otherCompanyId}`).click();
+    await page.getByRole('textbox', { name: DE.board.placeholders.position, exact: true }).fill('Design Engineer');
+    await page.getByTestId('company-identity-toggle').click();
+    await page.getByTestId('company-website-input').fill('linear.dev');
+
+    // Concurrent edit on server before Save!
+    const linearRecord = state.companies.find((c) => c.id === otherCompanyId)!;
+    linearRecord.website_domain = 'linear-concurrent.app';
+    linearRecord.revision = 2;
+
+    await page.getByRole('button', { name: DE.board.save }).click();
+    await expect(page.getByTestId('company-identity-save-error')).toHaveText(DE.modal.companyIdentity.conflictError);
+    expect(linearRecord.website_domain).toBe('linear-concurrent.app');
+    expect(state.updateWebsiteCalls[state.updateWebsiteCalls.length - 1]).toMatchObject({
+      p_company_id: otherCompanyId,
+      p_expected_revision: 1,
+    });
+  });
 });

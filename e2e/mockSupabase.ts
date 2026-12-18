@@ -327,10 +327,26 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 return;
             }
 
-            const mode = payload.p_mode ?? 'automatic';
+            let mode = payload.p_mode ?? 'automatic';
             const nowIso = new Date().toISOString();
             const existingAssoc = state.jobCompanies.find((assoc) => assoc.job_id === job.id && assoc.user_id === activeUser.id);
+            const existingCompanyLinkCount = existingAssoc
+                ? state.jobCompanies.filter((a) => a.user_id === activeUser.id && a.company_id === existingAssoc.company_id).length
+                : 0;
+            const requestedDomainHint = payload.p_domain_hint ? String(payload.p_domain_hint).trim().toLowerCase() : null;
+
             if (
+                mode === 'separate' &&
+                existingAssoc &&
+                existingAssoc.association_source === 'separated' &&
+                existingAssoc.normalized_company_name_snapshot === jobNorm &&
+                (existingAssoc.domain_hint ?? null) === requestedDomainHint &&
+                ((payload.p_expected_association_revision != null &&
+                    payload.p_expected_association_revision === existingAssoc.revision - 1) ||
+                    (payload.p_expected_association_revision == null && existingCompanyLinkCount === 1))
+            ) {
+                mode = 'automatic';
+            } else if (
                 payload.p_expected_association_revision != null &&
                 (!existingAssoc || existingAssoc.revision !== payload.p_expected_association_revision)
             ) {

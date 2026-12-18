@@ -519,13 +519,25 @@ test('Company identity controls migration (#118) guards shared domains by owner/
     await db.exec(controlsMigration);
     await db.exec(controlsMigration);
 
-    // Verify least-privilege grants on update_company_website.
-    const grants = (await db.query<{ auth_exec: boolean; anon_exec: boolean }>(`
+    // Verify least-privilege grants on update_company_website and icann_public_suffix_rules.
+    const grants = (await db.query<{
+      auth_exec: boolean;
+      anon_exec: boolean;
+      auth_psl_select: boolean;
+      anon_psl_select: boolean;
+    }>(`
       SELECT
         has_function_privilege('authenticated', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS auth_exec,
-        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS anon_exec
+        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS anon_exec,
+        has_table_privilege('authenticated', 'public.icann_public_suffix_rules', 'SELECT') AS auth_psl_select,
+        has_table_privilege('anon', 'public.icann_public_suffix_rules', 'SELECT') AS anon_psl_select
     `)).rows[0];
-    expect(grants).toEqual({ auth_exec: true, anon_exec: false });
+    expect(grants).toEqual({
+      auth_exec: true,
+      anon_exec: false,
+      auth_psl_select: false,
+      anon_psl_select: false,
+    });
 
     // Seed jobs for Owner A.
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerA]);
@@ -570,8 +582,18 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       ])
     ).rejects.toThrow(/company_revision_conflict/);
 
-    // 3. Shared hiring hosts, local hosts, and IPs are rejected at DB boundary.
+    // 3. Bare public suffixes, non-ICANN/local/IP hosts, and shared hiring hosts
+    //    are all rejected at the DB boundary using the ICANN Public Suffix List.
     for (const badDomain of [
+      'co.uk',
+      'org.uk',
+      'com.au',
+      'co.jp',
+      'foo.ck',
+      'a.kawasaki.jp',
+      'foo.example',
+      'foo.invalid',
+      'foo.notarealtld',
       'linkedin.com',
       'de.linkedin.com',
       'boards.greenhouse.io',
@@ -590,6 +612,21 @@ test('Company identity controls migration (#118) guards shared domains by owner/
           updatedGoogle.revision,
         ])
       ).rejects.toThrow(/invalid_website_domain/);
+    }
+
+    // Valid multi-label ICANN domains and PSL exceptions pass DB validation.
+    for (const goodDomain of [
+      'example.co.uk',
+      'bar.foo.ck',
+      'www.ck',
+      'city.kawasaki.jp',
+      'xn--mnchen-3ya.de',
+    ]) {
+      const check = (await db.query<{ ok: boolean }>(
+        `SELECT public.is_valid_company_website_domain($1) AS ok`,
+        [goodDomain]
+      )).rows[0];
+      expect(check.ok, `DB should accept valid ICANN domain ${goodDomain}`).toBe(true);
     }
 
     // 4. Updating domain invalidates cached provider artwork in automatic mode,
@@ -686,6 +723,45 @@ test('Company identity controls migration (#118) guards shared domains by owner/
     expect(m3Resolved.needs_review).toBe(false);
     expect(m3Resolved.company_review_state).toBe('none');
     expect(m3Resolved.association_source).toBe('explicit');
+
+    // 6b. Fresh second separation after a sibling joins a previously separated Company
+    //     must create a new Company rather than being treated as a lost-response replay.
+    //     First verify true lost-response replay still works with pre-separation revision (rev - 1)
+    //     or NULL while exclusive (1 job).
+    const m2ReplayPreRev = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, $2)`,
+      [mercuryJob2.id, m2.association_revision - 1]
+    )).rows[0];
+    expect(m2ReplayPreRev.company_id).toBe(m2.company_id);
+    expect(m2ReplayPreRev.created_company).toBe(false);
+
+    const m2ReplayNullExclusive = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, NULL)`,
+      [mercuryJob2.id]
+    )).rows[0];
+    expect(m2ReplayNullExclusive.company_id).toBe(m2.company_id);
+    expect(m2ReplayNullExclusive.created_company).toBe(false);
+
+    // Now mercuryJob3 explicitly joins m2's previously separated Company (now 2 siblings share it).
+    await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'select', $2, NULL, $3)`,
+      [mercuryJob3.id, m2.company_id, m3Resolved.association_revision]
+    );
+
+    // Separating mercuryJob2 at its CURRENT revision must create a fresh Company and leave
+    // mercuryJob3 untouched on m2's Company.
+    const m2FreshSeparate = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, $2)`,
+      [mercuryJob2.id, m2.association_revision]
+    )).rows[0];
+    expect(m2FreshSeparate.created_company).toBe(true);
+    expect(m2FreshSeparate.company_id).not.toBe(m2.company_id);
+    expect(m2FreshSeparate.association_revision).toBe(m2.association_revision + 1);
+    const siblingAfterReseparate = (await db.query<{ company_id: string }>(
+      `SELECT company_id FROM public.job_companies WHERE job_id = $1`,
+      [mercuryJob3.id]
+    )).rows[0];
+    expect(siblingAfterReseparate.company_id).toBe(m2.company_id);
 
     // 7. Cross-account denial: Owner B cannot update Owner A's Company or select it.
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerB]);

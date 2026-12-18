@@ -42,6 +42,13 @@ export interface JobModalSaveResult {
     keepOpen?: boolean;
     errorMessage?: string;
     savedJob?: JobApplication;
+    resetStagedRevision?: boolean;
+}
+
+interface StagedWebsiteTarget {
+    companyId: string | null;
+    revision: number | null;
+    wasConflict: boolean;
 }
 
 interface JobModalProps {
@@ -112,6 +119,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [websiteError, setWebsiteError] = useState<CompanyWebsiteValidationError | null>(null);
     const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
     const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
+    const [stagedWebsiteTarget, setStagedWebsiteTarget] = useState<StagedWebsiteTarget | null>(null);
 
     const dialogRef = useRef<HTMLDivElement>(null);
     const discardRef = useRef<HTMLDialogElement>(null);
@@ -131,9 +139,21 @@ export const JobModal: React.FC<JobModalProps> = ({
     // Keep website input synced with refreshed server metadata when the user hasn't edited it.
     useEffect(() => {
         if (!websiteTouchedByUser && !selectedCompanyId && !separateCompany) {
-            setWebsiteInput(initialWebsiteDomain);
+            const isRenamed =
+                Boolean(baselineJob.id) &&
+                normalizeCompanyName((formData.company ?? '').trim()) !==
+                    normalizeCompanyName(baselineJob.company ?? '');
+            setWebsiteInput(isRenamed ? '' : initialWebsiteDomain);
         }
-    }, [initialWebsiteDomain, websiteTouchedByUser, selectedCompanyId, separateCompany]);
+    }, [
+        initialWebsiteDomain,
+        websiteTouchedByUser,
+        selectedCompanyId,
+        separateCompany,
+        baselineJob.id,
+        baselineJob.company,
+        formData.company,
+    ]);
 
     // Close suggestions on outside pointer interaction.
     useEffect(() => {
@@ -238,13 +258,32 @@ export const JobModal: React.FC<JobModalProps> = ({
                 ? initialWebsiteDomain
                 : (effectiveTargetCompany?.websiteDomain ?? '');
 
+    // Clearing an existing Company's website requires explicitly editing that
+    // Company (either an unchanged link on this job or an explicit saved
+    // selection). An untouched or blank field on a free-text new/renamed job
+    // never erases a predicted Company's saved website.
+    const canClearTargetWebsite = Boolean(isExistingUnchangedLink || selectedCompany);
+
     const websiteChanged = useMemo(() => {
+        if (!websiteTouchedByUser) return false;
         const trimmed = websiteInput.trim();
+        if (!trimmed && !canClearTargetWebsite) return false;
         if (!parsedWebsite.ok) {
             return trimmed !== websiteBaselineForComparison;
         }
         return (parsedWebsite.domain ?? '') !== websiteBaselineForComparison;
-    }, [websiteInput, parsedWebsite, websiteBaselineForComparison]);
+    }, [
+        websiteTouchedByUser,
+        websiteInput,
+        canClearTargetWebsite,
+        parsedWebsite,
+        websiteBaselineForComparison,
+    ]);
+
+    const suppliedMatchingDomainHint = useMemo(() => {
+        if (!websiteTouchedByUser || !parsedWebsite.ok || !parsedWebsite.domain) return null;
+        return parsedWebsite.domain;
+    }, [websiteTouchedByUser, parsedWebsite]);
 
     const companySelectionChanged = Boolean(
         separateCompany ||
@@ -260,7 +299,11 @@ export const JobModal: React.FC<JobModalProps> = ({
                 (key) => (formData[key] ?? '') !== (baselineJob[key] ?? '')
             ));
 
-    const companyIdentityDirty = mode === 'edit' && (companySelectionChanged || websiteChanged);
+    const companyIdentityDirty =
+        mode === 'edit' &&
+        (companySelectionChanged ||
+            websiteChanged ||
+            Boolean(suppliedMatchingDomainHint && !isExistingUnchangedLink));
     const dirty = jobFieldsDirty || companyIdentityDirty;
 
     const requestClose = useCallback(() => {
@@ -293,6 +336,11 @@ export const JobModal: React.FC<JobModalProps> = ({
         setConfirmCurrentReview(false);
         setWebsiteInput(company.websiteDomain ?? '');
         setWebsiteTouchedByUser(false);
+        setStagedWebsiteTarget({
+            companyId: company.id,
+            revision: company.revision,
+            wasConflict: company.reviewState === 'conflict',
+        });
         setWebsiteError(null);
         setIdentitySaveError(null);
         setSuggestionsOpen(false);
@@ -304,18 +352,28 @@ export const JobModal: React.FC<JobModalProps> = ({
             setFormData((prev) => ({ ...prev, company: nextValue }));
             setIdentitySaveError(null);
 
+            const nextNormalized = normalizeCompanyName(nextValue);
+
             if (selectedCompanyId) {
                 const chosen = companiesById[selectedCompanyId];
-                if (!chosen || normalizeCompanyName(nextValue) !== chosen.normalizedName) {
+                if (!chosen || nextNormalized !== chosen.normalizedName) {
                     setSelectedCompanyId(null);
                     setConfirmCurrentReview(false);
+                    setStagedWebsiteTarget(null);
                     if (!websiteTouchedByUser) {
                         const isBackToInitial =
                             Boolean(baselineJob.id) &&
-                            normalizeCompanyName(nextValue) === normalizedBaselineCompany;
+                            nextNormalized === normalizedBaselineCompany;
                         setWebsiteInput(isBackToInitial ? initialWebsiteDomain : '');
                     }
                 }
+            } else if (
+                stagedWebsiteTarget?.companyId &&
+                companiesById[stagedWebsiteTarget.companyId] &&
+                companiesById[stagedWebsiteTarget.companyId].normalizedName !== nextNormalized
+            ) {
+                // Switching the employer name invalidates any staged target on the old Company.
+                setStagedWebsiteTarget(null);
             }
 
             if (companies.length > 0) {
@@ -326,6 +384,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         [
             selectedCompanyId,
             companiesById,
+            stagedWebsiteTarget,
             websiteTouchedByUser,
             baselineJob.id,
             normalizedBaselineCompany,
@@ -394,6 +453,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const handleToggleSeparate = useCallback(() => {
         setIdentitySaveError(null);
         setWebsiteError(null);
+        setStagedWebsiteTarget(null);
         if (!separateCompany) {
             setSeparateCompany(true);
             setSelectedCompanyId(null);
@@ -410,13 +470,21 @@ export const JobModal: React.FC<JobModalProps> = ({
         }
     }, [separateCompany, websiteTouchedByUser, websiteInput, initialWebsiteDomain]);
 
+    const reviewCurrentCompany =
+        initialCompany ?? (initialAssociation ? companiesById[initialAssociation.companyId] ?? null : null);
+
     const handleConfirmCurrentCompany = useCallback(() => {
-        if (!initialCompany) return;
-        setSelectedCompanyId(initialCompany.id);
+        if (!reviewCurrentCompany) return;
+        setSelectedCompanyId(reviewCurrentCompany.id);
         setSeparateCompany(false);
         setConfirmCurrentReview(true);
+        setStagedWebsiteTarget({
+            companyId: reviewCurrentCompany.id,
+            revision: reviewCurrentCompany.revision,
+            wasConflict: reviewCurrentCompany.reviewState === 'conflict',
+        });
         setIdentitySaveError(null);
-    }, [initialCompany]);
+    }, [reviewCurrentCompany]);
 
     // Related saved companies sharing the entered confirmed domain (e.g., Google GmbH when typing Google Cloud + google.com)
     const relatedDomainCompanies = useMemo(() => {
@@ -467,7 +535,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         !saving &&
         normalizedFormCompany &&
         (
-            (baselineJob.id && (initialCompany !== null || separateCompany)) ||
+            (baselineJob.id && (initialCompany !== null || initialAssociation !== null || separateCompany)) ||
             (!baselineJob.id && (effectiveTargetCompany !== null || separateCompany))
         )
     );
@@ -491,6 +559,11 @@ export const JobModal: React.FC<JobModalProps> = ({
         setIdentitySaveError(null);
 
         // Determine association mode for this save.
+        const hasExplicitInitialLink = Boolean(
+            baselineJob.id &&
+            initialAssociation &&
+            initialAssociation.associationSource !== 'automatic'
+        );
         let effectiveMode: AssociateJobCompanyMode = 'automatic';
         let effectiveSelectedCompanyId: string | null = null;
         if (separateCompany) {
@@ -500,6 +573,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             effectiveSelectedCompanyId = selectedCompanyId;
         } else if (
             !isExistingUnchangedLink &&
+            !hasExplicitInitialLink &&
             websiteChanged &&
             websiteValidation.domain &&
             predictedAutoMatch.kind === 'separate_distinct'
@@ -509,14 +583,44 @@ export const JobModal: React.FC<JobModalProps> = ({
             effectiveMode = 'separate';
         }
 
-        const expectedCompanyRevision =
+        const liveTargetCompany =
             effectiveMode === 'separate'
                 ? null
                 : effectiveMode === 'select'
-                    ? (selectedCompany?.revision ?? null)
+                    ? selectedCompany
                     : isExistingUnchangedLink
-                        ? (initialCompany?.revision ?? null)
-                        : (effectiveTargetCompany?.revision ?? null);
+                        ? initialCompany
+                        : effectiveTargetCompany;
+
+        // Preserve the captured (companyId, revision) from when the user staged the edit
+        // so background tab-return refreshes cannot silently advance the expected revision.
+        const useCapturedTarget = Boolean(
+            effectiveMode !== 'separate' &&
+            stagedWebsiteTarget &&
+            stagedWebsiteTarget.companyId &&
+            (!liveTargetCompany || stagedWebsiteTarget.companyId === liveTargetCompany.id)
+        );
+
+        const expectedWebsiteTargetCompanyId =
+            effectiveMode === 'separate'
+                ? null
+                : useCapturedTarget
+                    ? stagedWebsiteTarget!.companyId
+                    : (liveTargetCompany?.id ?? null);
+
+        const expectedCompanyRevision =
+            effectiveMode === 'separate'
+                ? null
+                : useCapturedTarget
+                    ? stagedWebsiteTarget!.revision
+                    : (liveTargetCompany?.revision ?? null);
+
+        const expectedCompanyWasConflict =
+            effectiveMode === 'separate'
+                ? false
+                : useCapturedTarget
+                    ? stagedWebsiteTarget!.wasConflict
+                    : liveTargetCompany?.reviewState === 'conflict';
 
         const identitySubmission: JobCompanyIdentitySubmission = {
             jobFieldsDirty,
@@ -525,8 +629,11 @@ export const JobModal: React.FC<JobModalProps> = ({
             selectedCompanyId: effectiveSelectedCompanyId,
             websiteDomain: websiteValidation.domain,
             websiteChanged,
-            expectedAssociationRevision: initialAssociation?.revision ?? null,
+            matchingDomainHint: suppliedMatchingDomainHint,
+            expectedWebsiteTargetCompanyId,
             expectedCompanyRevision,
+            expectedCompanyWasConflict,
+            expectedAssociationRevision: initialAssociation?.revision ?? null,
         };
 
         setSaving(true);
@@ -539,6 +646,9 @@ export const JobModal: React.FC<JobModalProps> = ({
                 if (result.savedJob) {
                     setBaselineJob(result.savedJob);
                     setFormData(result.savedJob);
+                }
+                if (result.resetStagedRevision) {
+                    setStagedWebsiteTarget(null);
                 }
                 if (result.keepOpen) {
                     if (result.errorMessage) {
@@ -574,9 +684,9 @@ export const JobModal: React.FC<JobModalProps> = ({
           effectiveTargetCompany?.displayName ||
           trimmedCompany;
 
-    const effectiveDisplayWebsite = parsedWebsite.ok
-        ? parsedWebsite.domain
-        : effectiveTargetCompany?.websiteDomain ?? null;
+    const effectiveDisplayWebsite = websiteTouchedByUser
+        ? (parsedWebsite.ok ? parsedWebsite.domain : effectiveTargetCompany?.websiteDomain ?? null)
+        : (effectiveTargetCompany?.websiteDomain ?? null);
 
     const currentSourceLabel = useMemo(() => {
         if (hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany) {
@@ -871,7 +981,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     </div>
                                 )}
 
-                                {initialCompany && (
+                                {reviewCurrentCompany && (
                                     <button
                                         type="button"
                                         data-testid="review-confirm-current-button"
@@ -880,7 +990,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     >
                                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                         <span className="truncate">
-                                            {ci.reviewConfirmCurrent.replace('{company}', initialCompany.displayName)}
+                                            {ci.reviewConfirmCurrent.replace('{company}', reviewCurrentCompany.displayName)}
                                         </span>
                                     </button>
                                 )}
@@ -920,6 +1030,13 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 }`}
                                 value={websiteInput}
                                 onChange={(e) => {
+                                    if (!websiteTouchedByUser && !separateCompany && !stagedWebsiteTarget) {
+                                        setStagedWebsiteTarget({
+                                            companyId: effectiveTargetCompany?.id ?? null,
+                                            revision: effectiveTargetCompany?.revision ?? null,
+                                            wasConflict: effectiveTargetCompany?.reviewState === 'conflict',
+                                        });
+                                    }
                                     setWebsiteInput(e.target.value);
                                     setWebsiteTouchedByUser(true);
                                     setWebsiteError(null);
