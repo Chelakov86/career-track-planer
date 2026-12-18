@@ -107,6 +107,7 @@ export interface AssociateJobCompanyParams {
   selectedCompanyId?: string | null;
   domainHint?: string | null;
   expectedAssociationRevision?: number | null;
+  expectedCompanyRevision?: number | null;
 }
 
 export interface AssociateJobCompanyResult {

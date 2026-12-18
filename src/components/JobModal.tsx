@@ -16,6 +16,7 @@ import {
     Language,
     InterviewRound,
     Company,
+    JobCompanyAssociation,
     ResolvedJobCompany,
     JobCompanyIdentitySubmission,
     AssociateJobCompanyMode,
@@ -43,12 +44,17 @@ export interface JobModalSaveResult {
     errorMessage?: string;
     savedJob?: JobApplication;
     resetStagedRevision?: boolean;
+    completedAssociation?: {
+        company: Company;
+        association: JobCompanyAssociation;
+    };
 }
 
 interface StagedWebsiteTarget {
     companyId: string | null;
     revision: number | null;
     wasConflict: boolean;
+    associationRevision: number | null;
 }
 
 interface JobModalProps {
@@ -340,12 +346,13 @@ export const JobModal: React.FC<JobModalProps> = ({
             companyId: company.id,
             revision: company.revision,
             wasConflict: company.reviewState === 'conflict',
+            associationRevision: initialAssociation?.revision ?? null,
         });
         setWebsiteError(null);
         setIdentitySaveError(null);
         setSuggestionsOpen(false);
         setActiveSuggestionIndex(-1);
-    }, []);
+    }, [initialAssociation?.revision]);
 
     const handleCompanyInputChange = useCallback(
         (nextValue: string) => {
@@ -482,9 +489,10 @@ export const JobModal: React.FC<JobModalProps> = ({
             companyId: reviewCurrentCompany.id,
             revision: reviewCurrentCompany.revision,
             wasConflict: reviewCurrentCompany.reviewState === 'conflict',
+            associationRevision: initialAssociation?.revision ?? null,
         });
         setIdentitySaveError(null);
-    }, [reviewCurrentCompany]);
+    }, [reviewCurrentCompany, initialAssociation?.revision]);
 
     // Related saved companies sharing the entered confirmed domain (e.g., Google GmbH when typing Google Cloud + google.com)
     const relatedDomainCompanies = useMemo(() => {
@@ -592,13 +600,13 @@ export const JobModal: React.FC<JobModalProps> = ({
                         ? initialCompany
                         : effectiveTargetCompany;
 
-        // Preserve the captured (companyId, revision) from when the user staged the edit
-        // so background tab-return refreshes cannot silently advance the expected revision.
+        // Always preserve the captured (companyId, revision, associationRevision) from
+        // when the user staged the edit so a background refresh or concurrent relink to
+        // another Company cannot redirect or silently overwrite a different Company.
         const useCapturedTarget = Boolean(
             effectiveMode !== 'separate' &&
             stagedWebsiteTarget &&
-            stagedWebsiteTarget.companyId &&
-            (!liveTargetCompany || stagedWebsiteTarget.companyId === liveTargetCompany.id)
+            stagedWebsiteTarget.companyId
         );
 
         const expectedWebsiteTargetCompanyId =
@@ -622,6 +630,11 @@ export const JobModal: React.FC<JobModalProps> = ({
                     ? stagedWebsiteTarget!.wasConflict
                     : liveTargetCompany?.reviewState === 'conflict';
 
+        const expectedAssociationRevision =
+            useCapturedTarget && stagedWebsiteTarget!.associationRevision !== null
+                ? stagedWebsiteTarget!.associationRevision
+                : (initialAssociation?.revision ?? null);
+
         const identitySubmission: JobCompanyIdentitySubmission = {
             jobFieldsDirty,
             companyIdentityDirty,
@@ -633,7 +646,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             expectedWebsiteTargetCompanyId,
             expectedCompanyRevision,
             expectedCompanyWasConflict,
-            expectedAssociationRevision: initialAssociation?.revision ?? null,
+            expectedAssociationRevision,
         };
 
         setSaving(true);
@@ -647,7 +660,24 @@ export const JobModal: React.FC<JobModalProps> = ({
                     setBaselineJob(result.savedJob);
                     setFormData(result.savedJob);
                 }
-                if (result.resetStagedRevision) {
+                if (result.completedAssociation) {
+                    // The link/separation already committed; clear those flags so a
+                    // retry resumes only the failed website update against the
+                    // newly linked Company rather than separating a second time.
+                    setSeparateCompany(false);
+                    setSelectedCompanyId(null);
+                    setConfirmCurrentReview(false);
+                    setStagedWebsiteTarget(
+                        result.resetStagedRevision
+                            ? null
+                            : {
+                                  companyId: result.completedAssociation.company.id,
+                                  revision: result.completedAssociation.company.revision,
+                                  wasConflict: result.completedAssociation.company.reviewState === 'conflict',
+                                  associationRevision: result.completedAssociation.association.revision,
+                              }
+                    );
+                } else if (result.resetStagedRevision) {
                     setStagedWebsiteTarget(null);
                 }
                 if (result.keepOpen) {
@@ -1035,6 +1065,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                             companyId: effectiveTargetCompany?.id ?? null,
                                             revision: effectiveTargetCompany?.revision ?? null,
                                             wasConflict: effectiveTargetCompany?.reviewState === 'conflict',
+                                            associationRevision: initialAssociation?.revision ?? null,
                                         });
                                     }
                                     setWebsiteInput(e.target.value);

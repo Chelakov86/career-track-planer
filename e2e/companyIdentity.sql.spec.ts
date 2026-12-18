@@ -603,6 +603,8 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       'indeed.de',
       'localhost',
       'app.local',
+      'home.arpa',
+      'router.home.arpa',
       '127.0.0.1',
     ]) {
       await expect(
@@ -763,6 +765,56 @@ test('Company identity controls migration (#118) guards shared domains by owner/
     )).rows[0];
     expect(siblingAfterReseparate.company_id).toBe(m2.company_id);
 
+    // 6c. Pending domain hints on concurrent same-name saves prevent grouping
+    //     before either website is confirmed, and p_expected_company_revision
+    //     rejects confirming a conflict Company whose revision already advanced.
+    const concurrentJobs = (await db.query<{ id: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Nova', 'Nova US'),
+        ($1, 'Nova', 'Nova UK'),
+        ($1, 'Nova', 'Nova US 2')
+      RETURNING id
+    `, [ownerA])).rows;
+    const [novaUsJob, novaUkJob, novaUsJob2] = concurrentJobs;
+
+    const nova1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.com', NULL)`,
+      [novaUsJob.id]
+    )).rows[0];
+    expect(nova1.created_company).toBe(true);
+    expect(nova1.needs_review).toBe(false);
+
+    // Same domain_hint before confirmation still reuses nova1 cleanly.
+    const nova1Same = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.com', NULL)`,
+      [novaUsJob2.id]
+    )).rows[0];
+    expect(nova1Same.company_id).toBe(nova1.company_id);
+    expect(nova1Same.needs_review).toBe(false);
+
+    // Different domain_hint before confirmation must NOT reuse nova1!
+    const nova2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.co.uk', NULL)`,
+      [novaUkJob.id]
+    )).rows[0];
+    expect(nova2.company_id).not.toBe(nova1.company_id);
+    expect(nova2.needs_review).toBe(true);
+    expect(nova2.company_review_state).toBe('conflict');
+
+    // Another tab updates nova2's website first (clearing conflict and bumping revision 1 -> 2).
+    await db.query(`SELECT * FROM public.update_company_website($1, 'nova-concurrent.co.uk', $2)`, [
+      nova2.company_id,
+      nova2.company_revision,
+    ]);
+
+    // Selecting/confirming nova2 with stale p_expected_company_revision = 1 must raise company_revision_conflict!
+    await expect(
+      db.query(
+        `SELECT * FROM public.associate_job_company($1, 'Nova', 'select', $2, NULL, $3, $4)`,
+        [novaUkJob.id, nova2.company_id, nova2.association_revision, nova2.company_revision]
+      )
+    ).rejects.toThrow(/company_revision_conflict/);
+
     // 7. Cross-account denial: Owner B cannot update Owner A's Company or select it.
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerB]);
     const ownerBJob = (await db.query<{ id: string }>(
@@ -782,10 +834,10 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       ])
     ).rejects.toThrow(/company_not_found/);
 
-    // 8. Owner A's public.jobs and public.application_events are 100% untouched.
+    // 8. Owner A's initial public.jobs (and all public.application_events) are 100% untouched.
     const ownerAJobsAfter = (await db.query(
-      `SELECT * FROM public.jobs WHERE user_id = $1 ORDER BY id`,
-      [ownerA]
+      `SELECT * FROM public.jobs WHERE id = ANY($1::uuid[]) ORDER BY id`,
+      [seededJobs.map((j) => j.id)]
     )).rows;
     const eventsAfter = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
     expect(ownerAJobsAfter).toEqual(jobsSnapshotBefore);

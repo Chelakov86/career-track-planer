@@ -371,6 +371,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           p_selected_company_id: params.selectedCompanyId ?? null,
           p_domain_hint: params.domainHint ?? null,
           p_expected_association_revision: params.expectedAssociationRevision ?? null,
+          p_expected_company_revision: params.expectedCompanyRevision ?? null,
         });
 
         if (error) {

@@ -907,6 +907,26 @@ BEGIN
     RETURN FALSE;
   END IF;
 
+  -- Reject local, private, infrastructure (.arpa / home.arpa), and reserved
+  -- non-public suffixes before checking the ICANN Public Suffix List.
+  IF v_labels[v_n] IN (
+    'localhost',
+    'local',
+    'internal',
+    'lan',
+    'localdomain',
+    'intranet',
+    'corp',
+    'private',
+    'home',
+    'arpa',
+    'example',
+    'invalid',
+    'test'
+  ) THEN
+    RETURN FALSE;
+  END IF;
+
   -- PSL exceptions take priority and strip their own left-most label
   -- (e.g. '!www.ck' makes the public suffix of 'www.ck' be 'ck', so 'www.ck'
   -- is a valid registrable domain).
@@ -1096,9 +1116,15 @@ GRANT EXECUTE ON FUNCTION public.update_company_website(UUID, TEXT, INTEGER) TO 
 --    b) distinguish a fresh separation (at current revision or on a shared
 --       Company) from a lost-response replay (pre-separation revision or
 --       exclusive single-job Company with NULL revision),
---    c) clear conflict review_state when a Company is explicitly selected, and
---    d) reuse a confirmed domain when a unique compatible-name Company shares
+--    c) validate p_expected_company_revision before clearing conflict
+--       review_state or relinking when explicitly provided on select,
+--    d) prevent grouping concurrent same-name applications carrying different
+--       pending domain hints before either website is confirmed, and
+--    e) reuse a confirmed domain when a unique compatible-name Company shares
 --       it (keeping distinct names on a shared corporate domain separate).
+DROP FUNCTION IF EXISTS public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER);
+DROP FUNCTION IF EXISTS public.associate_job_company_for_owner(UUID, UUID, TEXT, TEXT, UUID, TEXT, INTEGER);
+
 CREATE OR REPLACE FUNCTION public.associate_job_company_for_owner(
   p_user_id UUID,
   p_job_id UUID,
@@ -1106,7 +1132,8 @@ CREATE OR REPLACE FUNCTION public.associate_job_company_for_owner(
   p_mode TEXT DEFAULT 'automatic',
   p_selected_company_id UUID DEFAULT NULL,
   p_domain_hint TEXT DEFAULT NULL,
-  p_expected_association_revision INTEGER DEFAULT NULL
+  p_expected_association_revision INTEGER DEFAULT NULL,
+  p_expected_company_revision INTEGER DEFAULT NULL
 )
 RETURNS TABLE (
   job_id UUID,
@@ -1257,6 +1284,11 @@ BEGIN
       RAISE EXCEPTION 'company_not_found' USING ERRCODE = 'P0002';
     END IF;
 
+    IF p_expected_company_revision IS NOT NULL
+       AND v_company.revision <> p_expected_company_revision THEN
+      RAISE EXCEPTION 'company_revision_conflict' USING ERRCODE = 'P0001';
+    END IF;
+
     -- Explicitly selecting/confirming a conflict Company clears its conflict review state.
     IF v_company.review_state = 'conflict' THEN
       UPDATE public.companies AS c
@@ -1383,9 +1415,20 @@ BEGIN
       IF v_existing_assoc.normalized_company_name_snapshot = v_job_norm THEN
         IF v_domain_hint IS NULL
            OR v_domain_hint IS NOT DISTINCT FROM v_existing_assoc.domain_hint
-           OR v_company.website_domain IS NULL
-           OR v_company.domain_provenance NOT IN ('user_confirmed', 'candidate_confirmed')
-           OR v_company.website_domain = v_domain_hint THEN
+           OR (
+             (v_company.website_domain IS NULL
+              OR v_company.domain_provenance NOT IN ('user_confirmed', 'candidate_confirmed')
+              OR v_company.website_domain = v_domain_hint)
+             AND NOT EXISTS (
+               SELECT 1
+               FROM public.job_companies AS jc_other
+               WHERE jc_other.user_id = v_user_id
+                 AND jc_other.company_id = v_company.id
+                 AND jc_other.job_id <> p_job_id
+                 AND jc_other.domain_hint IS NOT NULL
+                 AND jc_other.domain_hint <> v_domain_hint
+             )
+           ) THEN
           RETURN QUERY
           SELECT
             v_existing_assoc.job_id,
@@ -1463,6 +1506,18 @@ BEGIN
            AND v_company.website_domain IS NOT NULL
            AND v_company.domain_provenance IN ('user_confirmed', 'candidate_confirmed')
            AND v_company.website_domain <> v_domain_hint
+         )
+         OR (
+           v_domain_hint IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+             FROM public.job_companies AS jc_other
+             WHERE jc_other.user_id = v_user_id
+               AND jc_other.company_id = v_company.id
+               AND jc_other.job_id <> p_job_id
+               AND jc_other.domain_hint IS NOT NULL
+               AND jc_other.domain_hint <> v_domain_hint
+           )
          ) THEN
         v_is_conflict := TRUE;
       ELSE
@@ -1564,10 +1619,68 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.associate_job_company_for_owner(UUID, UUID, TEXT, TEXT, UUID, TEXT, INTEGER)
+REVOKE ALL ON FUNCTION public.associate_job_company_for_owner(UUID, UUID, TEXT, TEXT, UUID, TEXT, INTEGER, INTEGER)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.associate_job_company_for_owner(UUID, UUID, TEXT, TEXT, UUID, TEXT, INTEGER)
+GRANT EXECUTE ON FUNCTION public.associate_job_company_for_owner(UUID, UUID, TEXT, TEXT, UUID, TEXT, INTEGER, INTEGER)
   TO service_role;
+
+CREATE OR REPLACE FUNCTION public.associate_job_company(
+  p_job_id UUID,
+  p_expected_company_name TEXT,
+  p_mode TEXT DEFAULT 'automatic',
+  p_selected_company_id UUID DEFAULT NULL,
+  p_domain_hint TEXT DEFAULT NULL,
+  p_expected_association_revision INTEGER DEFAULT NULL,
+  p_expected_company_revision INTEGER DEFAULT NULL
+)
+RETURNS TABLE (
+  job_id UUID,
+  company_id UUID,
+  company_display_name TEXT,
+  company_normalized_name TEXT,
+  company_website_domain TEXT,
+  company_domain_provenance TEXT,
+  company_logo_mode TEXT,
+  company_review_state TEXT,
+  company_revision INTEGER,
+  association_source TEXT,
+  normalized_company_name_snapshot TEXT,
+  needs_review BOOLEAN,
+  domain_hint TEXT,
+  association_revision INTEGER,
+  created_company BOOLEAN
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_user_id UUID;
+BEGIN
+  v_user_id := (select auth.uid());
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  SELECT *
+  FROM public.associate_job_company_for_owner(
+    v_user_id,
+    p_job_id,
+    p_expected_company_name,
+    p_mode,
+    p_selected_company_id,
+    p_domain_hint,
+    p_expected_association_revision,
+    p_expected_company_revision
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER, INTEGER)
+  FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.associate_job_company(UUID, TEXT, TEXT, UUID, TEXT, INTEGER, INTEGER)
+  TO authenticated;
 
 COMMENT ON TABLE public.icann_public_suffix_rules IS
   'Server-only ICANN Public Suffix List rules for database-boundary employer website validation';

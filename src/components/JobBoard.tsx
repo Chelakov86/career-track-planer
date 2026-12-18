@@ -613,6 +613,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
       try {
         if (needsAssociationCall && onAssociateJobCompany) {
+          const shouldGuardSelectCompanyRevision =
+            identity.mode === 'select' &&
+            (identity.websiteChanged || Boolean(identity.expectedCompanyWasConflict));
           assocResult = await onAssociateJobCompany({
             jobId: job.id,
             expectedCompanyName: job.company,
@@ -620,33 +623,30 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             mode: identity.mode,
             selectedCompanyId: identity.mode === 'select' ? (identity.selectedCompanyId ?? null) : null,
             domainHint:
-              identity.mode === 'automatic'
+              identity.mode === 'automatic' || identity.mode === 'separate'
                 ? (identity.matchingDomainHint ?? (identity.websiteChanged ? (identity.websiteDomain ?? null) : null))
                 : null,
             expectedAssociationRevision:
               identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null,
+            expectedCompanyRevision: shouldGuardSelectCompanyRevision
+              ? (identity.expectedCompanyRevision ?? null)
+              : null,
           });
           if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
           targetCompanyId = assocResult.company.id;
           currentCompanyDomain = assocResult.company.websiteDomain ?? null;
           currentCompanyProvenance = assocResult.company.domainProvenance ?? null;
 
-          // Preserve the captured revision when editing an existing Company so
-          // a concurrent edit cannot be silently overwritten via the association
-          // response. Only newly created Companies (or an expected +1 bump from
-          // clearing conflict on select) advance from the captured revision.
-          if (identity.mode === 'separate' || assocResult.createdCompany) {
-            targetCompanyRevision = assocResult.company.revision;
-          } else if (
-            identity.expectedCompanyRevision != null &&
-            identity.expectedWebsiteTargetCompanyId === assocResult.company.id
+          // When select validated expectedCompanyRevision in SQL (or a brand-new
+          // Company was created), assocResult.company.revision is authoritative;
+          // otherwise preserve the captured revision so concurrent edits are never
+          // overwritten.
+          if (
+            identity.mode === 'separate' ||
+            assocResult.createdCompany ||
+            shouldGuardSelectCompanyRevision
           ) {
-            targetCompanyRevision =
-              identity.mode === 'select' &&
-              identity.expectedCompanyWasConflict &&
-              assocResult.company.reviewState === 'none'
-                ? identity.expectedCompanyRevision + 1
-                : identity.expectedCompanyRevision;
+            targetCompanyRevision = assocResult.company.revision;
           } else {
             targetCompanyRevision = identity.expectedCompanyRevision ?? assocResult.company.revision;
           }
@@ -654,6 +654,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         }
 
         if (identity.websiteChanged && onUpdateCompanyWebsite) {
+          const completedAssociation = assocResult
+            ? { company: assocResult.company, association: assocResult.association }
+            : undefined;
+
           // Verify separation actually moved this application to a fresh Company
           // before mutating its website.
           if (
@@ -667,6 +671,40 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               keepOpen: true,
               savedJob: job,
               resetStagedRevision: true,
+              completedAssociation,
+              errorMessage: t.modal.companyIdentity.conflictError,
+            };
+          }
+
+          // Reject if another tab relinked this application to a different Company
+          // or bumped its association revision while a website edit was staged
+          // (checked whether or not an association RPC ran in this save).
+          const liveCompanyId = assocResult
+            ? assocResult.company.id
+            : (currentResolved?.company?.id ?? null);
+          const liveAssociation = assocResult
+            ? assocResult.association
+            : (currentResolved?.association ?? null);
+          const concurrentRelinkDetected = Boolean(
+            identity.mode !== 'separate' &&
+            (
+              (identity.expectedWebsiteTargetCompanyId &&
+                liveCompanyId !== null &&
+                liveCompanyId !== identity.expectedWebsiteTargetCompanyId) ||
+              (!assocResult &&
+                identity.expectedAssociationRevision != null &&
+                liveAssociation !== null &&
+                liveAssociation.revision !== identity.expectedAssociationRevision)
+            )
+          );
+
+          if (concurrentRelinkDetected) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              completedAssociation,
               errorMessage: t.modal.companyIdentity.conflictError,
             };
           }
@@ -674,19 +712,17 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           // Never apply a staged website edit to a preserved/flagged link or a
           // Company other than the one the form showed.
           const returnedNeedsReview = Boolean(
-            assocResult &&
-            (assocResult.association.needsReview || assocResult.company.reviewState === 'conflict')
+            assocResult
+              ? assocResult.association.needsReview || assocResult.company.reviewState === 'conflict'
+              : identity.mode !== 'select' &&
+                (currentResolved?.association?.needsReview || currentResolved?.company?.reviewState === 'conflict')
           );
           const mismatchedExpectedCompany = Boolean(
             assocResult &&
             identity.mode !== 'separate' &&
-            (
-              (identity.expectedWebsiteTargetCompanyId &&
-                assocResult.company.id !== identity.expectedWebsiteTargetCompanyId) ||
-              (!identity.expectedWebsiteTargetCompanyId &&
-                !assocResult.createdCompany &&
-                assocResult.company.normalizedName !== normalizeCompanyName(job.company))
-            )
+            !identity.expectedWebsiteTargetCompanyId &&
+            !assocResult.createdCompany &&
+            assocResult.company.normalizedName !== normalizeCompanyName(job.company)
           );
 
           if (returnedNeedsReview || mismatchedExpectedCompany) {
@@ -695,6 +731,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               keepOpen: true,
               savedJob: job,
               resetStagedRevision: true,
+              completedAssociation,
               errorMessage: t.modal.companyIdentity.reviewRequiredBeforeWebsite,
             };
           }
@@ -730,6 +767,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           keepOpen: true,
           savedJob: job,
           resetStagedRevision: isConflict,
+          completedAssociation: assocResult
+            ? { company: assocResult.company, association: assocResult.association }
+            : undefined,
           errorMessage: isConflict
             ? t.modal.companyIdentity.conflictError
             : isIdentityOnly

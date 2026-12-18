@@ -421,6 +421,13 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     await route.fulfill({ status: 404, json: { message: 'company_not_found' } });
                     return;
                 }
+                if (
+                    payload.p_expected_company_revision != null &&
+                    company.revision !== payload.p_expected_company_revision
+                ) {
+                    await route.fulfill({ status: 409, json: { message: 'company_revision_conflict' } });
+                    return;
+                }
                 if (company.review_state === 'conflict') {
                     company.review_state = 'none';
                     company.revision += 1;
@@ -470,8 +477,20 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     isConflict = true;
                 } else if (nameMatches.length === 1) {
                     const candidate = nameMatches[0];
+                    const hasConflictingPendingHint = Boolean(
+                        domainHint &&
+                        state.jobCompanies.some(
+                            (other) =>
+                                other.user_id === activeUser.id &&
+                                other.company_id === candidate.id &&
+                                other.job_id !== job.id &&
+                                other.domain_hint != null &&
+                                other.domain_hint !== domainHint
+                        )
+                    );
                     if (
                         candidate.review_state === 'conflict' ||
+                        hasConflictingPendingHint ||
                         (domainHint &&
                             candidate.website_domain &&
                             (candidate.domain_provenance === 'user_confirmed' ||
