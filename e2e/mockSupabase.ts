@@ -1,6 +1,7 @@
 import { Page } from '@playwright/test';
 import { formatLocalDate } from '../src/lib/date';
 import { normalizeCompanyName } from '../src/lib/companyMonogram';
+import { normalizeCompanyWebsite } from '../src/lib/companyDomain';
 
 export function rangeHeaders(total: number, offset = 0, size = total) {
     const range = size ? `${offset}-${offset + size - 1}` : '*';
@@ -78,8 +79,11 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         failCompaniesAtOffset: -1,
         failJobCompaniesAtOffset: -1,
         failAssociateCount: 0,
+        failUpdateWebsiteCount: 0,
         postJobsCount: 0,
+        patchJobsCount: 0,
         associateCalls: [] as Record<string, unknown>[],
+        updateWebsiteCalls: [] as Record<string, unknown>[],
         jobs: [
             {
                 id: initialJobId,
@@ -225,6 +229,7 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 return;
             }
             if (method === 'PATCH') {
+                state.patchJobsCount++;
                 const payload = request.postDataJSON();
                 const idParam = url.searchParams.get('id');
                 const targetId = idParam?.replace(/^eq\./, '');
@@ -322,10 +327,26 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 return;
             }
 
-            const mode = payload.p_mode ?? 'automatic';
+            let mode = payload.p_mode ?? 'automatic';
             const nowIso = new Date().toISOString();
             const existingAssoc = state.jobCompanies.find((assoc) => assoc.job_id === job.id && assoc.user_id === activeUser.id);
+            const existingCompanyLinkCount = existingAssoc
+                ? state.jobCompanies.filter((a) => a.user_id === activeUser.id && a.company_id === existingAssoc.company_id).length
+                : 0;
+            const requestedDomainHint = payload.p_domain_hint ? String(payload.p_domain_hint).trim().toLowerCase() : null;
+
             if (
+                mode === 'separate' &&
+                existingAssoc &&
+                existingAssoc.association_source === 'separated' &&
+                existingAssoc.normalized_company_name_snapshot === jobNorm &&
+                (existingAssoc.domain_hint ?? null) === requestedDomainHint &&
+                ((payload.p_expected_association_revision != null &&
+                    payload.p_expected_association_revision === existingAssoc.revision - 1) ||
+                    (payload.p_expected_association_revision == null && existingCompanyLinkCount === 1))
+            ) {
+                mode = 'automatic';
+            } else if (
                 payload.p_expected_association_revision != null &&
                 (!existingAssoc || existingAssoc.revision !== payload.p_expected_association_revision)
             ) {
@@ -391,6 +412,7 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     });
                     return;
                 }
+                company = undefined;
             }
 
             if (mode === 'select') {
@@ -398,6 +420,18 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 if (!company) {
                     await route.fulfill({ status: 404, json: { message: 'company_not_found' } });
                     return;
+                }
+                if (
+                    payload.p_expected_company_revision != null &&
+                    company.revision !== payload.p_expected_company_revision
+                ) {
+                    await route.fulfill({ status: 409, json: { message: 'company_revision_conflict' } });
+                    return;
+                }
+                if (company.review_state === 'conflict') {
+                    company.review_state = 'none';
+                    company.revision += 1;
+                    company.updated_at = nowIso;
                 }
                 associationSource = 'explicit';
             } else if (mode === 'separate') {
@@ -418,11 +452,58 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 createdCompany = true;
                 associationSource = 'separated';
             } else {
+                const domainHint = payload.p_domain_hint ? String(payload.p_domain_hint).trim().toLowerCase() : null;
                 const nameMatches = state.companies.filter((c) => c.user_id === activeUser.id && c.normalized_name === jobNorm);
-                if (nameMatches.length === 1 && nameMatches[0].review_state !== 'conflict') {
-                    company = nameMatches[0];
-                } else {
-                    const isConflict = nameMatches.length > 1 || (nameMatches.length === 1 && nameMatches[0].review_state === 'conflict');
+                const domainMatches = domainHint
+                    ? state.companies.filter(
+                        (c) =>
+                            c.user_id === activeUser.id &&
+                            c.website_domain === domainHint &&
+                            (c.domain_provenance === 'user_confirmed' || c.domain_provenance === 'candidate_confirmed')
+                    )
+                    : [];
+                const compatDomainMatches = domainMatches.filter(
+                    (c) => c.normalized_name === jobNorm && c.review_state !== 'conflict'
+                );
+
+                let isConflict = false;
+                if (domainHint && domainMatches.length > 0) {
+                    if (compatDomainMatches.length === 1) {
+                        company = compatDomainMatches[0];
+                    } else {
+                        isConflict = true;
+                    }
+                } else if (nameMatches.length > 1) {
+                    isConflict = true;
+                } else if (nameMatches.length === 1) {
+                    const candidate = nameMatches[0];
+                    const hasConflictingPendingHint = Boolean(
+                        domainHint &&
+                        state.jobCompanies.some(
+                            (other) =>
+                                other.user_id === activeUser.id &&
+                                other.company_id === candidate.id &&
+                                other.job_id !== job.id &&
+                                other.domain_hint != null &&
+                                other.domain_hint !== domainHint
+                        )
+                    );
+                    if (
+                        candidate.review_state === 'conflict' ||
+                        hasConflictingPendingHint ||
+                        (domainHint &&
+                            candidate.website_domain &&
+                            (candidate.domain_provenance === 'user_confirmed' ||
+                                candidate.domain_provenance === 'candidate_confirmed') &&
+                            candidate.website_domain !== domainHint)
+                    ) {
+                        isConflict = true;
+                    } else {
+                        company = candidate;
+                    }
+                }
+
+                if (!company) {
                     company = {
                         id: `00000000-0000-4000-8000-${String(300 + nextCompanyCounter++).padStart(12, '0')}`,
                         user_id: activeUser.id,
@@ -486,6 +567,99 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     domain_hint: assoc.domain_hint,
                     association_revision: assoc.revision,
                     created_company: createdCompany,
+                }]),
+            });
+            return;
+        }
+
+        if (url.pathname === '/rest/v1/rpc/update_company_website' && method === 'POST') {
+            const payload = (request.postDataJSON() ?? {}) as Record<string, any>;
+            state.updateWebsiteCalls.push(payload);
+            if (state.failUpdateWebsiteCount > 0) {
+                state.failUpdateWebsiteCount--;
+                await route.fulfill({ status: 500, json: { message: 'Temporary company update failure' } });
+                return;
+            }
+
+            const rawDomain = payload.p_website_domain == null ? '' : String(payload.p_website_domain).trim();
+            let normalizedDomain: string | null = null;
+            if (rawDomain !== '') {
+                const check = normalizeCompanyWebsite(rawDomain);
+                if (check.ok === false || !check.domain) {
+                    await route.fulfill({ status: 400, json: { message: 'invalid_website_domain' } });
+                    return;
+                }
+                normalizedDomain = check.domain;
+            }
+
+            const company = state.companies.find(
+                (c) => c.id === payload.p_company_id && c.user_id === activeUser.id
+            );
+            if (!company) {
+                await route.fulfill({ status: 404, json: { message: 'company_not_found' } });
+                return;
+            }
+
+            if (payload.p_job_id != null || payload.p_expected_association_revision != null) {
+                if (payload.p_job_id == null) {
+                    await route.fulfill({ status: 409, json: { message: 'association_revision_conflict' } });
+                    return;
+                }
+                const assoc = state.jobCompanies.find(
+                    (a) => a.job_id === payload.p_job_id && a.user_id === activeUser.id
+                );
+                if (
+                    !assoc ||
+                    assoc.company_id !== company.id ||
+                    assoc.needs_review ||
+                    (payload.p_expected_association_revision != null &&
+                        assoc.revision !== payload.p_expected_association_revision)
+                ) {
+                    await route.fulfill({ status: 409, json: { message: 'association_revision_conflict' } });
+                    return;
+                }
+            }
+
+            if (payload.p_expected_revision == null || company.revision !== payload.p_expected_revision) {
+                await route.fulfill({ status: 409, json: { message: 'company_revision_conflict' } });
+                return;
+            }
+
+            const nowIso = new Date().toISOString();
+            const nextProvenance = normalizedDomain ? 'user_confirmed' : null;
+            const changed =
+                company.website_domain !== normalizedDomain ||
+                company.domain_provenance !== nextProvenance ||
+                company.review_state !== 'none';
+
+            for (const assoc of state.jobCompanies) {
+                if (assoc.user_id === activeUser.id && assoc.company_id === company.id && assoc.domain_hint != null) {
+                    assoc.domain_hint = null;
+                    assoc.updated_at = nowIso;
+                }
+            }
+
+            if (changed) {
+                company.website_domain = normalizedDomain;
+                company.domain_provenance = nextProvenance;
+                company.review_state = 'none';
+                company.revision += 1;
+                company.updated_at = nowIso;
+            }
+
+            await route.fulfill({
+                contentType: 'application/json',
+                body: JSON.stringify([{
+                    id: company.id,
+                    display_name: company.display_name,
+                    normalized_name: company.normalized_name,
+                    website_domain: company.website_domain,
+                    domain_provenance: company.domain_provenance,
+                    logo_mode: company.logo_mode,
+                    review_state: company.review_state,
+                    revision: company.revision,
+                    created_at: company.created_at,
+                    updated_at: company.updated_at,
                 }]),
             });
             return;

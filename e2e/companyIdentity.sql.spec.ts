@@ -462,3 +462,457 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     await db.close();
   }
 });
+
+test('Company identity controls migration (#118) guards shared domains by owner/revision, rejects hiring hosts, keeps distinct names separate, and preserves jobs', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = new PGlite();
+  const ownerA = '00000000-0000-4000-8000-0000000000a1';
+  const ownerB = '00000000-0000-4000-8000-0000000000b2';
+
+  try {
+    await db.exec(`
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role;
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS
+        $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+
+      CREATE TABLE public.jobs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        company TEXT NOT NULL,
+        position TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'RESEARCH',
+        date_added DATE NOT NULL DEFAULT CURRENT_DATE,
+        last_updated DATE NOT NULL DEFAULT CURRENT_DATE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00'
+      );
+
+      CREATE TABLE public.application_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        job_id UUID NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        occurred_on DATE NOT NULL
+      );
+
+      CREATE FUNCTION public.touch_jobs_updated_at() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        NEW.updated_at := clock_timestamp();
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER trg_jobs_updated_at
+        BEFORE UPDATE ON public.jobs
+        FOR EACH ROW EXECUTE FUNCTION public.touch_jobs_updated_at();
+    `);
+
+    await db.query('INSERT INTO auth.users (id) VALUES ($1), ($2)', [ownerA, ownerB]);
+
+    // Apply all three Phase 2 migrations; re-apply #118 migration for rerunnability.
+    await db.exec(readFileSync('migrations/add_companies_and_job_companies.sql', 'utf8'));
+    await db.exec(readFileSync('migrations/add_company_backfill.sql', 'utf8'));
+    const controlsMigration = readFileSync('migrations/add_company_identity_controls.sql', 'utf8');
+    await db.exec(controlsMigration);
+    await db.exec(controlsMigration);
+
+    // Verify least-privilege grants on update_company_website and icann_public_suffix_rules.
+    const grants = (await db.query<{
+      auth_exec: boolean;
+      anon_exec: boolean;
+      auth_psl_select: boolean;
+      anon_psl_select: boolean;
+    }>(`
+      SELECT
+        has_function_privilege('authenticated', 'public.update_company_website(uuid, text, integer, uuid, integer)', 'EXECUTE') AS auth_exec,
+        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer, uuid, integer)', 'EXECUTE') AS anon_exec,
+        has_table_privilege('authenticated', 'public.icann_public_suffix_rules', 'SELECT') AS auth_psl_select,
+        has_table_privilege('anon', 'public.icann_public_suffix_rules', 'SELECT') AS anon_psl_select
+    `)).rows[0];
+    expect(grants).toEqual({
+      auth_exec: true,
+      anon_exec: false,
+      auth_psl_select: false,
+      anon_psl_select: false,
+    });
+
+    // Seed jobs for Owner A.
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerA]);
+    const seededJobs = (await db.query<{ id: string; company: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Google GmbH', 'Staff Engineer'),
+        ($1, 'Google Cloud', 'Solutions Architect'),
+        ($1, 'Google Cloud', 'Cloud Engineer'),
+        ($1, 'Mercury', 'Backend Engineer'),
+        ($1, 'Mercury', 'Frontend Engineer'),
+        ($1, 'Mercury', 'Mobile Engineer')
+      RETURNING id, company
+    `, [ownerA])).rows;
+    const [googleGmbhJob, googleCloudJob1, googleCloudJob2, mercuryJob1, mercuryJob2, mercuryJob3] = seededJobs;
+
+    const jobsSnapshotBefore = (await db.query('SELECT * FROM public.jobs ORDER BY id')).rows;
+    const eventsSnapshotBefore = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+
+    // 1. Link Google GmbH and confirm google.com via revision-guarded update_company_website.
+    const googleGmbhAssoc = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google GmbH', 'automatic', NULL, NULL, NULL)`,
+      [googleGmbhJob.id]
+    )).rows[0];
+    const updatedGoogle = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, googleGmbhAssoc.company_revision]
+    )).rows[0];
+    expect(updatedGoogle).toMatchObject({
+      id: googleGmbhAssoc.company_id,
+      display_name: 'Google GmbH',
+      website_domain: 'google.com',
+      domain_provenance: 'user_confirmed',
+      review_state: 'none',
+      revision: 2,
+    });
+
+    // 2. Stale revision raises company_revision_conflict.
+    await expect(
+      db.query(`SELECT * FROM public.update_company_website($1, 'alphabet.com', $2)`, [
+        googleGmbhAssoc.company_id,
+        1,
+      ])
+    ).rejects.toThrow(/company_revision_conflict/);
+
+    // 3. Bare public suffixes, non-ICANN/local/IP hosts, and shared hiring hosts
+    //    are all rejected at the DB boundary using the ICANN Public Suffix List.
+    for (const badDomain of [
+      'co.uk',
+      'org.uk',
+      'com.au',
+      'co.jp',
+      'foo.ck',
+      'a.kawasaki.jp',
+      'foo.example',
+      'foo.invalid',
+      'foo.notarealtld',
+      'linkedin.com',
+      'de.linkedin.com',
+      'boards.greenhouse.io',
+      'jobs.lever.co',
+      'acme.wd3.myworkdayjobs.com',
+      'stepstone.de',
+      'indeed.de',
+      'localhost',
+      'app.local',
+      'home.arpa',
+      'router.home.arpa',
+      '127.0.0.1',
+    ]) {
+      await expect(
+        db.query(`SELECT * FROM public.update_company_website($1, $2, $3)`, [
+          googleGmbhAssoc.company_id,
+          badDomain,
+          updatedGoogle.revision,
+        ])
+      ).rejects.toThrow(/invalid_website_domain/);
+    }
+
+    // Valid multi-label ICANN domains and PSL exceptions pass DB validation.
+    for (const goodDomain of [
+      'example.co.uk',
+      'bar.foo.ck',
+      'www.ck',
+      'city.kawasaki.jp',
+      'xn--mnchen-3ya.de',
+    ]) {
+      const check = (await db.query<{ ok: boolean }>(
+        `SELECT public.is_valid_company_website_domain($1) AS ok`,
+        [goodDomain]
+      )).rows[0];
+      expect(check.ok, `DB should accept valid ICANN domain ${goodDomain}`).toBe(true);
+    }
+
+    // 4. Updating domain invalidates cached provider artwork in automatic mode,
+    //    but preserves uploaded artwork.
+    await db.query(
+      `UPDATE public.companies SET logo_provider = 'logo_dev', logo_object_path = 'u/c/v1.png', logo_etag = '"e1"', logo_verified_at = NOW() WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    );
+    const changedDomain = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.de', $2)`,
+      [googleGmbhAssoc.company_id, updatedGoogle.revision]
+    )).rows[0];
+    const afterDomainChangeRow = (await db.query<any>(
+      `SELECT logo_provider, logo_object_path, logo_etag, logo_verified_at FROM public.companies WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    )).rows[0];
+    expect(afterDomainChangeRow).toEqual({
+      logo_provider: null,
+      logo_object_path: null,
+      logo_etag: null,
+      logo_verified_at: null,
+    });
+    // Switch back to google.com and test uploaded preservation.
+    const backToGoogle = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, changedDomain.revision]
+    )).rows[0];
+    await db.query(
+      `UPDATE public.companies SET logo_mode = 'uploaded', logo_object_path = 'u/c/upload.png' WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    );
+    const uploadedDomainChange = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, backToGoogle.revision]
+    )).rows[0];
+    expect(uploadedDomainChange.logo_mode).toBe('uploaded');
+    const uploadedRow = (await db.query<any>(
+      `SELECT logo_object_path FROM public.companies WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    )).rows[0];
+    expect(uploadedRow.logo_object_path).toBe('u/c/upload.png');
+
+    // 5. Google Cloud on google.com stays separate from Google GmbH unless explicitly selected.
+    const googleCloud1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google Cloud', 'separate', NULL, NULL, NULL)`,
+      [googleCloudJob1.id]
+    )).rows[0];
+    expect(googleCloud1.company_id).not.toBe(googleGmbhAssoc.company_id);
+    await db.query(`SELECT * FROM public.update_company_website($1, 'google.com', $2)`, [
+      googleCloud1.company_id,
+      googleCloud1.company_revision,
+    ]);
+
+    // A second Google Cloud job with domain_hint google.com reuses Google Cloud (compatible name),
+    // never Google GmbH!
+    const googleCloud2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google Cloud', 'automatic', NULL, 'google.com', NULL)`,
+      [googleCloudJob2.id]
+    )).rows[0];
+    expect(googleCloud2.company_id).toBe(googleCloud1.company_id);
+    expect(googleCloud2.needs_review).toBe(false);
+
+    // 6. Mercury homonyms: separate second Mercury, assign distinct domains, conflict on 3rd name-only,
+    //    and explicitly resolve the conflict via select.
+    const m1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'automatic', NULL, NULL, NULL)`,
+      [mercuryJob1.id]
+    )).rows[0];
+    await db.query(`SELECT * FROM public.update_company_website($1, 'mercury.com', $2)`, [
+      m1.company_id,
+      m1.company_revision,
+    ]);
+    const m2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, NULL)`,
+      [mercuryJob2.id]
+    )).rows[0];
+    expect(m2.company_id).not.toBe(m1.company_id);
+    await db.query(`SELECT * FROM public.update_company_website($1, 'mercury.co.uk', $2)`, [
+      m2.company_id,
+      m2.company_revision,
+    ]);
+    const m3Conflict = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'automatic', NULL, NULL, NULL)`,
+      [mercuryJob3.id]
+    )).rows[0];
+    expect(m3Conflict.needs_review).toBe(true);
+    expect(m3Conflict.company_review_state).toBe('conflict');
+
+    // Explicitly confirming m3Conflict's own conflict Company clears conflict state and needs_review.
+    const m3Resolved = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'select', $2, NULL, $3)`,
+      [mercuryJob3.id, m3Conflict.company_id, m3Conflict.association_revision]
+    )).rows[0];
+    expect(m3Resolved.needs_review).toBe(false);
+    expect(m3Resolved.company_review_state).toBe('none');
+    expect(m3Resolved.association_source).toBe('explicit');
+
+    // 6b. Fresh second separation after a sibling joins a previously separated Company
+    //     must create a new Company rather than being treated as a lost-response replay.
+    //     First verify true lost-response replay still works with pre-separation revision (rev - 1)
+    //     or NULL while exclusive (1 job).
+    const m2ReplayPreRev = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, $2)`,
+      [mercuryJob2.id, m2.association_revision - 1]
+    )).rows[0];
+    expect(m2ReplayPreRev.company_id).toBe(m2.company_id);
+    expect(m2ReplayPreRev.created_company).toBe(false);
+
+    const m2ReplayNullExclusive = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, NULL)`,
+      [mercuryJob2.id]
+    )).rows[0];
+    expect(m2ReplayNullExclusive.company_id).toBe(m2.company_id);
+    expect(m2ReplayNullExclusive.created_company).toBe(false);
+
+    // Now mercuryJob3 explicitly joins m2's previously separated Company (now 2 siblings share it).
+    await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'select', $2, NULL, $3)`,
+      [mercuryJob3.id, m2.company_id, m3Resolved.association_revision]
+    );
+
+    // Separating mercuryJob2 at its CURRENT revision must create a fresh Company and leave
+    // mercuryJob3 untouched on m2's Company.
+    const m2FreshSeparate = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, $2)`,
+      [mercuryJob2.id, m2.association_revision]
+    )).rows[0];
+    expect(m2FreshSeparate.created_company).toBe(true);
+    expect(m2FreshSeparate.company_id).not.toBe(m2.company_id);
+    expect(m2FreshSeparate.association_revision).toBe(m2.association_revision + 1);
+    const siblingAfterReseparate = (await db.query<{ company_id: string }>(
+      `SELECT company_id FROM public.job_companies WHERE job_id = $1`,
+      [mercuryJob3.id]
+    )).rows[0];
+    expect(siblingAfterReseparate.company_id).toBe(m2.company_id);
+
+    // 6c. Pending domain hints on concurrent same-name saves prevent grouping
+    //     before either website is confirmed, and p_expected_company_revision
+    //     rejects confirming a conflict Company whose revision already advanced.
+    const concurrentJobs = (await db.query<{ id: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Nova', 'Nova US'),
+        ($1, 'Nova', 'Nova UK'),
+        ($1, 'Nova', 'Nova US 2')
+      RETURNING id
+    `, [ownerA])).rows;
+    const [novaUsJob, novaUkJob, novaUsJob2] = concurrentJobs;
+
+    const nova1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.com', NULL)`,
+      [novaUsJob.id]
+    )).rows[0];
+    expect(nova1.created_company).toBe(true);
+    expect(nova1.needs_review).toBe(false);
+
+    // Same domain_hint before confirmation still reuses nova1 cleanly.
+    const nova1Same = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.com', NULL)`,
+      [novaUsJob2.id]
+    )).rows[0];
+    expect(nova1Same.company_id).toBe(nova1.company_id);
+    expect(nova1Same.needs_review).toBe(false);
+
+    // Different domain_hint before confirmation must NOT reuse nova1!
+    const nova2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Nova', 'automatic', NULL, 'nova.co.uk', NULL)`,
+      [novaUkJob.id]
+    )).rows[0];
+    expect(nova2.company_id).not.toBe(nova1.company_id);
+    expect(nova2.needs_review).toBe(true);
+    expect(nova2.company_review_state).toBe('conflict');
+
+    // Another tab updates nova2's website first (clearing conflict and bumping revision 1 -> 2).
+    await db.query(`SELECT * FROM public.update_company_website($1, 'nova-concurrent.co.uk', $2)`, [
+      nova2.company_id,
+      nova2.company_revision,
+    ]);
+
+    // Selecting/confirming nova2 with stale p_expected_company_revision = 1 must raise company_revision_conflict!
+    await expect(
+      db.query(
+        `SELECT * FROM public.associate_job_company($1, 'Nova', 'select', $2, NULL, $3, $4)`,
+        [novaUkJob.id, nova2.company_id, nova2.association_revision, nova2.company_revision]
+      )
+    ).rejects.toThrow(/company_revision_conflict/);
+
+    // 6d. Confirming then clearing a website clears stale job_companies.domain_hint
+    //     (without bumping association revision) so a later same-name job with a
+    //     new domain_hint reuses the Company cleanly instead of spawning a conflict.
+    const clearHintJobs = (await db.query<{ id: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Pulse', 'Pulse Role 1'),
+        ($1, 'Pulse', 'Pulse Role 2')
+      RETURNING id
+    `, [ownerA])).rows;
+    const [pulseJob1, pulseJob2] = clearHintJobs;
+
+    const pulse1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'automatic', NULL, 'pulse.com', NULL)`,
+      [pulseJob1.id]
+    )).rows[0];
+    const pulseConfirmed = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'pulse.com', $2, $3, $4)`,
+      [pulse1.company_id, pulse1.company_revision, pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    const pulseCleared = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, NULL, $2, $3, $4)`,
+      [pulse1.company_id, pulseConfirmed.revision, pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    expect(pulseCleared.website_domain).toBeNull();
+    const pulse1AssocAfterClear = (await db.query<{ domain_hint: string | null; revision: number }>(
+      `SELECT domain_hint, revision FROM public.job_companies WHERE job_id = $1`,
+      [pulseJob1.id]
+    )).rows[0];
+    expect(pulse1AssocAfterClear).toEqual({
+      domain_hint: null,
+      revision: pulse1.association_revision,
+    });
+
+    const pulse2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'automatic', NULL, 'pulse.io', NULL)`,
+      [pulseJob2.id]
+    )).rows[0];
+    expect(pulse2.company_id).toBe(pulse1.company_id);
+    expect(pulse2.needs_review).toBe(false);
+
+    // 6e. update_company_website with p_job_id rejects un-refreshed concurrent relink/separation
+    //     or needs_review even when the old Company's revision did not change.
+    const pulseSeparated = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Pulse', 'separate', NULL, NULL, $2)`,
+      [pulseJob1.id, pulse1.association_revision]
+    )).rows[0];
+    expect(pulseSeparated.company_id).not.toBe(pulse1.company_id);
+
+    // Old Company pulse1.company_id is STILL at pulseCleared.revision, but pulseJob1 moved to pulseSeparated!
+    await expect(
+      db.query(
+        `SELECT * FROM public.update_company_website($1, 'stale-relink.io', $2, $3, $4)`,
+        [pulse1.company_id, pulseCleared.revision, pulseJob1.id, pulse1.association_revision]
+      )
+    ).rejects.toThrow(/association_revision_conflict/);
+    const pulse1AfterRejectedWrite = (await db.query<{ website_domain: string | null }>(
+      `SELECT website_domain FROM public.companies WHERE id = $1`,
+      [pulse1.company_id]
+    )).rows[0];
+    expect(pulse1AfterRejectedWrite.website_domain).toBeNull();
+
+    // Also reject when the link is flagged needs_review = TRUE (e.g. concurrent rename of explicit link).
+    await db.query(`UPDATE public.job_companies SET needs_review = TRUE WHERE job_id = $1`, [pulseJob1.id]);
+    await expect(
+      db.query(
+        `SELECT * FROM public.update_company_website($1, 'flagged-write.io', $2, $3, $4)`,
+        [pulseSeparated.company_id, pulseSeparated.company_revision, pulseJob1.id, pulseSeparated.association_revision]
+      )
+    ).rejects.toThrow(/association_revision_conflict/);
+
+    // 7. Cross-account denial: Owner B cannot update Owner A's Company or select it.
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerB]);
+    const ownerBJob = (await db.query<{ id: string }>(
+      `INSERT INTO public.jobs (user_id, company, position) VALUES ($1, 'Google GmbH', 'SRE') RETURNING id`,
+      [ownerB]
+    )).rows[0];
+    await expect(
+      db.query(`SELECT * FROM public.update_company_website($1, 'evil.com', $2)`, [
+        googleGmbhAssoc.company_id,
+        uploadedDomainChange.revision,
+      ])
+    ).rejects.toThrow(/company_not_found/);
+    await expect(
+      db.query(`SELECT * FROM public.associate_job_company($1, 'Google GmbH', 'select', $2, NULL, NULL)`, [
+        ownerBJob.id,
+        googleGmbhAssoc.company_id,
+      ])
+    ).rejects.toThrow(/company_not_found/);
+
+    // 8. Owner A's initial public.jobs (and all public.application_events) are 100% untouched.
+    const ownerAJobsAfter = (await db.query(
+      `SELECT * FROM public.jobs WHERE id = ANY($1::uuid[]) ORDER BY id`,
+      [seededJobs.map((j) => j.id)]
+    )).rows;
+    const eventsAfter = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+    expect(ownerAJobsAfter).toEqual(jobsSnapshotBefore);
+    expect(eventsAfter).toEqual(eventsSnapshotBefore);
+  } finally {
+    await db.close();
+  }
+});

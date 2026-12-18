@@ -53,9 +53,13 @@ const AppContent: React.FC = () => {
     loading,
   } = useJobs(user);
   const {
+    companies,
+    companyUsageCounts,
     resolveCompanyForJob,
     associateJobCompany,
+    updateCompanyWebsite,
     removeAssociationForJob,
+    refetchCompanies,
   } = useCompanies(user, { jobs, persistedJobsSnapshot, jobsSnapshotFailed });
   const {
     events: applicationEvents,
@@ -120,7 +124,11 @@ const AppContent: React.FC = () => {
                 onDeleteJob={deleteJob}
                 onRefetchJobs={refetchJobs}
                 resolveCompanyForJob={resolveCompanyForJob}
+                companies={companies}
+                companyUsageCounts={companyUsageCounts}
                 onAssociateJobCompany={associateJobCompany}
+                onUpdateCompanyWebsite={updateCompanyWebsite}
+                onRefetchCompanies={refetchCompanies}
                 onJobDeleted={removeAssociationForJob}
                 language={language}
                 loading={loading}

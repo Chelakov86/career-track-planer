@@ -107,6 +107,7 @@ export interface AssociateJobCompanyParams {
   selectedCompanyId?: string | null;
   domainHint?: string | null;
   expectedAssociationRevision?: number | null;
+  expectedCompanyRevision?: number | null;
 }
 
 export interface AssociateJobCompanyResult {
@@ -114,6 +115,29 @@ export interface AssociateJobCompanyResult {
   company: Company;
   association: JobCompanyAssociation;
   createdCompany: boolean;
+}
+
+export interface UpdateCompanyWebsiteParams {
+  companyId: string;
+  websiteDomain: string | null;
+  expectedRevision: number;
+  jobId?: string | null;
+  expectedAssociationRevision?: number | null;
+  expectedOwnerId?: string;
+}
+
+export interface JobCompanyIdentitySubmission {
+  jobFieldsDirty: boolean;
+  companyIdentityDirty: boolean;
+  mode: AssociateJobCompanyMode;
+  selectedCompanyId?: string | null;
+  websiteDomain?: string | null;
+  websiteChanged: boolean;
+  matchingDomainHint?: string | null;
+  expectedWebsiteTargetCompanyId?: string | null;
+  expectedCompanyRevision?: number | null;
+  expectedCompanyWasConflict?: boolean;
+  expectedAssociationRevision?: number | null;
 }
 
 export interface ApplicationEvent {

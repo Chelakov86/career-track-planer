@@ -5,13 +5,16 @@ import {
   Language,
   AssociateJobCompanyParams,
   AssociateJobCompanyResult,
+  Company,
+  JobCompanyIdentitySubmission,
   ResolvedJobCompany,
+  UpdateCompanyWebsiteParams,
 } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
 import { JobCard } from './JobCard';
-import { JobModal } from './JobModal';
+import { JobModal, JobModalSaveResult } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { MobileStageDock } from './MobileStageDock';
@@ -92,7 +95,11 @@ interface JobBoardProps {
   onDeleteJob: (id: string) => Promise<void>;
   onRefetchJobs?: () => void | Promise<void>;
   resolveCompanyForJob?: (job: JobApplication) => ResolvedJobCompany;
+  companies?: Company[];
+  companyUsageCounts?: Record<string, number>;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
+  onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
+  onRefetchCompanies?: () => void | Promise<void>;
   onJobDeleted?: (jobId: string) => void;
   language: Language;
   loading?: boolean;
@@ -108,7 +115,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   onDeleteJob,
   onRefetchJobs,
   resolveCompanyForJob,
+  companies = [],
+  companyUsageCounts = {},
   onAssociateJobCompany,
+  onUpdateCompanyWebsite,
+  onRefetchCompanies,
   onJobDeleted,
   language,
   loading,
@@ -130,6 +141,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [jobToDelete, setJobToDelete] = useState<JobApplication | null>(null);
   const [moveToJob, setMoveToJob] = useState<JobApplication | null>(null);
   const [showModal, setShowModal] = useState(false);
+  const [modalKey, setModalKey] = useState('new');
+  const modalKeyCounterRef = useRef(0);
   const [formData, setFormData] = useState<Partial<JobApplication>>({});
   const [viewJobId, setViewJobId] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<'view' | 'edit'>('edit');
@@ -407,6 +420,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const openAddModal = () => {
     setResumeCalendarImport(false);
+    modalKeyCounterRef.current += 1;
+    setModalKey(`new-${modalKeyCounterRef.current}`);
     setFormData({
       company: '',
       position: '',
@@ -422,6 +437,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const openViewModal = useCallback((job: JobApplication) => {
     setResumeCalendarImport(false);
+    setModalKey(job.id);
     setFormData({ ...job });
     setViewJobId(job.id);
     setModalMode('view');
@@ -430,6 +446,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const openEditModal = useCallback((job: JobApplication) => {
     setResumeCalendarImport(false);
+    setModalKey(job.id);
     setFormData({ ...job });
     setModalMode('edit');
     setShowModal(true);
@@ -447,6 +464,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     const job = jobs.find((candidate) => candidate.id === pendingImport.jobId);
     if (!job) return;
 
+    setModalKey(job.id);
     setFormData({ ...job });
     setViewJobId(null);
     setModalMode('edit');
@@ -543,14 +561,261 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
   }, [jobs, resolveCompanyForJob, savingJobId, jobToDelete]);
 
-  const handleSaveJob = async (data: Partial<JobApplication>) => {
+  const isCompanyRevisionConflict = (error: unknown): boolean => {
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    return (
+      message.includes('company_revision_conflict') ||
+      message.includes('association_revision_conflict') ||
+      message.includes('company_not_found')
+    );
+  };
+
+  const clearPendingAssociationRetry = useCallback((jobId: string) => {
+    associationAttempts.current.delete(jobId);
+    setPendingAssociationRetries((prev) => {
+      if (!(jobId in prev)) return prev;
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
+  }, []);
+
+  const applyCompanyIdentityChanges = useCallback(
+    async (
+      job: JobApplication,
+      identity: JobCompanyIdentitySubmission,
+      ownerId: string | undefined,
+      isIdentityOnly: boolean
+    ): Promise<JobModalSaveResult | void> => {
+      if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+
+      const currentResolved = resolveCompanyForJob?.(job) ?? null;
+      const previousCompanyId =
+        currentResolved?.association?.companyId ?? currentResolved?.company?.id ?? null;
+      const needsAssociationCall = Boolean(
+        onAssociateJobCompany &&
+        (
+          identity.mode === 'select' ||
+          identity.mode === 'separate' ||
+          !currentResolved?.association ||
+          currentResolved.isStale ||
+          (identity.jobFieldsDirty &&
+            currentResolved.association.normalizedCompanyNameSnapshot !==
+              normalizeCompanyName(job.company))
+        )
+      );
+
+      let targetCompanyId: string | null = currentResolved?.company?.id ?? null;
+      let targetCompanyRevision: number | null =
+        identity.expectedCompanyRevision ?? currentResolved?.company?.revision ?? null;
+      let currentCompanyDomain: string | null = currentResolved?.company?.websiteDomain ?? null;
+      let currentCompanyProvenance = currentResolved?.company?.domainProvenance ?? null;
+      let assocResult: AssociateJobCompanyResult | null = null;
+
+      try {
+        if (needsAssociationCall && onAssociateJobCompany) {
+          const shouldGuardSelectCompanyRevision =
+            identity.mode === 'select' &&
+            (identity.websiteChanged || Boolean(identity.expectedCompanyWasConflict));
+          assocResult = await onAssociateJobCompany({
+            jobId: job.id,
+            expectedCompanyName: job.company,
+            expectedOwnerId: ownerId,
+            mode: identity.mode,
+            selectedCompanyId: identity.mode === 'select' ? (identity.selectedCompanyId ?? null) : null,
+            domainHint:
+              identity.mode === 'automatic' || identity.mode === 'separate'
+                ? (identity.matchingDomainHint ?? (identity.websiteChanged ? (identity.websiteDomain ?? null) : null))
+                : null,
+            expectedAssociationRevision:
+              identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null,
+            expectedCompanyRevision: shouldGuardSelectCompanyRevision
+              ? (identity.expectedCompanyRevision ?? null)
+              : null,
+          });
+          if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+          targetCompanyId = assocResult.company.id;
+          currentCompanyDomain = assocResult.company.websiteDomain ?? null;
+          currentCompanyProvenance = assocResult.company.domainProvenance ?? null;
+
+          // When select validated expectedCompanyRevision in SQL (or a brand-new
+          // Company was created), assocResult.company.revision is authoritative;
+          // otherwise preserve the captured revision so concurrent edits are never
+          // overwritten.
+          if (
+            identity.mode === 'separate' ||
+            assocResult.createdCompany ||
+            shouldGuardSelectCompanyRevision
+          ) {
+            targetCompanyRevision = assocResult.company.revision;
+          } else {
+            targetCompanyRevision = identity.expectedCompanyRevision ?? assocResult.company.revision;
+          }
+          clearPendingAssociationRetry(job.id);
+        }
+
+        if (identity.websiteChanged && onUpdateCompanyWebsite) {
+          const completedAssociation = assocResult
+            ? { company: assocResult.company, association: assocResult.association }
+            : undefined;
+
+          // Verify separation actually moved this application to a fresh Company
+          // before mutating its website.
+          if (
+            identity.mode === 'separate' &&
+            assocResult &&
+            (!assocResult.createdCompany ||
+              (previousCompanyId !== null && assocResult.company.id === previousCompanyId))
+          ) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              completedAssociation,
+              errorMessage: t.modal.companyIdentity.conflictError,
+            };
+          }
+
+          // Reject if another tab relinked this application to a different Company
+          // or bumped its association revision while a website edit was staged
+          // (checked whether or not an association RPC ran in this save).
+          const liveCompanyId = assocResult
+            ? assocResult.company.id
+            : (currentResolved?.company?.id ?? null);
+          const liveAssociation = assocResult
+            ? assocResult.association
+            : (currentResolved?.association ?? null);
+          const concurrentRelinkDetected = Boolean(
+            identity.mode !== 'separate' &&
+            (
+              (identity.expectedWebsiteTargetCompanyId &&
+                liveCompanyId !== null &&
+                liveCompanyId !== identity.expectedWebsiteTargetCompanyId) ||
+              (!assocResult &&
+                identity.expectedAssociationRevision != null &&
+                liveAssociation !== null &&
+                liveAssociation.revision !== identity.expectedAssociationRevision)
+            )
+          );
+
+          if (concurrentRelinkDetected) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              completedAssociation,
+              errorMessage: t.modal.companyIdentity.conflictError,
+            };
+          }
+
+          // Never apply a staged website edit to a preserved/flagged link or a
+          // Company other than the one the form showed.
+          const returnedNeedsReview = Boolean(
+            assocResult
+              ? assocResult.association.needsReview || assocResult.company.reviewState === 'conflict'
+              : identity.mode !== 'select' &&
+                (currentResolved?.association?.needsReview || currentResolved?.company?.reviewState === 'conflict')
+          );
+          const mismatchedExpectedCompany = Boolean(
+            assocResult &&
+            identity.mode !== 'separate' &&
+            !identity.expectedWebsiteTargetCompanyId &&
+            !assocResult.createdCompany &&
+            assocResult.company.normalizedName !== normalizeCompanyName(job.company)
+          );
+
+          if (returnedNeedsReview || mismatchedExpectedCompany) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              completedAssociation,
+              errorMessage: t.modal.companyIdentity.reviewRequiredBeforeWebsite,
+            };
+          }
+
+          if (targetCompanyId && targetCompanyRevision !== null) {
+            const desiredDomain = identity.websiteDomain ?? null;
+            const alreadyMatchesConfirmed =
+              currentCompanyDomain === desiredDomain &&
+              (desiredDomain === null || currentCompanyProvenance === 'user_confirmed');
+
+            if (!alreadyMatchesConfirmed) {
+              const websiteAssociationRevision = assocResult
+                ? assocResult.association.revision
+                : (identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null);
+              await onUpdateCompanyWebsite({
+                companyId: targetCompanyId,
+                websiteDomain: desiredDomain,
+                expectedRevision: targetCompanyRevision,
+                jobId: job.id,
+                expectedAssociationRevision: websiteAssociationRevision,
+                expectedOwnerId: ownerId,
+              });
+              if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+            }
+          }
+        }
+
+        clearPendingAssociationRetry(job.id);
+        setShowModal(false);
+        return;
+      } catch (error) {
+        if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+        const isConflict = isCompanyRevisionConflict(error);
+        if (isConflict) {
+          await onRefetchCompanies?.();
+        }
+        return {
+          keepOpen: true,
+          savedJob: job,
+          resetStagedRevision: isConflict,
+          completedAssociation: assocResult
+            ? { company: assocResult.company, association: assocResult.association }
+            : undefined,
+          errorMessage: isConflict
+            ? t.modal.companyIdentity.conflictError
+            : isIdentityOnly
+              ? t.modal.companyIdentity.saveIdentityOnlyError
+              : t.modal.companyIdentity.saveIdentityError,
+        };
+      }
+    },
+    [
+      resolveCompanyForJob,
+      onAssociateJobCompany,
+      onUpdateCompanyWebsite,
+      onRefetchCompanies,
+      clearPendingAssociationRetry,
+      t,
+    ]
+  );
+
+  const handleSaveJob = async (
+    data: Partial<JobApplication>,
+    identity?: JobCompanyIdentitySubmission
+  ): Promise<JobModalSaveResult | void> => {
     const ownerId = activeUserIdRef.current;
     const today = formatLocalDate();
+
+    // Identity-only changes on an existing application bypass job edits completely
+    // so jobs.updated_at and Application Events remain untouched.
+    if (data.id && identity && !identity.jobFieldsDirty) {
+      if (!identity.companyIdentityDirty) {
+        setShowModal(false);
+        return;
+      }
+      const existingJob = jobs.find((candidate) => candidate.id === data.id) ?? (data as JobApplication);
+      return applyCompanyIdentityChanges(existingJob, identity, ownerId, true);
+    }
 
     try {
       if (data.id) {
         const previousCompany = jobs.find((candidate) => candidate.id === data.id)?.company;
-        // Edit existing
+        // Edit existing job fields first
         setSavingJobId(data.id);
         const savedJob = await onEditJob({
           ...data,
@@ -561,6 +826,19 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         await onRefetchJobs?.();
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+
+        const hasExplicitIdentityStep = Boolean(
+          identity &&
+            (identity.companyIdentityDirty ||
+              identity.mode !== 'automatic' ||
+              identity.websiteChanged ||
+              Boolean(identity.matchingDomainHint))
+        );
+        if (hasExplicitIdentityStep && identity) {
+          setFormData(savedJob);
+          return applyCompanyIdentityChanges(savedJob, identity, ownerId, false);
+        }
+
         setShowModal(false);
 
         const employerChanged =
@@ -570,7 +848,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           void associateSavedJob(savedJob.id, savedJob.company, ownerId);
         }
       } else {
-        // Create new
+        // Create new job first
         const job: JobApplication = {
           id: Math.random().toString(36).substr(2, 9),
           company: data.company!,
@@ -588,6 +866,18 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         await onRefetchJobs?.();
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+
+        const hasExplicitIdentityStep = Boolean(
+          identity &&
+            (identity.mode !== 'automatic' ||
+              identity.websiteChanged ||
+              Boolean(identity.matchingDomainHint))
+        );
+        if (hasExplicitIdentityStep && identity) {
+          setFormData(savedJob);
+          return applyCompanyIdentityChanges(savedJob, identity, ownerId, false);
+        }
+
         setShowModal(false);
         void associateSavedJob(savedJob.id, savedJob.company, ownerId);
       }
@@ -1589,7 +1879,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       {/* Add/Edit/View Job Modal */}
       {showModal && (
         <JobModal
-          key={formData.id || 'new'} // Force remount when editing different job
+          key={modalKey} // Stable across partial saves; changes when opening a different job
           initialData={formData}
           language={language}
           mode={modalMode}
@@ -1604,6 +1894,15 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           onDataChanged={onRefetchJobs}
           initialShowInterviews={resumeCalendarImport}
           initialOpenCalendarImport={resumeCalendarImport}
+          companies={companies}
+          companyUsageCounts={companyUsageCounts}
+          resolvedCompany={
+            formData.id
+              ? resolveCompanyForJob?.(
+                  jobs.find((candidate) => candidate.id === formData.id) ?? (formData as JobApplication)
+                ) ?? null
+              : null
+          }
         />
       )}
 
