@@ -462,3 +462,259 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     await db.close();
   }
 });
+
+test('Company identity controls migration (#118) guards shared domains by owner/revision, rejects hiring hosts, keeps distinct names separate, and preserves jobs', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = new PGlite();
+  const ownerA = '00000000-0000-4000-8000-0000000000a1';
+  const ownerB = '00000000-0000-4000-8000-0000000000b2';
+
+  try {
+    await db.exec(`
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role;
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS
+        $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+
+      CREATE TABLE public.jobs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        company TEXT NOT NULL,
+        position TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'RESEARCH',
+        date_added DATE NOT NULL DEFAULT CURRENT_DATE,
+        last_updated DATE NOT NULL DEFAULT CURRENT_DATE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00'
+      );
+
+      CREATE TABLE public.application_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        job_id UUID NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        occurred_on DATE NOT NULL
+      );
+
+      CREATE FUNCTION public.touch_jobs_updated_at() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+      BEGIN
+        NEW.updated_at := clock_timestamp();
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER trg_jobs_updated_at
+        BEFORE UPDATE ON public.jobs
+        FOR EACH ROW EXECUTE FUNCTION public.touch_jobs_updated_at();
+    `);
+
+    await db.query('INSERT INTO auth.users (id) VALUES ($1), ($2)', [ownerA, ownerB]);
+
+    // Apply all three Phase 2 migrations; re-apply #118 migration for rerunnability.
+    await db.exec(readFileSync('migrations/add_companies_and_job_companies.sql', 'utf8'));
+    await db.exec(readFileSync('migrations/add_company_backfill.sql', 'utf8'));
+    const controlsMigration = readFileSync('migrations/add_company_identity_controls.sql', 'utf8');
+    await db.exec(controlsMigration);
+    await db.exec(controlsMigration);
+
+    // Verify least-privilege grants on update_company_website.
+    const grants = (await db.query<{ auth_exec: boolean; anon_exec: boolean }>(`
+      SELECT
+        has_function_privilege('authenticated', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS auth_exec,
+        has_function_privilege('anon', 'public.update_company_website(uuid, text, integer)', 'EXECUTE') AS anon_exec
+    `)).rows[0];
+    expect(grants).toEqual({ auth_exec: true, anon_exec: false });
+
+    // Seed jobs for Owner A.
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerA]);
+    const seededJobs = (await db.query<{ id: string; company: string }>(`
+      INSERT INTO public.jobs (user_id, company, position) VALUES
+        ($1, 'Google GmbH', 'Staff Engineer'),
+        ($1, 'Google Cloud', 'Solutions Architect'),
+        ($1, 'Google Cloud', 'Cloud Engineer'),
+        ($1, 'Mercury', 'Backend Engineer'),
+        ($1, 'Mercury', 'Frontend Engineer'),
+        ($1, 'Mercury', 'Mobile Engineer')
+      RETURNING id, company
+    `, [ownerA])).rows;
+    const [googleGmbhJob, googleCloudJob1, googleCloudJob2, mercuryJob1, mercuryJob2, mercuryJob3] = seededJobs;
+
+    const jobsSnapshotBefore = (await db.query('SELECT * FROM public.jobs ORDER BY id')).rows;
+    const eventsSnapshotBefore = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+
+    // 1. Link Google GmbH and confirm google.com via revision-guarded update_company_website.
+    const googleGmbhAssoc = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google GmbH', 'automatic', NULL, NULL, NULL)`,
+      [googleGmbhJob.id]
+    )).rows[0];
+    const updatedGoogle = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, googleGmbhAssoc.company_revision]
+    )).rows[0];
+    expect(updatedGoogle).toMatchObject({
+      id: googleGmbhAssoc.company_id,
+      display_name: 'Google GmbH',
+      website_domain: 'google.com',
+      domain_provenance: 'user_confirmed',
+      review_state: 'none',
+      revision: 2,
+    });
+
+    // 2. Stale revision raises company_revision_conflict.
+    await expect(
+      db.query(`SELECT * FROM public.update_company_website($1, 'alphabet.com', $2)`, [
+        googleGmbhAssoc.company_id,
+        1,
+      ])
+    ).rejects.toThrow(/company_revision_conflict/);
+
+    // 3. Shared hiring hosts, local hosts, and IPs are rejected at DB boundary.
+    for (const badDomain of [
+      'linkedin.com',
+      'de.linkedin.com',
+      'boards.greenhouse.io',
+      'jobs.lever.co',
+      'acme.wd3.myworkdayjobs.com',
+      'stepstone.de',
+      'indeed.de',
+      'localhost',
+      'app.local',
+      '127.0.0.1',
+    ]) {
+      await expect(
+        db.query(`SELECT * FROM public.update_company_website($1, $2, $3)`, [
+          googleGmbhAssoc.company_id,
+          badDomain,
+          updatedGoogle.revision,
+        ])
+      ).rejects.toThrow(/invalid_website_domain/);
+    }
+
+    // 4. Updating domain invalidates cached provider artwork in automatic mode,
+    //    but preserves uploaded artwork.
+    await db.query(
+      `UPDATE public.companies SET logo_provider = 'logo_dev', logo_object_path = 'u/c/v1.png', logo_etag = '"e1"', logo_verified_at = NOW() WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    );
+    const changedDomain = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.de', $2)`,
+      [googleGmbhAssoc.company_id, updatedGoogle.revision]
+    )).rows[0];
+    const afterDomainChangeRow = (await db.query<any>(
+      `SELECT logo_provider, logo_object_path, logo_etag, logo_verified_at FROM public.companies WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    )).rows[0];
+    expect(afterDomainChangeRow).toEqual({
+      logo_provider: null,
+      logo_object_path: null,
+      logo_etag: null,
+      logo_verified_at: null,
+    });
+    // Switch back to google.com and test uploaded preservation.
+    const backToGoogle = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, changedDomain.revision]
+    )).rows[0];
+    await db.query(
+      `UPDATE public.companies SET logo_mode = 'uploaded', logo_object_path = 'u/c/upload.png' WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    );
+    const uploadedDomainChange = (await db.query<any>(
+      `SELECT * FROM public.update_company_website($1, 'google.com', $2)`,
+      [googleGmbhAssoc.company_id, backToGoogle.revision]
+    )).rows[0];
+    expect(uploadedDomainChange.logo_mode).toBe('uploaded');
+    const uploadedRow = (await db.query<any>(
+      `SELECT logo_object_path FROM public.companies WHERE id = $1`,
+      [googleGmbhAssoc.company_id]
+    )).rows[0];
+    expect(uploadedRow.logo_object_path).toBe('u/c/upload.png');
+
+    // 5. Google Cloud on google.com stays separate from Google GmbH unless explicitly selected.
+    const googleCloud1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google Cloud', 'separate', NULL, NULL, NULL)`,
+      [googleCloudJob1.id]
+    )).rows[0];
+    expect(googleCloud1.company_id).not.toBe(googleGmbhAssoc.company_id);
+    await db.query(`SELECT * FROM public.update_company_website($1, 'google.com', $2)`, [
+      googleCloud1.company_id,
+      googleCloud1.company_revision,
+    ]);
+
+    // A second Google Cloud job with domain_hint google.com reuses Google Cloud (compatible name),
+    // never Google GmbH!
+    const googleCloud2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Google Cloud', 'automatic', NULL, 'google.com', NULL)`,
+      [googleCloudJob2.id]
+    )).rows[0];
+    expect(googleCloud2.company_id).toBe(googleCloud1.company_id);
+    expect(googleCloud2.needs_review).toBe(false);
+
+    // 6. Mercury homonyms: separate second Mercury, assign distinct domains, conflict on 3rd name-only,
+    //    and explicitly resolve the conflict via select.
+    const m1 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'automatic', NULL, NULL, NULL)`,
+      [mercuryJob1.id]
+    )).rows[0];
+    await db.query(`SELECT * FROM public.update_company_website($1, 'mercury.com', $2)`, [
+      m1.company_id,
+      m1.company_revision,
+    ]);
+    const m2 = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'separate', NULL, NULL, NULL)`,
+      [mercuryJob2.id]
+    )).rows[0];
+    expect(m2.company_id).not.toBe(m1.company_id);
+    await db.query(`SELECT * FROM public.update_company_website($1, 'mercury.co.uk', $2)`, [
+      m2.company_id,
+      m2.company_revision,
+    ]);
+    const m3Conflict = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'automatic', NULL, NULL, NULL)`,
+      [mercuryJob3.id]
+    )).rows[0];
+    expect(m3Conflict.needs_review).toBe(true);
+    expect(m3Conflict.company_review_state).toBe('conflict');
+
+    // Explicitly confirming m3Conflict's own conflict Company clears conflict state and needs_review.
+    const m3Resolved = (await db.query<any>(
+      `SELECT * FROM public.associate_job_company($1, 'Mercury', 'select', $2, NULL, $3)`,
+      [mercuryJob3.id, m3Conflict.company_id, m3Conflict.association_revision]
+    )).rows[0];
+    expect(m3Resolved.needs_review).toBe(false);
+    expect(m3Resolved.company_review_state).toBe('none');
+    expect(m3Resolved.association_source).toBe('explicit');
+
+    // 7. Cross-account denial: Owner B cannot update Owner A's Company or select it.
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerB]);
+    const ownerBJob = (await db.query<{ id: string }>(
+      `INSERT INTO public.jobs (user_id, company, position) VALUES ($1, 'Google GmbH', 'SRE') RETURNING id`,
+      [ownerB]
+    )).rows[0];
+    await expect(
+      db.query(`SELECT * FROM public.update_company_website($1, 'evil.com', $2)`, [
+        googleGmbhAssoc.company_id,
+        uploadedDomainChange.revision,
+      ])
+    ).rejects.toThrow(/company_not_found/);
+    await expect(
+      db.query(`SELECT * FROM public.associate_job_company($1, 'Google GmbH', 'select', $2, NULL, NULL)`, [
+        ownerBJob.id,
+        googleGmbhAssoc.company_id,
+      ])
+    ).rejects.toThrow(/company_not_found/);
+
+    // 8. Owner A's public.jobs and public.application_events are 100% untouched.
+    const ownerAJobsAfter = (await db.query(
+      `SELECT * FROM public.jobs WHERE user_id = $1 ORDER BY id`,
+      [ownerA]
+    )).rows;
+    const eventsAfter = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+    expect(ownerAJobsAfter).toEqual(jobsSnapshotBefore);
+    expect(eventsAfter).toEqual(eventsSnapshotBefore);
+  } finally {
+    await db.close();
+  }
+});

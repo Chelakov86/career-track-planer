@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAllRows } from '../lib/fetchAllRows';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { findJobsNeedingCompanyRepair, resolveJobCompanyIdentity } from '../lib/companyIdentity';
@@ -15,6 +15,7 @@ import {
   JobCompanyAssociation,
   JobCompanyAssociationSource,
   ResolvedJobCompany,
+  UpdateCompanyWebsiteParams,
   User,
 } from '../types';
 
@@ -61,6 +62,19 @@ interface DbAssociateRpcRow {
   domain_hint: string | null;
   association_revision: number;
   created_company: boolean;
+}
+
+interface DbUpdateCompanyWebsiteRpcRow {
+  id: string;
+  display_name: string;
+  normalized_name: string;
+  website_domain: string | null;
+  domain_provenance: CompanyDomainProvenance | null;
+  logo_mode: CompanyLogoMode;
+  review_state: CompanyReviewState;
+  revision: number;
+  created_at: string;
+  updated_at: string;
 }
 
 const COMPANY_SELECT_COLUMNS =
@@ -458,6 +472,60 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     [runAssociation]
   );
 
+  const updateCompanyWebsite = useCallback(
+    async (params: UpdateCompanyWebsiteParams): Promise<Company> => {
+      const ownerId = activeUserIdRef.current;
+      if (!ownerId || (params.expectedOwnerId && params.expectedOwnerId !== ownerId)) {
+        throw new Error('User is not authenticated');
+      }
+
+      const { data, error } = await supabase.rpc('update_company_website', {
+        p_company_id: params.companyId,
+        p_website_domain: params.websiteDomain ?? null,
+        p_expected_revision: params.expectedRevision,
+      });
+
+      if (error) {
+        console.error('Error updating company website:', error);
+        throw new Error(error.message);
+      }
+
+      const row = (Array.isArray(data) ? data[0] : data) as DbUpdateCompanyWebsiteRpcRow | null | undefined;
+      if (!row || !row.id) {
+        throw new Error('Empty company update response');
+      }
+
+      const updated: Company = {
+        id: row.id,
+        displayName: row.display_name,
+        normalizedName: row.normalized_name,
+        websiteDomain: row.website_domain ?? null,
+        domainProvenance: row.domain_provenance ?? null,
+        logoMode: row.logo_mode,
+        reviewState: row.review_state,
+        revision: row.revision,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+
+      if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+        mutationVersion.current += 1;
+        setStateOwnerId(ownerId);
+        setCompaniesById((prev) => {
+          const existing = prev[updated.id];
+          if (existing && existing.revision > updated.revision) return prev;
+          return {
+            ...prev,
+            [updated.id]: { ...updated, createdAt: existing?.createdAt ?? updated.createdAt },
+          };
+        });
+      }
+
+      return updated;
+    },
+    []
+  );
+
   // On load and tab return, repair missing links or stale snapshots once both
   // persisted jobs and complete paginated company snapshots match the active owner.
   useEffect(() => {
@@ -587,14 +655,33 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     [userId, stateOwnerId, completeSnapshotOwnerId, associationsByJobId, companiesById, hasCompleteSnapshot, loadFailed]
   );
 
+  const companies = useMemo(() => {
+    if (!userId || stateOwnerId !== userId) return [] as Company[];
+    return (Object.values(companiesById) as Company[]).sort(
+      (a, b) => a.displayName.localeCompare(b.displayName) || a.id.localeCompare(b.id)
+    );
+  }, [userId, stateOwnerId, companiesById]);
+
+  const companyUsageCounts = useMemo(() => {
+    if (!userId || stateOwnerId !== userId) return {} as Record<string, number>;
+    const counts: Record<string, number> = {};
+    for (const assoc of Object.values(associationsByJobId) as JobCompanyAssociation[]) {
+      counts[assoc.companyId] = (counts[assoc.companyId] ?? 0) + 1;
+    }
+    return counts;
+  }, [userId, stateOwnerId, associationsByJobId]);
+
   return {
+    companies,
     companiesById,
     associationsByJobId,
+    companyUsageCounts,
     loading,
     loadFailed,
     hasCompleteSnapshot,
     resolveCompanyForJob,
     associateJobCompany,
+    updateCompanyWebsite,
     removeAssociationForJob,
     refetchCompanies,
   };

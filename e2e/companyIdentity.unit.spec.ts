@@ -2,6 +2,12 @@ import { test, expect } from '@playwright/test';
 import { fetchAllRows } from '../src/lib/fetchAllRows';
 import { normalizeCompanyName } from '../src/lib/companyMonogram';
 import { findJobsNeedingCompanyRepair, resolveJobCompanyIdentity } from '../src/lib/companyIdentity';
+import {
+  filterCompanySuggestions,
+  isSharedHiringListingUrl,
+  normalizeCompanyWebsite,
+  predictAutomaticCompanyMatch,
+} from '../src/lib/companyDomain';
 import type { Company, JobCompanyAssociation } from '../src/types';
 
 test.describe('companyIdentity Unit Tests', () => {
@@ -334,5 +340,207 @@ test.describe('companyIdentity Unit Tests', () => {
         reason: 'missing',
       },
     ]);
+  });
+});
+
+test.describe('Company website normalization and employer matching (#118)', () => {
+  test('normalizes bare public domains and HTTP(S) URLs with public-suffix-aware parsing', () => {
+    expect(normalizeCompanyWebsite('')).toEqual({ ok: true, domain: null });
+    expect(normalizeCompanyWebsite('   ')).toEqual({ ok: true, domain: null });
+    expect(normalizeCompanyWebsite(null)).toEqual({ ok: true, domain: null });
+
+    expect(normalizeCompanyWebsite('STRIPE.COM')).toEqual({ ok: true, domain: 'stripe.com' });
+    expect(normalizeCompanyWebsite('www.stripe.com.')).toEqual({ ok: true, domain: 'stripe.com' });
+    expect(normalizeCompanyWebsite('https://WWW.Example.co.uk/careers?ref=1#top')).toEqual({
+      ok: true,
+      domain: 'example.co.uk',
+    });
+    expect(normalizeCompanyWebsite('http://careers.zalando.de:80/jobs')).toEqual({
+      ok: true,
+      domain: 'careers.zalando.de',
+    });
+    expect(normalizeCompanyWebsite('https://stripe.com:443/about')).toEqual({
+      ok: true,
+      domain: 'stripe.com',
+    });
+    expect(normalizeCompanyWebsite('https://münchen.de/')).toEqual({
+      ok: true,
+      domain: 'xn--mnchen-3ya.de',
+    });
+  });
+
+  test('rejects credentials, IPs, private/local hosts, nonstandard ports, malformed domains, and shared hiring hosts', () => {
+    expect(normalizeCompanyWebsite('https://user:pass@stripe.com')).toEqual({
+      ok: false,
+      error: 'credentials_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('https://@stripe.com')).toEqual({
+      ok: false,
+      error: 'credentials_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('stripe.com:8080')).toEqual({
+      ok: false,
+      error: 'port_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('https://stripe.com:80')).toEqual({
+      ok: false,
+      error: 'port_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('127.0.0.1')).toEqual({
+      ok: false,
+      error: 'ip_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('https://[::1]/')).toEqual({
+      ok: false,
+      error: 'ip_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('localhost')).toEqual({
+      ok: false,
+      error: 'private_host_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('app.local')).toEqual({
+      ok: false,
+      error: 'private_host_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('service.internal')).toEqual({
+      ok: false,
+      error: 'private_host_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('intranet')).toEqual({
+      ok: false,
+      error: 'private_host_not_allowed',
+    });
+    expect(normalizeCompanyWebsite('ftp://stripe.com')).toEqual({
+      ok: false,
+      error: 'invalid_protocol',
+    });
+    expect(normalizeCompanyWebsite('javascript:alert(1)')).toEqual({
+      ok: false,
+      error: 'invalid_protocol',
+    });
+    expect(normalizeCompanyWebsite('co.uk')).toEqual({
+      ok: false,
+      error: 'invalid_domain',
+    });
+    expect(normalizeCompanyWebsite('not a domain')).toEqual({
+      ok: false,
+      error: 'invalid_domain',
+    });
+    expect(normalizeCompanyWebsite(`https://${'a'.repeat(2050)}.com`)).toEqual({
+      ok: false,
+      error: 'too_long',
+    });
+
+    const sharedHiringUrls = [
+      'linkedin.com',
+      'https://www.linkedin.com/jobs/view/123456',
+      'https://de.linkedin.com/company/zalando',
+      'indeed.com',
+      'https://de.indeed.com/viewjob?jk=abc',
+      'https://www.indeed.co.uk/jobs',
+      'stepstone.de',
+      'https://www.stepstone.de/stellenangebote--Dev--123.html',
+      'https://boards.greenhouse.io/zalando/jobs/42',
+      'https://job-boards.eu.greenhouse.io/acme/jobs/1',
+      'https://jobs.lever.co/example/123',
+      'workday.com',
+      'https://acme.wd3.myworkdayjobs.com/en-US/careers',
+      'https://wd1.myworkdaysite.com/recruiting/acme',
+    ];
+    for (const url of sharedHiringUrls) {
+      expect(normalizeCompanyWebsite(url), `should reject ${url}`).toEqual({
+        ok: false,
+        error: 'shared_hiring_host',
+      });
+      expect(isSharedHiringListingUrl(url), `should recognize listing platform ${url}`).toBe(true);
+    }
+    expect(isSharedHiringListingUrl('https://careers.zalando.de/jobs/1')).toBe(false);
+  });
+
+  test('filters local saved suggestions including retained employers and predicts compatible matches', () => {
+    const googleGmbh: Company = {
+      id: 'c-google-gmbh',
+      displayName: 'Google GmbH',
+      normalizedName: 'google gmbh',
+      websiteDomain: 'google.com',
+      domainProvenance: 'user_confirmed',
+      logoMode: 'automatic',
+      reviewState: 'none',
+      revision: 2,
+      createdAt: '2026-06-01T00:00:00Z',
+      updatedAt: '2026-06-01T00:00:00Z',
+    };
+    const mercuryUs: Company = {
+      id: 'c-mercury-us',
+      displayName: 'Mercury',
+      normalizedName: 'mercury',
+      websiteDomain: 'mercury.com',
+      domainProvenance: 'user_confirmed',
+      logoMode: 'automatic',
+      reviewState: 'none',
+      revision: 1,
+      createdAt: '2026-06-01T00:00:00Z',
+      updatedAt: '2026-06-01T00:00:00Z',
+    };
+    const mercuryUk: Company = {
+      id: 'c-mercury-uk',
+      displayName: 'Mercury',
+      normalizedName: 'mercury',
+      websiteDomain: 'mercury.co.uk',
+      domainProvenance: 'user_confirmed',
+      logoMode: 'automatic',
+      reviewState: 'none',
+      revision: 1,
+      createdAt: '2026-06-01T00:00:00Z',
+      updatedAt: '2026-06-01T00:00:00Z',
+    };
+    const retainedCorp: Company = {
+      id: 'c-retained',
+      displayName: 'Retained Labs',
+      normalizedName: 'retained labs',
+      websiteDomain: 'retainedlabs.de',
+      domainProvenance: 'user_confirmed',
+      logoMode: 'automatic',
+      reviewState: 'none',
+      revision: 1,
+      createdAt: '2026-06-01T00:00:00Z',
+      updatedAt: '2026-06-01T00:00:00Z',
+    };
+
+    const allCompanies = [googleGmbh, mercuryUs, mercuryUk, retainedCorp];
+    const usageCounts = {
+      'c-google-gmbh': 2,
+      'c-mercury-us': 1,
+      'c-mercury-uk': 1,
+    };
+
+    const retainedResults = filterCompanySuggestions(allCompanies, usageCounts, 'retained');
+    expect(retainedResults).toHaveLength(1);
+    expect(retainedResults[0]).toMatchObject({
+      company: retainedCorp,
+      usageCount: 0,
+      isRetained: true,
+    });
+    expect(filterCompanySuggestions(allCompanies, usageCounts, 'mercury.co.uk').map((r) => r.company.id)).toEqual([
+      'c-mercury-uk',
+    ]);
+
+    const googleCloudMatch = predictAutomaticCompanyMatch(allCompanies, 'Google Cloud', 'google.com');
+    expect(googleCloudMatch.kind).toBe('separate_distinct');
+    expect(googleCloudMatch.matchedCompany).toBeNull();
+    expect(googleCloudMatch.relatedDomainCompanies.map((c) => c.id)).toEqual(['c-google-gmbh']);
+
+    expect(predictAutomaticCompanyMatch(allCompanies, 'Mercury', 'mercury.co.uk')).toMatchObject({
+      kind: 'existing',
+      matchedCompany: mercuryUk,
+    });
+    expect(predictAutomaticCompanyMatch(allCompanies, 'Mercury', 'mercury.io')).toMatchObject({
+      kind: 'separate_distinct',
+      matchedCompany: null,
+    });
+    expect(predictAutomaticCompanyMatch(allCompanies, 'Mercury', null)).toMatchObject({
+      kind: 'conflict',
+      matchedCompany: null,
+    });
   });
 });

@@ -1,6 +1,25 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { X, ExternalLink, ChevronDown, ChevronRight, Calendar } from 'lucide-react';
-import { JobApplication, ApplicationStatus, Language, InterviewRound } from '../types';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+    X,
+    ExternalLink,
+    ChevronDown,
+    ChevronRight,
+    Calendar,
+    AlertTriangle,
+    Globe,
+    Split,
+    CheckCircle2,
+} from 'lucide-react';
+import {
+    JobApplication,
+    ApplicationStatus,
+    Language,
+    InterviewRound,
+    Company,
+    ResolvedJobCompany,
+    JobCompanyIdentitySubmission,
+    AssociateJobCompanyMode,
+} from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME, INTERVIEW_ROUND_STATUS_THEME } from '../lib/statusTheme';
 import { useInterviewRounds } from '../hooks/useInterviewRounds';
@@ -8,18 +27,39 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { InterviewRoundItem } from './InterviewRoundItem';
 import { useAuth } from '../contexts/AuthContext';
 import { GoogleCalendarImportPicker } from './GoogleCalendarImportPicker';
+import { CompanyLogo } from './CompanyLogo';
 import { formatLocalDate, formatLocalizedDateOnly, formatUpdatedAt } from '../lib/date';
+import { normalizeCompanyName } from '../lib/companyMonogram';
+import {
+    CompanyWebsiteValidationError,
+    filterCompanySuggestions,
+    findConfirmedCompaniesByDomain,
+    normalizeCompanyWebsite,
+    predictAutomaticCompanyMatch,
+} from '../lib/companyDomain';
+
+export interface JobModalSaveResult {
+    keepOpen?: boolean;
+    errorMessage?: string;
+    savedJob?: JobApplication;
+}
 
 interface JobModalProps {
     initialData: Partial<JobApplication>;
     language: Language;
     mode?: 'view' | 'edit';
-    onSave: (data: Partial<JobApplication>) => void | Promise<void>;
+    onSave: (
+        data: Partial<JobApplication>,
+        companyIdentity?: JobCompanyIdentitySubmission
+    ) => void | JobModalSaveResult | Promise<void | JobModalSaveResult>;
     onCancel: () => void;
     onEdit?: () => void;
     onDataChanged?: () => void;
     initialShowInterviews?: boolean;
     initialOpenCalendarImport?: boolean;
+    companies?: Company[];
+    companyUsageCounts?: Record<string, number>;
+    resolvedCompany?: ResolvedJobCompany | null;
 }
 
 export const JobModal: React.FC<JobModalProps> = ({
@@ -31,10 +71,15 @@ export const JobModal: React.FC<JobModalProps> = ({
     onEdit,
     onDataChanged,
     initialShowInterviews = false,
-    initialOpenCalendarImport = false
+    initialOpenCalendarImport = false,
+    companies = [],
+    companyUsageCounts = {},
+    resolvedCompany = null,
 }) => {
     const { user } = useAuth();
-    const [showInterviews, setShowInterviews] = useState(initialShowInterviews || initialData.status === ApplicationStatus.INTERVIEW);
+    const [showInterviews, setShowInterviews] = useState(
+        initialShowInterviews || initialData.status === ApplicationStatus.INTERVIEW
+    );
     const [showCalendarImport, setShowCalendarImport] = useState(initialOpenCalendarImport);
 
     const ensureAbsoluteUrl = (url: string) => {
@@ -44,15 +89,71 @@ export const JobModal: React.FC<JobModalProps> = ({
     };
 
     const [saving, setSaving] = useState(false);
-    const [formData, setFormData] = useState(initialData);
+    const [baselineJob, setBaselineJob] = useState<Partial<JobApplication>>(initialData);
+    const [formData, setFormData] = useState<Partial<JobApplication>>(initialData);
+
+    const initialCompany = resolvedCompany?.company ?? null;
+    const initialAssociation = resolvedCompany?.association ?? null;
+    const initialCompanyId = initialCompany?.id ?? null;
+    const initialWebsiteDomain = initialCompany?.websiteDomain ?? '';
+    const hasNeedsReview = Boolean(
+        baselineJob.id &&
+        (initialAssociation?.needsReview || initialCompany?.reviewState === 'conflict')
+    );
+
+    // Company identity staged state (edit mode)
+    const [showCompanyIdentity, setShowCompanyIdentity] = useState(false);
+    const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+    const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
+    const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
+    const [separateCompany, setSeparateCompany] = useState(false);
+    const [confirmCurrentReview, setConfirmCurrentReview] = useState(false);
+    const [websiteInput, setWebsiteInput] = useState<string>(initialWebsiteDomain);
+    const [websiteError, setWebsiteError] = useState<CompanyWebsiteValidationError | null>(null);
+    const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
+    const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
+
     const dialogRef = useRef<HTMLDivElement>(null);
     const discardRef = useRef<HTMLDialogElement>(null);
     const companyRef = useRef<HTMLInputElement>(null);
+    const websiteRef = useRef<HTMLInputElement>(null);
+    const companyFieldWrapperRef = useRef<HTMLDivElement>(null);
+    const suggestionsOpenRef = useRef(false);
+    suggestionsOpenRef.current = suggestionsOpen;
+
     useFocusTrap(dialogRef, true, mode === 'edit' ? companyRef : undefined);
     const t = TRANSLATIONS[language];
+    const ci = t.modal.companyIdentity;
     const columns = Object.values(ApplicationStatus);
     const currentStatus = formData.status || ApplicationStatus.RESEARCH;
     const formattedUpdatedAt = formatUpdatedAt(formData.updatedAt, formData.lastUpdated || '', language);
+
+    // Keep website input synced with refreshed server metadata when the user hasn't edited it.
+    useEffect(() => {
+        if (!websiteTouchedByUser && !selectedCompanyId && !separateCompany) {
+            setWebsiteInput(initialWebsiteDomain);
+        }
+    }, [initialWebsiteDomain, websiteTouchedByUser, selectedCompanyId, separateCompany]);
+
+    // Close suggestions on outside pointer interaction.
+    useEffect(() => {
+        if (!suggestionsOpen) return;
+        const handleOutside = (event: MouseEvent | TouchEvent) => {
+            if (
+                companyFieldWrapperRef.current &&
+                !companyFieldWrapperRef.current.contains(event.target as Node)
+            ) {
+                setSuggestionsOpen(false);
+                setActiveSuggestionIndex(-1);
+            }
+        };
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('touchstart', handleOutside, { passive: true });
+        return () => {
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('touchstart', handleOutside);
+        };
+    }, [suggestionsOpen]);
 
     // Interview rounds hook (only active for existing jobs)
     const { rounds, addRound, updateRound, deleteRound } = useInterviewRounds(
@@ -65,12 +166,103 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (hasRounds || currentStatus === ApplicationStatus.INTERVIEW) setShowInterviews(true);
     }, [hasRounds, currentStatus]);
 
-    // Interview Rounds persist independently of the application form.
-    const dirty = mode === 'edit' && (
-        currentStatus !== (initialData.status || ApplicationStatus.RESEARCH) ||
-        (['company', 'position', 'location', 'salary', 'link', 'notes'] as const)
-            .some(key => (formData[key] ?? '') !== (initialData[key] ?? ''))
+    const companiesById = useMemo(() => {
+        const map: Record<string, Company> = {};
+        for (const item of companies) {
+            map[item.id] = item;
+        }
+        return map;
+    }, [companies]);
+
+    const suggestions = useMemo(
+        () => filterCompanySuggestions(companies, companyUsageCounts, formData.company || ''),
+        [companies, companyUsageCounts, formData.company]
     );
+
+    useEffect(() => {
+        if (activeSuggestionIndex >= suggestions.length) {
+            setActiveSuggestionIndex(suggestions.length > 0 ? suggestions.length - 1 : -1);
+        }
+    }, [suggestions.length, activeSuggestionIndex]);
+
+    const selectedCompany = selectedCompanyId ? companiesById[selectedCompanyId] ?? null : null;
+
+    const parsedWebsite = useMemo(
+        () => normalizeCompanyWebsite(websiteInput),
+        [websiteInput]
+    );
+
+    const trimmedCompany = (formData.company ?? '').trim();
+    const normalizedFormCompany = useMemo(
+        () => normalizeCompanyName(trimmedCompany),
+        [trimmedCompany]
+    );
+    const normalizedBaselineCompany = useMemo(
+        () => normalizeCompanyName(baselineJob.company ?? ''),
+        [baselineJob.company]
+    );
+    const companyTextChanged = Boolean(baselineJob.id) && normalizedFormCompany !== normalizedBaselineCompany;
+
+    // Determine which Company record this save will effectively target.
+    const predictedAutoMatch = useMemo(
+        () =>
+            predictAutomaticCompanyMatch(
+                companies,
+                trimmedCompany,
+                parsedWebsite.ok ? parsedWebsite.domain : null
+            ),
+        [companies, trimmedCompany, parsedWebsite]
+    );
+
+    const isExistingUnchangedLink = Boolean(
+        baselineJob.id &&
+        initialCompany &&
+        !companyTextChanged &&
+        !selectedCompanyId &&
+        !separateCompany
+    );
+
+    const effectiveTargetCompany: Company | null = separateCompany
+        ? null
+        : selectedCompany
+            ? selectedCompany
+            : isExistingUnchangedLink
+                ? initialCompany
+                : predictedAutoMatch.matchedCompany;
+
+    const websiteBaselineForComparison = separateCompany
+        ? ''
+        : selectedCompany
+            ? (selectedCompany.websiteDomain ?? '')
+            : isExistingUnchangedLink
+                ? initialWebsiteDomain
+                : (effectiveTargetCompany?.websiteDomain ?? '');
+
+    const websiteChanged = useMemo(() => {
+        const trimmed = websiteInput.trim();
+        if (!parsedWebsite.ok) {
+            return trimmed !== websiteBaselineForComparison;
+        }
+        return (parsedWebsite.domain ?? '') !== websiteBaselineForComparison;
+    }, [websiteInput, parsedWebsite, websiteBaselineForComparison]);
+
+    const companySelectionChanged = Boolean(
+        separateCompany ||
+        confirmCurrentReview ||
+        (selectedCompanyId !== null && selectedCompanyId !== initialCompanyId)
+    );
+
+    // Interview Rounds persist independently of the application form.
+    const jobFieldsDirty =
+        mode === 'edit' &&
+        (currentStatus !== (baselineJob.status || ApplicationStatus.RESEARCH) ||
+            (['company', 'position', 'location', 'salary', 'link', 'notes'] as const).some(
+                (key) => (formData[key] ?? '') !== (baselineJob[key] ?? '')
+            ));
+
+    const companyIdentityDirty = mode === 'edit' && (companySelectionChanged || websiteChanged);
+    const dirty = jobFieldsDirty || companyIdentityDirty;
+
     const requestClose = useCallback(() => {
         if (saving) return;
         if (dirty) discardRef.current?.showModal();
@@ -80,6 +272,12 @@ export const JobModal: React.FC<JobModalProps> = ({
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape' && !discardRef.current?.open) {
+                if (suggestionsOpenRef.current) {
+                    event.preventDefault();
+                    setSuggestionsOpen(false);
+                    setActiveSuggestionIndex(-1);
+                    return;
+                }
                 event.preventDefault();
                 requestClose();
             }
@@ -88,14 +286,267 @@ export const JobModal: React.FC<JobModalProps> = ({
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [requestClose]);
 
+    const handleSelectSavedCompany = useCallback((company: Company) => {
+        setFormData((prev) => ({ ...prev, company: company.displayName }));
+        setSelectedCompanyId(company.id);
+        setSeparateCompany(false);
+        setConfirmCurrentReview(false);
+        setWebsiteInput(company.websiteDomain ?? '');
+        setWebsiteTouchedByUser(false);
+        setWebsiteError(null);
+        setIdentitySaveError(null);
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+    }, []);
+
+    const handleCompanyInputChange = useCallback(
+        (nextValue: string) => {
+            setFormData((prev) => ({ ...prev, company: nextValue }));
+            setIdentitySaveError(null);
+
+            if (selectedCompanyId) {
+                const chosen = companiesById[selectedCompanyId];
+                if (!chosen || normalizeCompanyName(nextValue) !== chosen.normalizedName) {
+                    setSelectedCompanyId(null);
+                    setConfirmCurrentReview(false);
+                    if (!websiteTouchedByUser) {
+                        const isBackToInitial =
+                            Boolean(baselineJob.id) &&
+                            normalizeCompanyName(nextValue) === normalizedBaselineCompany;
+                        setWebsiteInput(isBackToInitial ? initialWebsiteDomain : '');
+                    }
+                }
+            }
+
+            if (companies.length > 0) {
+                setSuggestionsOpen(true);
+            }
+            setActiveSuggestionIndex(-1);
+        },
+        [
+            selectedCompanyId,
+            companiesById,
+            websiteTouchedByUser,
+            baselineJob.id,
+            normalizedBaselineCompany,
+            initialWebsiteDomain,
+            companies.length,
+        ]
+    );
+
+    const handleCompanyKeyDown = useCallback(
+        (event: React.KeyboardEvent<HTMLInputElement>) => {
+            if (saving) return;
+
+            if (event.key === 'ArrowDown') {
+                if (suggestions.length === 0) return;
+                event.preventDefault();
+                if (!suggestionsOpen) {
+                    setSuggestionsOpen(true);
+                    setActiveSuggestionIndex(0);
+                } else {
+                    setActiveSuggestionIndex((prev) => (prev + 1) % suggestions.length);
+                }
+                return;
+            }
+
+            if (event.key === 'ArrowUp') {
+                if (!suggestionsOpen || suggestions.length === 0) return;
+                event.preventDefault();
+                setActiveSuggestionIndex((prev) =>
+                    prev <= 0 ? suggestions.length - 1 : prev - 1
+                );
+                return;
+            }
+
+            if (event.key === 'Enter') {
+                if (
+                    suggestionsOpen &&
+                    activeSuggestionIndex >= 0 &&
+                    suggestions[activeSuggestionIndex]
+                ) {
+                    event.preventDefault();
+                    handleSelectSavedCompany(suggestions[activeSuggestionIndex].company);
+                }
+                return;
+            }
+
+            if (event.key === 'Escape') {
+                if (suggestionsOpen) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSuggestionsOpen(false);
+                    setActiveSuggestionIndex(-1);
+                }
+                return;
+            }
+
+            if (event.key === 'Tab') {
+                if (suggestionsOpen) {
+                    setSuggestionsOpen(false);
+                    setActiveSuggestionIndex(-1);
+                }
+            }
+        },
+        [saving, suggestions, suggestionsOpen, activeSuggestionIndex, handleSelectSavedCompany]
+    );
+
+    const handleToggleSeparate = useCallback(() => {
+        setIdentitySaveError(null);
+        setWebsiteError(null);
+        if (!separateCompany) {
+            setSeparateCompany(true);
+            setSelectedCompanyId(null);
+            setConfirmCurrentReview(false);
+            if (!websiteTouchedByUser || websiteInput.trim() === initialWebsiteDomain) {
+                setWebsiteInput('');
+                setWebsiteTouchedByUser(false);
+            }
+        } else {
+            setSeparateCompany(false);
+            if (!websiteTouchedByUser) {
+                setWebsiteInput(initialWebsiteDomain);
+            }
+        }
+    }, [separateCompany, websiteTouchedByUser, websiteInput, initialWebsiteDomain]);
+
+    const handleConfirmCurrentCompany = useCallback(() => {
+        if (!initialCompany) return;
+        setSelectedCompanyId(initialCompany.id);
+        setSeparateCompany(false);
+        setConfirmCurrentReview(true);
+        setIdentitySaveError(null);
+    }, [initialCompany]);
+
+    // Related saved companies sharing the entered confirmed domain (e.g., Google GmbH when typing Google Cloud + google.com)
+    const relatedDomainCompanies = useMemo(() => {
+        if (!parsedWebsite.ok || !parsedWebsite.domain) return [];
+        const excludeId = separateCompany
+            ? null
+            : selectedCompanyId ?? (isExistingUnchangedLink ? initialCompanyId : effectiveTargetCompany?.id ?? null);
+        return findConfirmedCompaniesByDomain(companies, parsedWebsite.domain, excludeId);
+    }, [
+        parsedWebsite,
+        companies,
+        separateCompany,
+        selectedCompanyId,
+        isExistingUnchangedLink,
+        initialCompanyId,
+        effectiveTargetCompany,
+    ]);
+
+    // Candidate saved companies for resolving a flagged/needs-review association.
+    const reviewCandidates = useMemo(() => {
+        if (!hasNeedsReview) return [];
+        return companies
+            .filter(
+                (candidate) =>
+                    candidate.id !== initialCompanyId &&
+                    candidate.normalizedName === normalizedFormCompany &&
+                    candidate.reviewState !== 'conflict'
+            )
+            .sort((a, b) => (companyUsageCounts[b.id] ?? 0) - (companyUsageCounts[a.id] ?? 0));
+    }, [hasNeedsReview, companies, initialCompanyId, normalizedFormCompany, companyUsageCounts]);
+
+    const effectiveAffectedCount = useMemo(() => {
+        if (separateCompany) return 1;
+        if (selectedCompany) {
+            const existingCount = companyUsageCounts[selectedCompany.id] ?? 0;
+            const alreadyLinkedHere = baselineJob.id && initialCompanyId === selectedCompany.id;
+            return alreadyLinkedHere ? Math.max(1, existingCount) : existingCount + 1;
+        }
+        if (effectiveTargetCompany) {
+            const existingCount = companyUsageCounts[effectiveTargetCompany.id] ?? 0;
+            const alreadyLinkedHere = baselineJob.id && initialCompanyId === effectiveTargetCompany.id;
+            return alreadyLinkedHere ? Math.max(1, existingCount) : existingCount + 1;
+        }
+        return 1;
+    }, [separateCompany, selectedCompany, companyUsageCounts, baselineJob.id, initialCompanyId, effectiveTargetCompany]);
+
+    const canOfferSeparate = Boolean(
+        !saving &&
+        normalizedFormCompany &&
+        (
+            (baselineJob.id && (initialCompany !== null || separateCompany)) ||
+            (!baselineJob.id && (effectiveTargetCompany !== null || separateCompany))
+        )
+    );
+
     const company = formData.company?.trim();
     const position = formData.position?.trim();
+
     const handleSave = async (event: React.FormEvent) => {
         event.preventDefault();
         if (saving || !company || !position) return;
+
+        const websiteValidation = normalizeCompanyWebsite(websiteInput);
+        if (websiteValidation.ok === false) {
+            setWebsiteError(websiteValidation.error);
+            setShowCompanyIdentity(true);
+            setTimeout(() => websiteRef.current?.focus(), 0);
+            return;
+        }
+
+        setWebsiteError(null);
+        setIdentitySaveError(null);
+
+        // Determine association mode for this save.
+        let effectiveMode: AssociateJobCompanyMode = 'automatic';
+        let effectiveSelectedCompanyId: string | null = null;
+        if (separateCompany) {
+            effectiveMode = 'separate';
+        } else if (selectedCompanyId) {
+            effectiveMode = 'select';
+            effectiveSelectedCompanyId = selectedCompanyId;
+        } else if (
+            !isExistingUnchangedLink &&
+            websiteChanged &&
+            websiteValidation.domain &&
+            predictedAutoMatch.kind === 'separate_distinct'
+        ) {
+            // Distinct employer identity (e.g. Google Cloud on google.com or Mercury on mercury.co.uk
+            // while another employer owns a conflicting name/domain) stays separate unless selected.
+            effectiveMode = 'separate';
+        }
+
+        const expectedCompanyRevision =
+            effectiveMode === 'separate'
+                ? null
+                : effectiveMode === 'select'
+                    ? (selectedCompany?.revision ?? null)
+                    : isExistingUnchangedLink
+                        ? (initialCompany?.revision ?? null)
+                        : (effectiveTargetCompany?.revision ?? null);
+
+        const identitySubmission: JobCompanyIdentitySubmission = {
+            jobFieldsDirty,
+            companyIdentityDirty,
+            mode: effectiveMode,
+            selectedCompanyId: effectiveSelectedCompanyId,
+            websiteDomain: websiteValidation.domain,
+            websiteChanged,
+            expectedAssociationRevision: initialAssociation?.revision ?? null,
+            expectedCompanyRevision,
+        };
+
         setSaving(true);
         try {
-            await onSave({ ...formData, company, position });
+            const result = await onSave(
+                { ...formData, company, position },
+                identitySubmission
+            );
+            if (result && typeof result === 'object') {
+                if (result.savedJob) {
+                    setBaselineJob(result.savedJob);
+                    setFormData(result.savedJob);
+                }
+                if (result.keepOpen) {
+                    if (result.errorMessage) {
+                        setIdentitySaveError(result.errorMessage);
+                        setShowCompanyIdentity(true);
+                    }
+                }
+            }
         } finally {
             setSaving(false);
         }
@@ -116,6 +567,105 @@ export const JobModal: React.FC<JobModalProps> = ({
         onDataChanged?.();
     };
 
+    const previewName = separateCompany
+        ? trimmedCompany
+        : selectedCompany?.displayName ||
+          (isExistingUnchangedLink ? initialCompany?.displayName : undefined) ||
+          effectiveTargetCompany?.displayName ||
+          trimmedCompany;
+
+    const effectiveDisplayWebsite = parsedWebsite.ok
+        ? parsedWebsite.domain
+        : effectiveTargetCompany?.websiteDomain ?? null;
+
+    const currentSourceLabel = useMemo(() => {
+        if (hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany) {
+            return ci.sourceNeedsReview;
+        }
+        if (effectiveTargetCompany?.logoMode === 'uploaded') {
+            return ci.sourceUploaded;
+        }
+        if (effectiveDisplayWebsite) {
+            return `${ci.sourceWebsiteConfirmed} · ${effectiveDisplayWebsite}`;
+        }
+        return ci.sourceMonogram;
+    }, [
+        hasNeedsReview,
+        confirmCurrentReview,
+        selectedCompanyId,
+        separateCompany,
+        effectiveTargetCompany,
+        effectiveDisplayWebsite,
+        ci,
+    ]);
+
+    const affectedSummaryLabel = useMemo(() => {
+        if (separateCompany || (!effectiveTargetCompany && !baselineJob.id)) {
+            return ci.affectedNew;
+        }
+        if (effectiveAffectedCount > 1) {
+            return ci.affectedShared.replace('{count}', String(effectiveAffectedCount));
+        }
+        return ci.affectedSingle;
+    }, [separateCompany, effectiveTargetCompany, baselineJob.id, effectiveAffectedCount, ci]);
+
+    const scopeNoticeText = useMemo(() => {
+        if (separateCompany) {
+            return ci.scopeSeparateCompany;
+        }
+        if (confirmCurrentReview && initialCompany) {
+            return ci.reviewResolvedNotice.replace('{company}', initialCompany.displayName);
+        }
+        if (selectedCompany && selectedCompany.id !== initialCompanyId) {
+            const base = ci.scopeSelectCompany.replace('{company}', selectedCompany.displayName);
+            if (websiteChanged && effectiveAffectedCount > 1) {
+                return `${base} ${ci.scopeSharedWebsite
+                    .replace('{count}', String(effectiveAffectedCount))
+                    .replace('{company}', selectedCompany.displayName)}`;
+            }
+            return base;
+        }
+        if (
+            !isExistingUnchangedLink &&
+            websiteChanged &&
+            parsedWebsite.ok &&
+            parsedWebsite.domain &&
+            predictedAutoMatch.kind === 'separate_distinct'
+        ) {
+            return ci.scopeSeparateCompany;
+        }
+        if (websiteChanged && effectiveTargetCompany && effectiveAffectedCount > 1) {
+            return ci.scopeSharedWebsite
+                .replace('{count}', String(effectiveAffectedCount))
+                .replace('{company}', effectiveTargetCompany.displayName);
+        }
+        if (
+            baselineJob.id &&
+            initialCompany &&
+            companyTextChanged &&
+            (companyUsageCounts[initialCompany.id] ?? 0) > 1
+        ) {
+            return ci.scopeNoRenameNote;
+        }
+        return null;
+    }, [
+        separateCompany,
+        confirmCurrentReview,
+        initialCompany,
+        selectedCompany,
+        initialCompanyId,
+        websiteChanged,
+        effectiveAffectedCount,
+        isExistingUnchangedLink,
+        parsedWebsite,
+        predictedAutoMatch.kind,
+        effectiveTargetCompany,
+        baselineJob.id,
+        companyTextChanged,
+        companyUsageCounts,
+        ci,
+    ]);
+
     const renderField = (label: string, value?: string) => (
         <div className="col-span-2">
             <div className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</div>
@@ -127,8 +677,358 @@ export const JobModal: React.FC<JobModalProps> = ({
         </div>
     );
 
-    const renderInput = (key: 'company' | 'position' | 'location' | 'salary') => {
-        const required = key === 'company' || key === 'position';
+    const renderCompanyFieldEdit = () => {
+        const label = t.board.placeholders.company;
+        const example = t.board.placeholders.companyExample;
+        const listboxId = 'job-company-suggestions';
+        const activeOptionId =
+            suggestionsOpen && activeSuggestionIndex >= 0 && suggestions[activeSuggestionIndex]
+                ? `job-company-option-${suggestions[activeSuggestionIndex].company.id}`
+                : undefined;
+
+        return (
+            <div className="col-span-2 relative" ref={companyFieldWrapperRef}>
+                <label htmlFor="job-company" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">
+                    {label}<span aria-hidden="true">*</span>
+                </label>
+                <input
+                    id="job-company"
+                    ref={companyRef}
+                    readOnly={saving}
+                    required
+                    autoComplete="off"
+                    aria-autocomplete="list"
+                    aria-controls={suggestionsOpen && suggestions.length > 0 ? listboxId : undefined}
+                    aria-activedescendant={activeOptionId}
+                    placeholder={example}
+                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
+                    value={formData.company || ''}
+                    onChange={(e) => handleCompanyInputChange(e.target.value)}
+                    onKeyDown={handleCompanyKeyDown}
+                    onBlur={(e) => {
+                        if (companyFieldWrapperRef.current?.contains(e.relatedTarget as Node | null)) {
+                            return;
+                        }
+                        setSuggestionsOpen(false);
+                        setActiveSuggestionIndex(-1);
+                    }}
+                    onClick={() => {
+                        if (!saving && companies.length > 0) {
+                            setSuggestionsOpen(true);
+                        }
+                    }}
+                />
+
+                {suggestionsOpen && suggestions.length > 0 && !saving && (
+                    <div
+                        id={listboxId}
+                        role="listbox"
+                        aria-label={ci.suggestionsLabel}
+                        data-testid="company-suggestions-listbox"
+                        style={{ position: 'absolute', left: 0, right: 0 }}
+                        className="absolute left-0 right-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg py-1"
+                    >
+                        {suggestions.map((item, idx) => {
+                            const isActive = idx === activeSuggestionIndex;
+                            const isSelected = selectedCompanyId === item.company.id;
+                            const countText = item.isRetained
+                                ? ci.retainedBadge
+                                : item.usageCount === 1
+                                    ? ci.sharedCountSingle
+                                    : ci.sharedCountMultiple.replace('{count}', String(item.usageCount));
+
+                            return (
+                                <div
+                                    key={item.company.id}
+                                    id={`job-company-option-${item.company.id}`}
+                                    role="option"
+                                    tabIndex={-1}
+                                    aria-selected={isSelected || isActive}
+                                    data-testid={`company-suggestion-${item.company.id}`}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => handleSelectSavedCompany(item.company)}
+                                    className={`flex items-center gap-2.5 px-3 py-2 min-h-[44px] cursor-pointer text-left transition-colors ${
+                                        isActive
+                                            ? 'bg-primary/10 dark:bg-primary/20 text-gray-900 dark:text-white'
+                                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/70 text-gray-800 dark:text-gray-100'
+                                    }`}
+                                >
+                                    <CompanyLogo name={item.company.displayName} size="sm" />
+                                    <div className="min-w-0 flex-1">
+                                        <div className="text-sm font-medium truncate">
+                                            {item.company.displayName}
+                                        </div>
+                                        {item.company.websiteDomain && (
+                                            <div className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                                                {item.company.websiteDomain}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <span
+                                        className={`shrink-0 text-[11px] px-2 py-0.5 rounded-full border ${
+                                            item.isRetained
+                                                ? 'border-gray-200 dark:border-slate-600 bg-gray-50 dark:bg-slate-700 text-gray-600 dark:text-gray-300'
+                                                : 'border-blue-100 dark:border-blue-900/50 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                                        }`}
+                                    >
+                                        {countText}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    const renderCompanyIdentitySection = () => {
+        const showUnresolvedReview =
+            hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany;
+
+        return (
+            <div className="col-span-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/60">
+                <button
+                    type="button"
+                    aria-expanded={showCompanyIdentity}
+                    aria-controls="company-identity-panel"
+                    data-testid="company-identity-toggle"
+                    onClick={() => setShowCompanyIdentity((prev) => !prev)}
+                    className="w-full flex items-center gap-3 p-2.5 text-left hover:bg-gray-100/70 dark:hover:bg-slate-700/50 rounded-lg transition-colors min-h-[48px]"
+                >
+                    <CompanyLogo name={previewName} size="md" />
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                            <span className="truncate">{ci.sectionTitle}</span>
+                            {showUnresolvedReview && (
+                                <span
+                                    data-testid="company-needs-review-badge"
+                                    className="inline-flex items-center gap-1 shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 px-2 py-0.5 text-[10px] font-semibold"
+                                >
+                                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                    {ci.sourceNeedsReview}
+                                </span>
+                            )}
+                        </div>
+                        <div
+                            data-testid="company-identity-summary"
+                            className="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5"
+                        >
+                            {currentSourceLabel} · {affectedSummaryLabel}
+                        </div>
+                    </div>
+                    <span className="text-gray-400 dark:text-gray-500 shrink-0">
+                        {showCompanyIdentity ? (
+                            <ChevronDown className="w-4 h-4" />
+                        ) : (
+                            <ChevronRight className="w-4 h-4" />
+                        )}
+                    </span>
+                </button>
+
+                {showCompanyIdentity && (
+                    <div
+                        id="company-identity-panel"
+                        data-testid="company-identity-panel"
+                        className="px-3 pb-3 pt-2 border-t border-gray-200 dark:border-slate-700 space-y-3"
+                    >
+                        {showUnresolvedReview && (
+                            <div
+                                data-testid="company-review-banner"
+                                className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3 space-y-2.5"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                                            {ci.reviewBannerTitle}
+                                        </div>
+                                        <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-0.5">
+                                            {ci.reviewBannerDesc}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {reviewCandidates.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {reviewCandidates.map((candidate) => (
+                                            <button
+                                                key={candidate.id}
+                                                type="button"
+                                                data-testid={`review-candidate-${candidate.id}`}
+                                                onClick={() => handleSelectSavedCompany(candidate)}
+                                                className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-gray-800 dark:text-gray-100 hover:border-primary dark:hover:border-blue-400 transition-colors min-h-[36px] max-w-full"
+                                            >
+                                                <CompanyLogo name={candidate.displayName} size="sm" />
+                                                <span className="truncate">{candidate.displayName}</span>
+                                                {candidate.websiteDomain && (
+                                                    <span className="text-gray-500 dark:text-gray-400 truncate">
+                                                        ({candidate.websiteDomain})
+                                                    </span>
+                                                )}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {initialCompany && (
+                                    <button
+                                        type="button"
+                                        data-testid="review-confirm-current-button"
+                                        onClick={handleConfirmCurrentCompany}
+                                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors min-h-[36px]"
+                                    >
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span className="truncate">
+                                            {ci.reviewConfirmCurrent.replace('{company}', initialCompany.displayName)}
+                                        </span>
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Employer website field (separate from job listing link) */}
+                        <div>
+                            <label
+                                htmlFor="job-company-website"
+                                className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1"
+                            >
+                                <Globe className="w-3.5 h-3.5 text-gray-400" aria-hidden="true" />
+                                <span>{ci.websiteLabel}</span>
+                            </label>
+                            <input
+                                id="job-company-website"
+                                ref={websiteRef}
+                                type="text"
+                                inputMode="url"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                readOnly={saving}
+                                data-testid="company-website-input"
+                                placeholder={ci.websitePlaceholder}
+                                aria-invalid={Boolean(websiteError)}
+                                aria-describedby={
+                                    websiteError
+                                        ? 'job-company-website-error'
+                                        : 'job-company-website-help'
+                                }
+                                className={`w-full p-2 border bg-white dark:bg-slate-900 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all ${
+                                    websiteError
+                                        ? 'border-red-400 dark:border-red-500'
+                                        : 'border-gray-200 dark:border-slate-600'
+                                }`}
+                                value={websiteInput}
+                                onChange={(e) => {
+                                    setWebsiteInput(e.target.value);
+                                    setWebsiteTouchedByUser(true);
+                                    setWebsiteError(null);
+                                    setIdentitySaveError(null);
+                                }}
+                                onBlur={() => {
+                                    const check = normalizeCompanyWebsite(websiteInput);
+                                    if (check.ok === false) {
+                                        setWebsiteError(check.error);
+                                    } else {
+                                        setWebsiteError(null);
+                                    }
+                                }}
+                            />
+                            {websiteError ? (
+                                <p
+                                    id="job-company-website-error"
+                                    role="alert"
+                                    data-testid="company-website-error"
+                                    className="mt-1 text-xs text-red-600 dark:text-red-400"
+                                >
+                                    {ci.websiteErrors[websiteError]}
+                                </p>
+                            ) : (
+                                <p
+                                    id="job-company-website-help"
+                                    className="mt-1 text-xs text-gray-500 dark:text-gray-400"
+                                >
+                                    {ci.websiteHelp}
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Related saved employers sharing the entered domain */}
+                        {relatedDomainCompanies.length > 0 && parsedWebsite.ok && parsedWebsite.domain && (
+                            <div
+                                data-testid="related-domain-notice"
+                                className="rounded-lg border border-blue-200 dark:border-blue-800/60 bg-blue-50/80 dark:bg-blue-950/30 p-2.5 space-y-2"
+                            >
+                                {relatedDomainCompanies.map((related) => (
+                                    <div key={related.id} className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="text-xs text-blue-900 dark:text-blue-200 min-w-0 flex-1">
+                                            {ci.relatedDomainNotice
+                                                .replace('{company}', related.displayName)
+                                                .replace('{domain}', parsedWebsite.domain!)}
+                                        </p>
+                                        <button
+                                            type="button"
+                                            data-testid={`use-related-company-${related.id}`}
+                                            onClick={() => handleSelectSavedCompany(related)}
+                                            className="inline-flex items-center gap-1.5 shrink-0 rounded-md border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 dark:hover:bg-blue-900/40 transition-colors min-h-[36px]"
+                                        >
+                                            <CompanyLogo name={related.displayName} size="sm" />
+                                            <span>{ci.useRelatedCompany.replace('{company}', related.displayName)}</span>
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Scope notice before saving */}
+                        {scopeNoticeText && (
+                            <div
+                                data-testid="company-scope-notice"
+                                className="rounded-md bg-white dark:bg-slate-900/70 border border-gray-200 dark:border-slate-700 px-2.5 py-2 text-xs text-gray-700 dark:text-gray-300"
+                            >
+                                {scopeNoticeText}
+                            </div>
+                        )}
+
+                        {/* Separate employer control */}
+                        {canOfferSeparate && (
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                                <button
+                                    type="button"
+                                    data-testid="separate-company-button"
+                                    onClick={handleToggleSeparate}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors min-h-[36px] ${
+                                        separateCompany
+                                            ? 'border-primary/40 bg-primary/10 text-primary dark:text-blue-300 dark:border-blue-500/40'
+                                            : 'border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700'
+                                    }`}
+                                >
+                                    <Split className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <span>
+                                        {separateCompany ? ci.cancelSeparateAction : ci.separateAction}
+                                    </span>
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Inline save/conflict error */}
+                        {identitySaveError && (
+                            <div
+                                role="alert"
+                                data-testid="company-identity-save-error"
+                                className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+                            >
+                                {identitySaveError}
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    const renderInput = (key: 'position' | 'location' | 'salary') => {
+        const required = key === 'position';
         const label = required ? t.board.placeholders[key] : t.board.labels[key];
         const example = required ? t.board.placeholders[`${key}Example`] : t.board.placeholders[key];
         return (
@@ -138,31 +1038,37 @@ export const JobModal: React.FC<JobModalProps> = ({
                 </label>
                 <input
                     id={`job-${key}`}
-                    ref={key === 'company' ? companyRef : undefined}
                     readOnly={saving}
                     required={required}
                     placeholder={example}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
                     value={formData[key] || ''}
-                    onChange={e => setFormData({ ...formData, [key]: e.target.value })}
+                    onChange={(e) => setFormData({ ...formData, [key]: e.target.value })}
                 />
             </div>
         );
     };
 
-    const renderSelect = (label: string, value: string, onChange: (value: string) => void, options: { value: string; label: string }[]) => {
+    const renderSelect = (
+        label: string,
+        value: string,
+        onChange: (value: string) => void,
+        options: { value: string; label: string }[]
+    ) => {
         if (mode !== 'edit') {
             return null;
         }
         return (
             <div>
                 <label htmlFor="job-status" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
-                <select id="job-status" disabled={saving}
+                <select
+                    id="job-status"
+                    disabled={saving}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none"
                     value={value}
-                    onChange={e => onChange(e.target.value)}
+                    onChange={(e) => onChange(e.target.value)}
                 >
-                    {options.map(opt => (
+                    {options.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                 </select>
@@ -174,11 +1080,13 @@ export const JobModal: React.FC<JobModalProps> = ({
         return (
             <div className="col-span-2">
                 <label htmlFor="job-notes" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{label}</label>
-                <textarea id="job-notes" readOnly={saving}
+                <textarea
+                    id="job-notes"
+                    readOnly={saving}
                     placeholder={placeholder}
                     className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all min-h-[80px]"
                     value={value}
-                    onChange={e => onChange(e.target.value)}
+                    onChange={(e) => onChange(e.target.value)}
                 />
             </div>
         );
@@ -186,11 +1094,11 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     return (
         <div
-            onMouseDown={event => {
+            onMouseDown={(event) => {
                 // Keep the active field as the return target for the discard dialog.
                 if (event.target === event.currentTarget) event.preventDefault();
             }}
-            onClick={event => {
+            onClick={(event) => {
                 if (event.target === event.currentTarget) requestClose();
             }}
             className="fixed inset-0 bg-black/20 dark:bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 [&_button:focus]:ring-2 [&_button:focus]:ring-primary/50 [&_a:focus]:ring-2 [&_a:focus]:ring-primary/50"
@@ -224,7 +1132,34 @@ export const JobModal: React.FC<JobModalProps> = ({
                     <div className="grid grid-cols-2 gap-4">
                         {mode === 'view' ? (
                             <>
-                                {renderField(t.board.placeholders.company, formData.company)}
+                                <div className="col-span-2">
+                                    <div className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">
+                                        {t.board.placeholders.company}
+                                    </div>
+                                    {formData.company?.trim() ? (
+                                        <div className="p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 flex items-center gap-3 min-w-0">
+                                            <CompanyLogo
+                                                name={initialCompany?.displayName || formData.company}
+                                                size="md"
+                                            />
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-sm text-gray-800 dark:text-gray-200 break-words font-medium">
+                                                    {formData.company}
+                                                </div>
+                                                {initialCompany?.websiteDomain && (
+                                                    <div
+                                                        data-testid="job-modal-view-company-domain"
+                                                        className="text-xs text-gray-500 dark:text-gray-400 truncate"
+                                                    >
+                                                        {initialCompany.websiteDomain}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="text-sm text-gray-800 dark:text-gray-200">—</div>
+                                    )}
+                                </div>
                                 {renderField(t.board.placeholders.position, formData.position)}
                                 <div className="col-span-2">
                                     <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">{t.board.labels.status}</label>
@@ -282,7 +1217,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         {showInterviews && (
                                             <div className="space-y-3">
                                                 {!hasRounds && <span>—</span>}
-                                                {rounds.map(round => (
+                                                {rounds.map((round) => (
                                                     <div key={round.id} className="border border-gray-200 dark:border-slate-700 rounded-lg p-3 bg-gray-50 dark:bg-slate-800">
                                                         <div className="flex items-center justify-between mb-2">
                                                             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
@@ -325,9 +1260,15 @@ export const JobModal: React.FC<JobModalProps> = ({
                         ) : (
                             <>
                                 <form id="job-form" className="col-span-2 grid grid-cols-2 gap-4" onSubmit={handleSave}>
-                                    {renderInput('company')}
+                                    {renderCompanyFieldEdit()}
+                                    {renderCompanyIdentitySection()}
                                     {renderInput('position')}
-                                    {renderSelect(t.board.labels.status, currentStatus, (val) => setFormData({ ...formData, status: val as ApplicationStatus }), columns.map(status => ({ value: status, label: t.board.status[status] })))}
+                                    {renderSelect(
+                                        t.board.labels.status,
+                                        currentStatus,
+                                        (val) => setFormData({ ...formData, status: val as ApplicationStatus }),
+                                        columns.map((status) => ({ value: status, label: t.board.status[status] }))
+                                    )}
                                     {renderInput('location')}
                                     {renderInput('salary')}
                                     <div className="col-span-2">
@@ -339,7 +1280,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                 placeholder={t.board.placeholders.link}
                                                 className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
                                                 value={formData.link || ''}
-                                                onChange={e => setFormData({ ...formData, link: e.target.value })}
+                                                onChange={(e) => setFormData({ ...formData, link: e.target.value })}
                                             />
                                             {formData.link && (
                                                 <a aria-label={t.board.labels.link} href={ensureAbsoluteUrl(formData.link)} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-blue-400 hover:bg-primary/10 dark:hover:bg-primary/20 border border-gray-200 dark:border-slate-600">
@@ -348,7 +1289,12 @@ export const JobModal: React.FC<JobModalProps> = ({
                                             )}
                                         </div>
                                     </div>
-                                    {renderTextarea(t.board.labels.notes, formData.notes || '', (val) => setFormData({ ...formData, notes: val }), t.board.placeholders.notes)}
+                                    {renderTextarea(
+                                        t.board.labels.notes,
+                                        formData.notes || '',
+                                        (val) => setFormData({ ...formData, notes: val }),
+                                        t.board.placeholders.notes
+                                    )}
                                 </form>
 
                                 {/* Interview Rounds Section - Only in edit mode for existing jobs */}
@@ -384,7 +1330,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                     />
                                                 )}
 
-                                                {rounds.map(round => (
+                                                {rounds.map((round) => (
                                                     <InterviewRoundItem
                                                         key={round.id}
                                                         round={round}

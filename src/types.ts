@@ -116,6 +116,24 @@ export interface AssociateJobCompanyResult {
   createdCompany: boolean;
 }
 
+export interface UpdateCompanyWebsiteParams {
+  companyId: string;
+  websiteDomain: string | null;
+  expectedRevision: number;
+  expectedOwnerId?: string;
+}
+
+export interface JobCompanyIdentitySubmission {
+  jobFieldsDirty: boolean;
+  companyIdentityDirty: boolean;
+  mode: AssociateJobCompanyMode;
+  selectedCompanyId?: string | null;
+  websiteDomain?: string | null;
+  websiteChanged: boolean;
+  expectedAssociationRevision?: number | null;
+  expectedCompanyRevision?: number | null;
+}
+
 export interface ApplicationEvent {
   id: string;
   jobId: string;
