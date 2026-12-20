@@ -361,27 +361,278 @@ export async function handleResolveCompanyLogo(
     });
   };
 
+  const computeRetryAfterSeconds = (retryAtIso: string | null | undefined, refDate: Date): number | null => {
+    if (!retryAtIso) return null;
+    const parsedMs = Date.parse(retryAtIso);
+    if (!Number.isFinite(parsedMs)) return null;
+    const deltaSeconds = Math.ceil((parsedMs - refDate.getTime()) / 1000);
+    return deltaSeconds > 0 ? Math.min(deltaSeconds, 2_592_000) : null;
+  };
+
   let stagedObjectPath: string | null = null;
   let primaryCallBilled = false;
-  let extraLogoCallReserved = false;
-  let extraLogoCallBilled = false;
+  let unbilledExtraReservations = 0;
+
+  const reserveExtraBudgetCall = async (): Promise<
+    { ok: true } | { ok: false; retryAfterSeconds: number | null }
+  > => {
+    const reserveNow = (deps.now ?? (() => new Date()))();
+    const { data: reserveData, error: reserveError } = await supabase.rpc(
+      'reserve_company_logo_provider_call',
+      {
+        p_provider: 'logo_dev',
+        p_monthly_call_limit: monthlyLimit,
+        p_now: reserveNow.toISOString(),
+      }
+    );
+    const budget = unwrapSingleRow<ReserveBudgetRow>(reserveData);
+    if (reserveError || !budget || !budget.allowed) {
+      return {
+        ok: false,
+        retryAfterSeconds: computeRetryAfterSeconds(budget?.retry_at, reserveNow),
+      };
+    }
+    unbilledExtraReservations += 1;
+    return { ok: true };
+  };
+
+  const settleExtraBudgetCall = async (params: {
+    countProviderCall: boolean;
+    pauseReason?: 'rate_limited' | 'credits_exhausted' | null;
+    pauseUntil?: Date | null;
+  }) => {
+    if (unbilledExtraReservations > 0) {
+      unbilledExtraReservations -= 1;
+    }
+    if (!params.countProviderCall || params.pauseReason) {
+      await finishExtraBudgetCall(params);
+    }
+  };
+
+  type SearchStepOutcome =
+    | { ok: true; domain: string; provenance: DiscoveredDomainProvenance }
+    | { ok: false; response: unknown };
+
+  const executeBrandSearchStep = async (
+    displayName: string,
+    hints: ReturnType<typeof evaluateDomainHints>,
+    useExtraBudget: boolean,
+    alreadyTriedMissingDomain?: string
+  ): Promise<SearchStepOutcome> => {
+    const sanitized = sanitizeServerCompanySearchName(displayName);
+    if (sanitized.ok === false) {
+      const released = await releaseClaim({
+        outcome: 'missing',
+        errorCode: alreadyTriedMissingDomain ? 'logo_not_found' : 'unsafe_search_query',
+        countProviderCall: primaryCallBilled,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    if (useExtraBudget) {
+      const reservation = await reserveExtraBudgetCall();
+      if (reservation.ok === false) {
+        // Do not persist pause_reason/pause_until on local monthly cap denial so
+        // raising COMPANY_LOGOS_MONTHLY_CALL_LIMIT stays effective immediately.
+        const released = await releaseClaim({
+          outcome: 'deferred',
+          errorCode: 'provider_budget_exhausted',
+          retryAfterSeconds: reservation.retryAfterSeconds,
+          countProviderCall: primaryCallBilled,
+        });
+        return {
+          ok: false,
+          response: res.status(200).json({
+            outcome: released.outcome,
+            revision: claim.company_revision,
+            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+          }),
+        };
+      }
+    }
+
+    const searchResult = await searchBrandsFromLogoDev({
+      query: sanitized.query,
+      secretKey,
+      limit: MAX_SEARCH_CANDIDATES,
+      timeoutMs,
+      fixtureOrigin,
+      fetchImpl,
+      nowMs: nowDate.getTime(),
+    });
+
+    if (searchResult.kind === 'rate_limited') {
+      const billed = Boolean(searchResult.providerCallBilled);
+      const pauseSeconds = searchResult.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_PAUSE_SECONDS;
+      const pauseUntil = new Date((deps.now ?? (() => new Date()))().getTime() + pauseSeconds * 1000);
+      if (useExtraBudget) {
+        await settleExtraBudgetCall({
+          countProviderCall: billed,
+          pauseReason: 'rate_limited',
+          pauseUntil,
+        });
+      } else {
+        primaryCallBilled = billed;
+      }
+      const released = await releaseClaim({
+        outcome: 'deferred',
+        errorCode: 'provider_rate_limited',
+        retryAfterSeconds: pauseSeconds,
+        pauseReason: 'rate_limited',
+        pauseUntil,
+        countProviderCall: useExtraBudget ? primaryCallBilled : billed,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    if (searchResult.kind === 'credits_exhausted') {
+      const pauseUntil = startOfNextUtcMonth((deps.now ?? (() => new Date()))());
+      if (useExtraBudget) {
+        await settleExtraBudgetCall({
+          countProviderCall: false,
+          pauseReason: 'credits_exhausted',
+          pauseUntil,
+        });
+      }
+      const released = await releaseClaim({
+        outcome: 'deferred',
+        errorCode: 'provider_credits_exhausted',
+        pauseReason: 'credits_exhausted',
+        pauseUntil,
+        countProviderCall: useExtraBudget ? primaryCallBilled : false,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    if (searchResult.kind === 'transient_error') {
+      const billed = Boolean(searchResult.providerCallBilled);
+      if (useExtraBudget) {
+        await settleExtraBudgetCall({ countProviderCall: billed });
+      } else {
+        primaryCallBilled = billed;
+      }
+      const released = await releaseClaim({
+        outcome: 'deferred',
+        errorCode: searchResult.errorCode,
+        retryAfterSeconds: searchResult.retryAfterSeconds ?? null,
+        countProviderCall: useExtraBudget ? primaryCallBilled : billed,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    if (useExtraBudget) {
+      await settleExtraBudgetCall({ countProviderCall: true });
+    } else {
+      primaryCallBilled = true;
+    }
+
+    const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
+      unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
+      unvalidatedListingDomains: hints.unvalidatedListingDomains,
+    });
+
+    if (evaluation.kind === 'missing') {
+      const released = await releaseClaim({
+        outcome: 'missing',
+        errorCode: alreadyTriedMissingDomain ? 'logo_not_found' : 'search_no_results',
+        countProviderCall: true,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    if (evaluation.kind === 'ambiguous') {
+      const released = await releaseClaim({
+        outcome: 'ambiguous',
+        errorCode: 'search_ambiguous',
+        countProviderCall: true,
+        candidates: evaluation.candidates,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: released.companyRevision ?? claim.company_revision,
+          ...(released.outcome === 'ambiguous' ? { candidates: evaluation.candidates } : {}),
+        }),
+      };
+    }
+
+    if (alreadyTriedMissingDomain && evaluation.domain === alreadyTriedMissingDomain) {
+      const released = await releaseClaim({
+        outcome: 'missing',
+        errorCode: 'logo_not_found',
+        countProviderCall: true,
+      });
+      return {
+        ok: false,
+        response: res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        }),
+      };
+    }
+
+    return {
+      ok: true,
+      domain: evaluation.domain,
+      provenance: alreadyTriedMissingDomain ? 'provider_exact' : evaluation.provenance,
+    };
+  };
 
   try {
     let domain: string;
     let resolvedDomainProvenance: DiscoveredDomainProvenance | null = null;
+    let logoCallUsesExtraBudget = false;
+    let evaluatedHints: ReturnType<typeof evaluateDomainHints> | null = null;
+    const displayName = claim.display_name?.trim() || '';
 
     if (isConfirmedClaimDomain(claim)) {
       domain = claim.website_domain!;
     } else {
-      const displayName = claim.display_name?.trim() || '';
-      const hints = evaluateDomainHints(
+      evaluatedHints = evaluateDomainHints(
         displayName,
         Array.isArray(claim.hint_domains) ? claim.hint_domains : [],
         Array.isArray(claim.listing_links) ? claim.listing_links : []
       );
 
-      if (hints.kind === 'conflicting') {
-        const candidates = hints.conflictingCandidates ?? [];
+      if (evaluatedHints.kind === 'conflicting') {
+        const candidates = evaluatedHints.conflictingCandidates ?? [];
         const released = await releaseClaim({
           outcome: 'ambiguous',
           errorCode: 'conflicting_domain_hints',
@@ -395,136 +646,22 @@ export async function handleResolveCompanyLogo(
         });
       }
 
-      if (hints.kind === 'validated' && hints.domain && hints.provenance) {
-        domain = hints.domain;
-        resolvedDomainProvenance = hints.provenance;
+      if (evaluatedHints.kind === 'validated' && evaluatedHints.domain && evaluatedHints.provenance) {
+        domain = evaluatedHints.domain;
+        resolvedDomainProvenance = evaluatedHints.provenance;
       } else {
-        const sanitized = sanitizeServerCompanySearchName(displayName);
-        if (sanitized.ok === false) {
-          const released = await releaseClaim({
-            outcome: 'missing',
-            errorCode: 'unsafe_search_query',
-            countProviderCall: false,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: claim.company_revision,
-            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
-          });
-        }
-
-        const searchResult = await searchBrandsFromLogoDev({
-          query: sanitized.query,
-          secretKey,
-          limit: MAX_SEARCH_CANDIDATES,
-          timeoutMs,
-          fixtureOrigin,
-          fetchImpl,
-          nowMs: nowDate.getTime(),
-        });
-
-        if (searchResult.kind === 'rate_limited') {
-          primaryCallBilled = Boolean(searchResult.providerCallBilled);
-          const pauseSeconds = searchResult.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_PAUSE_SECONDS;
-          const pauseUntil = new Date((deps.now ?? (() => new Date()))().getTime() + pauseSeconds * 1000);
-          const released = await releaseClaim({
-            outcome: 'deferred',
-            errorCode: 'provider_rate_limited',
-            retryAfterSeconds: pauseSeconds,
-            pauseReason: 'rate_limited',
-            pauseUntil,
-            countProviderCall: primaryCallBilled,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: claim.company_revision,
-            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
-          });
-        }
-
-        if (searchResult.kind === 'credits_exhausted') {
-          const pauseUntil = startOfNextUtcMonth((deps.now ?? (() => new Date()))());
-          const released = await releaseClaim({
-            outcome: 'deferred',
-            errorCode: 'provider_credits_exhausted',
-            pauseReason: 'credits_exhausted',
-            pauseUntil,
-            countProviderCall: false,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: claim.company_revision,
-            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
-          });
-        }
-
-        if (searchResult.kind === 'transient_error') {
-          primaryCallBilled = Boolean(searchResult.providerCallBilled);
-          const released = await releaseClaim({
-            outcome: 'deferred',
-            errorCode: searchResult.errorCode,
-            retryAfterSeconds: searchResult.retryAfterSeconds ?? null,
-            countProviderCall: primaryCallBilled,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: claim.company_revision,
-            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
-          });
-        }
-
-        primaryCallBilled = true;
-        const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
-          unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
-          unvalidatedListingDomains: hints.unvalidatedListingDomains,
-        });
-
-        if (evaluation.kind === 'missing') {
-          const released = await releaseClaim({
-            outcome: 'missing',
-            errorCode: 'search_no_results',
-            countProviderCall: true,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: claim.company_revision,
-            ...(released.retryAt ? { retryAt: released.retryAt } : {}),
-          });
-        }
-
-        if (evaluation.kind === 'ambiguous') {
-          const released = await releaseClaim({
-            outcome: 'ambiguous',
-            errorCode: 'search_ambiguous',
-            countProviderCall: true,
-            candidates: evaluation.candidates,
-          });
-          return res.status(200).json({
-            outcome: released.outcome,
-            revision: released.companyRevision ?? claim.company_revision,
-            ...(released.outcome === 'ambiguous' ? { candidates: evaluation.candidates } : {}),
-          });
+        const searchStep = await executeBrandSearchStep(displayName, evaluatedHints, false);
+        if (searchStep.ok === false) {
+          return searchStep.response;
         }
 
         // Exact unique match found! Reserve a 2nd budget slot for the artwork download.
-        const reserveNow = (deps.now ?? (() => new Date()))();
-        const { data: reserveData, error: reserveError } = await supabase.rpc(
-          'reserve_company_logo_provider_call',
-          {
-            p_provider: 'logo_dev',
-            p_monthly_call_limit: monthlyLimit,
-            p_now: reserveNow.toISOString(),
-          }
-        );
-
-        const budget = unwrapSingleRow<ReserveBudgetRow>(reserveData);
-        if (reserveError || !budget || !budget.allowed) {
-          const pauseUntil = budget?.retry_at ? new Date(budget.retry_at) : null;
+        const reservation = await reserveExtraBudgetCall();
+        if (reservation.ok === false) {
           const released = await releaseClaim({
             outcome: 'deferred',
             errorCode: 'provider_budget_exhausted',
-            pauseReason: budget?.pause_reason ?? null,
-            pauseUntil,
+            retryAfterSeconds: reservation.retryAfterSeconds,
             countProviderCall: true,
           });
           return res.status(200).json({
@@ -534,42 +671,81 @@ export async function handleResolveCompanyLogo(
           });
         }
 
-        extraLogoCallReserved = true;
-        domain = evaluation.domain;
-        resolvedDomainProvenance = evaluation.provenance;
+        logoCallUsesExtraBudget = true;
+        domain = searchStep.domain;
+        resolvedDomainProvenance = searchStep.provenance;
       }
     }
 
-    const canReuseExistingEtag =
-      Boolean(claim.logo_object_path) &&
-      Boolean(claim.logo_etag) &&
-      claim.website_domain === domain;
+    const fetchForTargetDomain = async (targetDomain: string) => {
+      const canReuseExistingEtag =
+        Boolean(claim.logo_object_path) &&
+        Boolean(claim.logo_etag) &&
+        claim.website_domain === targetDomain;
 
-    const providerResult = await fetchLogoFromLogoDev({
-      domain,
-      secretKey,
-      existingEtag: canReuseExistingEtag ? claim.logo_etag : null,
-      hasExistingObject: canReuseExistingEtag,
-      timeoutMs,
-      fixtureOrigin,
-      fetchImpl,
-      nowMs: nowDate.getTime(),
-    });
+      return fetchLogoFromLogoDev({
+        domain: targetDomain,
+        secretKey,
+        existingEtag: canReuseExistingEtag ? claim.logo_etag : null,
+        hasExistingObject: canReuseExistingEtag,
+        timeoutMs,
+        fixtureOrigin,
+        fetchImpl,
+        nowMs: nowDate.getTime(),
+      });
+    };
 
-    const recordLogoStepBilling = async (billed: boolean, pause?: { reason: 'rate_limited' | 'credits_exhausted'; until: Date }) => {
-      if (extraLogoCallReserved) {
-        extraLogoCallBilled = billed;
-        if (!billed || pause) {
-          await finishExtraBudgetCall({
-            countProviderCall: billed,
-            pauseReason: pause?.reason ?? null,
-            pauseUntil: pause?.until ?? null,
-          });
-        }
+    const recordLogoStepBilling = async (
+      billed: boolean,
+      pause?: { reason: 'rate_limited' | 'credits_exhausted'; until: Date }
+    ) => {
+      if (logoCallUsesExtraBudget) {
+        await settleExtraBudgetCall({
+          countProviderCall: billed,
+          pauseReason: pause?.reason ?? null,
+          pauseUntil: pause?.until ?? null,
+        });
       } else {
         primaryCallBilled = billed;
       }
     };
+
+    let providerResult = await fetchForTargetDomain(domain);
+
+    // If a validated job-listing hint (e.g. a dedicated recruiting domain such as
+    // lifeatspotify.com) has no logo of its own on Logo.dev, fall back once to
+    // sanitized Brand Search for the employer name before recording a 30-day miss.
+    if (
+      providerResult.kind === 'missing' &&
+      resolvedDomainProvenance === 'job_link_hint' &&
+      evaluatedHints !== null
+    ) {
+      await recordLogoStepBilling(true);
+      const fallbackSearch = await executeBrandSearchStep(displayName, evaluatedHints, true, domain);
+      if (fallbackSearch.ok === false) {
+        return fallbackSearch.response;
+      }
+
+      const logoReservation = await reserveExtraBudgetCall();
+      if (logoReservation.ok === false) {
+        const released = await releaseClaim({
+          outcome: 'deferred',
+          errorCode: 'provider_budget_exhausted',
+          retryAfterSeconds: logoReservation.retryAfterSeconds,
+          countProviderCall: true,
+        });
+        return res.status(200).json({
+          outcome: released.outcome,
+          revision: claim.company_revision,
+          ...(released.retryAt ? { retryAt: released.retryAt } : {}),
+        });
+      }
+
+      logoCallUsesExtraBudget = true;
+      domain = fallbackSearch.domain;
+      resolvedDomainProvenance = fallbackSearch.provenance;
+      providerResult = await fetchForTargetDomain(domain);
+    }
 
     if (providerResult.kind === 'missing') {
       await recordLogoStepBilling(true);
@@ -611,7 +787,7 @@ export async function handleResolveCompanyLogo(
         retryAfterSeconds: pauseSeconds,
         pauseReason: 'rate_limited',
         pauseUntil,
-        countProviderCall: extraLogoCallReserved ? true : billed,
+        countProviderCall: logoCallUsesExtraBudget ? true : billed,
       });
       return res.status(200).json({
         outcome: released.outcome,
@@ -628,7 +804,7 @@ export async function handleResolveCompanyLogo(
         errorCode: 'provider_credits_exhausted',
         pauseReason: 'credits_exhausted',
         pauseUntil,
-        countProviderCall: extraLogoCallReserved ? true : false,
+        countProviderCall: logoCallUsesExtraBudget ? true : false,
       });
       return res.status(200).json({
         outcome: released.outcome,
@@ -644,7 +820,7 @@ export async function handleResolveCompanyLogo(
         outcome: 'deferred',
         errorCode: providerResult.errorCode,
         retryAfterSeconds: providerResult.retryAfterSeconds ?? null,
-        countProviderCall: extraLogoCallReserved ? true : billed,
+        countProviderCall: logoCallUsesExtraBudget ? true : billed,
       });
       return res.status(200).json({
         outcome: released.outcome,
@@ -653,11 +829,7 @@ export async function handleResolveCompanyLogo(
       });
     }
 
-    if (extraLogoCallReserved) {
-      extraLogoCallBilled = true;
-    } else {
-      primaryCallBilled = true;
-    }
+    await recordLogoStepBilling(true);
 
     let nextEtag: string | null = null;
     if (providerResult.kind === 'unchanged') {
@@ -784,7 +956,8 @@ export async function handleResolveCompanyLogo(
     });
   } catch {
     console.error('company_logo_resolve_unexpected_error');
-    if (extraLogoCallReserved && !extraLogoCallBilled) {
+    while (unbilledExtraReservations > 0) {
+      unbilledExtraReservations -= 1;
       await finishExtraBudgetCall({ countProviderCall: false }).catch(() => {});
     }
     const released = await releaseClaim({

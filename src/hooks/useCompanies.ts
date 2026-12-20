@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAllRows } from '../lib/fetchAllRows';
+import { isConfirmedDomainProvenance } from '../lib/companyDomain';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { findJobsNeedingCompanyRepair, resolveJobCompanyIdentity } from '../lib/companyIdentity';
 import { supabase } from '../lib/supabase';
@@ -192,6 +193,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   const explicitInFlightJobsRef = useRef<Set<string>>(new Set());
   const repairCycleKeyRef = useRef<string>('');
   const repairAttemptedKeysRef = useRef<Set<string>>(new Set());
+  const companiesByIdRef = useRef<Record<string, Company>>(companiesById);
+  companiesByIdRef.current = companiesById;
   const associationsByJobIdRef = useRef<Record<string, JobCompanyAssociation>>(associationsByJobId);
   associationsByJobIdRef.current = associationsByJobId;
 
@@ -402,6 +405,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       explicitInFlightJobsRef.current.clear();
       repairCycleKeyRef.current = '';
       repairAttemptedKeysRef.current.clear();
+      companiesByIdRef.current = {};
       associationsByJobIdRef.current = {};
       setCompaniesById({});
       setAssociationsByJobId({});
@@ -638,7 +642,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           if (existing && existing.revision > updated.revision) return prev;
           const domainChanged = existing ? existing.websiteDomain !== updated.websiteDomain : false;
           const clearProviderLogo = domainChanged && updated.logoMode === 'automatic';
-          return {
+          const next = {
             ...prev,
             [updated.id]: {
               ...updated,
@@ -648,6 +652,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
               createdAt: existing?.createdAt ?? updated.createdAt,
             },
           };
+          companiesByIdRef.current = next;
+          return next;
         });
         setAssociationsByJobId((prev) => {
           let changed = false;
@@ -779,6 +785,10 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
         return;
       }
+      const currentExisting = companiesByIdRef.current[companyId];
+      if (!currentExisting || patch.revision < currentExisting.revision) {
+        return;
+      }
       mutationVersion.current += 1;
       setCompaniesById((prev) => {
         const existing = prev[companyId];
@@ -791,7 +801,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         ) {
           return prev;
         }
-        return {
+        const next = {
           ...prev,
           [companyId]: {
             ...existing,
@@ -804,6 +814,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             ...(patch.reviewState !== undefined ? { reviewState: patch.reviewState } : {}),
           },
         };
+        companiesByIdRef.current = next;
+        return next;
       });
       setCompanyLogoStatesByCompanyId((prev) => {
         if (!(companyId in prev)) return prev;
@@ -826,6 +838,20 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
         return;
       }
+      const currentExisting = companiesByIdRef.current[companyId];
+      if (!currentExisting) {
+        return;
+      }
+      if (typeof revision === 'number' && revision < currentExisting.revision) {
+        return;
+      }
+      if (
+        state.outcome === 'ambiguous' &&
+        currentExisting.websiteDomain &&
+        isConfirmedDomainProvenance(currentExisting.domainProvenance)
+      ) {
+        return;
+      }
       mutationVersion.current += 1;
       setCompanyLogoStatesByCompanyId((prev) => ({
         ...prev,
@@ -839,14 +865,19 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           const existing = prev[companyId];
           if (!existing) return prev;
           if (typeof revision === 'number' && revision < existing.revision) return prev;
-          return {
+          if (existing.websiteDomain && isConfirmedDomainProvenance(existing.domainProvenance)) {
+            return prev;
+          }
+          const next = {
             ...prev,
             [companyId]: {
               ...existing,
-              reviewState: 'ambiguous',
+              reviewState: 'ambiguous' as const,
               revision: typeof revision === 'number' ? Math.max(existing.revision, revision) : existing.revision,
             },
           };
+          companiesByIdRef.current = next;
+          return next;
         });
       }
     },

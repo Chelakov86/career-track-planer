@@ -371,6 +371,8 @@ export const JobModal: React.FC<JobModalProps> = ({
         );
         setWebsiteProvenance('user_confirmed');
         setWebsiteTouchedByUser(false);
+        searchSeqRef.current += 1;
+        setSearchingLogos(false);
         setSearchResult(null);
         setStagedWebsiteTarget({
             companyId: company.id,
@@ -388,6 +390,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         (nextValue: string) => {
             setFormData((prev) => ({ ...prev, company: nextValue }));
             setIdentitySaveError(null);
+            searchSeqRef.current += 1;
+            setSearchingLogos(false);
+            setSearchResult(null);
 
             const nextNormalized = normalizeCompanyName(nextValue);
 
@@ -490,6 +495,9 @@ export const JobModal: React.FC<JobModalProps> = ({
     const handleToggleSeparate = useCallback(() => {
         setIdentitySaveError(null);
         setWebsiteError(null);
+        searchSeqRef.current += 1;
+        setSearchingLogos(false);
+        setSearchResult(null);
         if (!separateCompany) {
             setSeparateCompany(true);
             if (selectedCompanyId && selectedCompanyId !== linkedCompanyId) {
@@ -779,8 +787,10 @@ export const JobModal: React.FC<JobModalProps> = ({
     );
 
     const displayedCandidates: CompanyLogoCandidate[] = useMemo(() => {
-        if (searchResult?.outcome === 'candidates' && searchResult.candidates.length > 0) {
-            return searchResult.candidates.slice(0, 5);
+        if (searchResult !== null) {
+            return searchResult.outcome === 'candidates'
+                ? searchResult.candidates.slice(0, 5)
+                : [];
         }
         if (
             !separateCompany &&
@@ -1287,6 +1297,9 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     setWebsiteProvenance('user_confirmed');
                                     setWebsiteError(null);
                                     setIdentitySaveError(null);
+                                    searchSeqRef.current += 1;
+                                    setSearchingLogos(false);
+                                    setSearchResult(null);
                                 }}
                                 onBlur={() => {
                                     const check = normalizeCompanyWebsite(websiteInput);
@@ -1337,6 +1350,10 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         ) : outgoingSearchPreview.error === 'shared_hiring_host' ? (
                                             <span data-testid="company-search-unsafe-notice">
                                                 {ci.searchSharedHiringHost}
+                                            </span>
+                                        ) : outgoingSearchPreview.error === 'invalid_domain' ? (
+                                            <span data-testid="company-search-unsafe-notice">
+                                                {ci.searchInvalidWebsite}
                                             </span>
                                         ) : (
                                             <span data-testid="company-search-unsafe-notice">

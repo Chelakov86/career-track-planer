@@ -1,6 +1,6 @@
 import { parse as parseDomain } from 'tldts';
 import { caseFold } from 'unicode-case-folding';
-import { isAllowedPublicLookupDomain } from './logoDev.js';
+import { isAllowedPublicLookupDomain, SHARED_HIRING_DOMAINS } from './logoDev.js';
 
 export const MAX_SEARCH_CANDIDATES = 5;
 export const MAX_SEARCH_NAME_LENGTH = 120;
@@ -111,50 +111,6 @@ const RECRUITING_OR_CORPORATE_AFFIXES = new Set([
   'online',
 ]);
 
-const SHARED_HIRING_DOMAINS = new Set<string>([
-  'linkedin.com',
-  'lnkd.in',
-  'indeed.com',
-  'indeed.de',
-  'indeed.co.uk',
-  'indeed.fr',
-  'indeed.at',
-  'indeed.ch',
-  'indeed.nl',
-  'indeed.ca',
-  'indeed.es',
-  'indeed.it',
-  'indeed.com.au',
-  'indeed.co.jp',
-  'indeed.co.in',
-  'indeed.com.br',
-  'indeed.com.mx',
-  'indeed.be',
-  'indeed.ie',
-  'indeed.pl',
-  'indeed.se',
-  'indeed.dk',
-  'indeed.no',
-  'indeed.fi',
-  'indeed.pt',
-  'indeed.sg',
-  'indeed.nz',
-  'indeed.hk',
-  'stepstone.de',
-  'stepstone.com',
-  'stepstone.at',
-  'stepstone.be',
-  'stepstone.nl',
-  'stepstone.fr',
-  'stepstone.co.uk',
-  'stepstone.ie',
-  'greenhouse.io',
-  'lever.co',
-  'workday.com',
-  'myworkdayjobs.com',
-  'myworkdaysite.com',
-]);
-
 /**
  * Normalizes a company name identically to `src/lib/companyMonogram.ts` and
  * SQL `public.normalize_company_name`: Unicode NFC, collapsed whitespace,
@@ -208,22 +164,28 @@ export function sanitizeServerCompanySearchName(
   if (!normalized) {
     return { ok: false, error: 'empty' };
   }
-  if (normalized.length > MAX_SEARCH_NAME_LENGTH) {
+  if (normalized.length > MAX_RAW_SEARCH_QUERY_LENGTH) {
     return { ok: false, error: 'too_long' };
   }
-  if (EMAIL_RE.test(normalized) || CONTACT_SCHEME_RE.test(normalized) || containsPhoneNumber(normalized)) {
+  if (EMAIL_RE.test(normalized) || CONTACT_SCHEME_RE.test(normalized)) {
     return { ok: false, error: 'contact_info' };
   }
-  if (looksLikeMultiSentenceOrNotes(normalized)) {
-    return { ok: false, error: 'pasted_notes' };
-  }
 
+  // Strip embedded URLs before length, phone-number, and note checks so realistic
+  // job links containing long numeric IDs (e.g. LinkedIn job IDs) are removed
+  // cleanly instead of tripping phone/length heuristics.
   const stripped = normalized.replace(EMBEDDED_URL_RE, ' ').trim().replace(/\s+/g, ' ');
   if (!stripped || !/[\p{L}\p{N}]/u.test(stripped)) {
     return { ok: false, error: 'empty' };
   }
-  if (stripped.includes('@') || stripped.includes('://')) {
+  if (stripped.length > MAX_SEARCH_NAME_LENGTH) {
+    return { ok: false, error: 'too_long' };
+  }
+  if (stripped.includes('@') || stripped.includes('://') || containsPhoneNumber(stripped)) {
     return { ok: false, error: 'contact_info' };
+  }
+  if (looksLikeMultiSentenceOrNotes(stripped)) {
+    return { ok: false, error: 'pasted_notes' };
   }
 
   const words = stripped.split(' ').filter(Boolean);

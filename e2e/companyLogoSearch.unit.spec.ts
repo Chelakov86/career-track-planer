@@ -259,11 +259,15 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
       expect(sanitizeCompanySearchName(validName)).toEqual({ ok: true, query: validName });
     }
 
-    // Embedded URLs stripped from company text
-    expect(sanitizeServerCompanySearchName('Zalando https://www.linkedin.com/jobs/view/123')).toEqual({
-      ok: true,
-      query: 'Zalando',
-    });
+    // Embedded URLs stripped from company text (including realistic 10-digit job IDs and long URLs)
+    for (const withUrl of [
+      'Zalando https://www.linkedin.com/jobs/view/123',
+      'Zalando https://www.linkedin.com/jobs/view/4012345678',
+      `Zalando https://www.linkedin.com/jobs/view/senior-software-engineer-at-zalando-berlin-4012345678?trk=${'a'.repeat(90)}`,
+    ]) {
+      expect(sanitizeServerCompanySearchName(withUrl)).toEqual({ ok: true, query: 'Zalando' });
+      expect(sanitizeCompanySearchName(withUrl)).toEqual({ ok: true, query: 'Zalando' });
+    }
 
     // Contact info & pasted notes rejected on both client & server
     for (const unsafe of [
@@ -718,6 +722,137 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
       expect(calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution')?.args.p_resolved_domain_provenance).toBe(
         'job_link_hint'
       );
+    }
+
+    // 2b. Spotify on recruiting site lifeatspotify.com when Logo.dev 404s on the recruiting domain ->
+    //     falls back once to sanitized Brand Search for "Spotify" and resolves spotify.com (provider_exact)
+    {
+      const seenUrls: string[] = [];
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Spotify',
+          normalized_name: 'spotify',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: ['https://www.lifeatspotify.com/jobs/backend-engineer'],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async (input) => {
+            const url = String(input);
+            seenUrls.push(url);
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com') {
+              return new Response(JSON.stringify({ data: { status: 'not_found' } }), { status: 404 });
+            }
+            if (url === 'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match') {
+              return new Response(
+                JSON.stringify({ data: [{ name: 'Spotify', domain: 'spotify.com' }] }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=spotify.com') {
+              return new Response(
+                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/sp2', etag: 'esp2' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://img.logo.dev/assets/sp2') {
+              return new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'Content-Type': 'image/png' } });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+          },
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toMatchObject({
+        outcome: 'ready',
+        websiteDomain: 'spotify.com',
+        domainProvenance: 'provider_exact',
+      });
+      expect(seenUrls).toEqual([
+        'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
+        'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match',
+        'https://api.logo.dev/v2/brands/logo?domain=spotify.com',
+        'https://img.logo.dev/assets/sp2',
+      ]);
+      expect(calls.rpcs.filter((r) => r.fn === 'reserve_company_logo_provider_call')).toHaveLength(2);
+      expect(calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution')?.args.p_resolved_domain_provenance).toBe(
+        'provider_exact'
+      );
+    }
+
+    // 2c. Reaching local monthly cap on the 2nd budget slot releases deferred without persisting pause_until
+    {
+      const { supabase, calls } = createFakeSupabase({
+        budgetRow: {
+          allowed: false,
+          retry_at: '2027-01-01T00:00:00Z',
+          pause_reason: 'credits_exhausted',
+        },
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Zalando',
+          normalized_name: 'zalando',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: [],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          now: () => new Date('2026-12-20T10:00:00Z'),
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({ data: [{ name: 'Zalando', domain: 'zalando.de' }] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            ),
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('deferred');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_error_code).toBe('provider_budget_exhausted');
+      expect(rel?.args.p_pause_provider_reason).toBeNull();
+      expect(rel?.args.p_pause_until).toBeNull();
+      expect(rel?.args.p_retry_after_seconds).toBeGreaterThan(0);
     }
 
     // 3. Homonym (Mercury) -> multiple matches -> released as ambiguous with bounded {name, domain} candidates, no logo download

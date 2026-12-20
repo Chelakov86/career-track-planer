@@ -2,6 +2,7 @@ import { normalizeCompanyWebsite, type CompanyWebsiteValidationError } from './c
 
 export const MAX_COMPANY_SEARCH_NAME_LENGTH = 120;
 export const MAX_COMPANY_SEARCH_WORDS = 8;
+export const MAX_COMPANY_RAW_SEARCH_QUERY_LENGTH = 2048;
 
 export type CompanySearchQueryError =
   | 'empty'
@@ -79,22 +80,28 @@ export function sanitizeCompanySearchName(
   if (!normalized) {
     return { ok: false, error: 'empty' };
   }
-  if (normalized.length > MAX_COMPANY_SEARCH_NAME_LENGTH) {
+  if (normalized.length > MAX_COMPANY_RAW_SEARCH_QUERY_LENGTH) {
     return { ok: false, error: 'too_long' };
   }
-  if (EMAIL_RE.test(normalized) || CONTACT_SCHEME_RE.test(normalized) || containsPhoneNumber(normalized)) {
+  if (EMAIL_RE.test(normalized) || CONTACT_SCHEME_RE.test(normalized)) {
     return { ok: false, error: 'contact_info' };
   }
-  if (looksLikeMultiSentenceOrNotes(normalized)) {
-    return { ok: false, error: 'pasted_notes' };
-  }
 
+  // Strip embedded URLs before length, phone-number, and note checks so realistic
+  // job links containing long numeric IDs (e.g. LinkedIn job IDs) are removed
+  // cleanly instead of tripping phone/length heuristics.
   const stripped = normalized.replace(EMBEDDED_URL_RE, ' ').trim().replace(/\s+/g, ' ');
   if (!stripped || !/[\p{L}\p{N}]/u.test(stripped)) {
     return { ok: false, error: 'empty' };
   }
-  if (stripped.includes('@') || stripped.includes('://')) {
+  if (stripped.length > MAX_COMPANY_SEARCH_NAME_LENGTH) {
+    return { ok: false, error: 'too_long' };
+  }
+  if (stripped.includes('@') || stripped.includes('://') || containsPhoneNumber(stripped)) {
     return { ok: false, error: 'contact_info' };
+  }
+  if (looksLikeMultiSentenceOrNotes(stripped)) {
+    return { ok: false, error: 'pasted_notes' };
   }
 
   const words = stripped.split(' ').filter(Boolean);

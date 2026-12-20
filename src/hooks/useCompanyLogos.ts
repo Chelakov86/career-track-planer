@@ -317,7 +317,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
           applyCompanyLogoResolutionState(
             msg.companyId,
             { outcome: 'missing', candidates: [] },
-            undefined,
+            msg.revision,
             msg.userId
           );
         }
@@ -780,10 +780,12 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
               key: cooldownKey,
             });
             if (payload.outcome === 'missing') {
+              const nextRevision =
+                typeof payload.revision === 'number' ? payload.revision : expectedRevision;
               applyCompanyLogoResolutionState(
                 companyId,
                 { outcome: 'missing', candidates: [] },
-                undefined,
+                nextRevision,
                 ownerId
               );
             }

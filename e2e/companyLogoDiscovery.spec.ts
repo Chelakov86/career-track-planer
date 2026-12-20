@@ -304,6 +304,17 @@ test.describe('Company logo discovery, explicit search & disambiguation UI (#120
     await page.getByTestId('company-logo-candidate-zalando.de').click();
     await expect(page.getByTestId('company-website-input')).toHaveValue('zalando.de');
 
+    // Editing the company name clears previous search candidates so stale matches cannot be misapplied
+    await companyInput.fill('Another Corp');
+    await expect(page.getByTestId('company-logo-candidates')).toHaveCount(0);
+
+    // Invalid website syntax shows the website-specific hint rather than contact/notes warning
+    await page.getByTestId('company-website-input').fill('invalidhost');
+    await expect(page.getByTestId('company-search-unsafe-notice')).toContainText(
+      TRANSLATIONS.de.modal.companyIdentity.searchInvalidWebsite
+    );
+    await expect(page.getByTestId('company-logo-search-button')).toBeDisabled();
+
     // Cancel discards draft -> nothing created
     await page.getByRole('button', { name: TRANSLATIONS.de.board.cancel }).click();
     await page.getByRole('button', { name: TRANSLATIONS.de.modal.discard }).click();

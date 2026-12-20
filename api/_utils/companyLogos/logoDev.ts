@@ -37,7 +37,7 @@ const NON_PUBLIC_TLDS = new Set<string>([
   'test',
 ]);
 
-const SHARED_HIRING_DOMAINS = new Set<string>([
+export const SHARED_HIRING_DOMAINS = new Set<string>([
   'linkedin.com',
   'lnkd.in',
   'indeed.com',
