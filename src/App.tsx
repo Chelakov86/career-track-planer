@@ -57,6 +57,7 @@ const AppContent: React.FC = () => {
     companies,
     companiesById,
     associationsByJobId,
+    companyLogoStatesByCompanyId,
     companyUsageCounts,
     logoPreferenceStatus,
     logoPreferenceRevision,
@@ -66,12 +67,14 @@ const AppContent: React.FC = () => {
     associateJobCompany,
     updateCompanyWebsite,
     applyResolvedCompanyLogo,
+    applyCompanyLogoResolutionState,
     removeAssociationForJob,
     refetchCompanies,
   } = useCompanies(user, { jobs, persistedJobsSnapshot, jobsSnapshotFailed });
   const {
     logoUrlsByCompanyId,
     reportCompanyVisibility,
+    searchCompanyLogos,
   } = useCompanyLogos(user, {
     companiesById,
     associationsByJobId,
@@ -81,6 +84,7 @@ const AppContent: React.FC = () => {
     logoPreferenceStatus,
     logoPreferenceRevision,
     applyResolvedCompanyLogo,
+    applyCompanyLogoResolutionState,
     refetchCompanies,
   });
   const {
@@ -149,7 +153,10 @@ const AppContent: React.FC = () => {
                 companies={companies}
                 companyUsageCounts={companyUsageCounts}
                 logoUrlsByCompanyId={logoUrlsByCompanyId}
+                companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
+                logoPreferenceStatus={logoPreferenceStatus}
                 onCompanyVisibilityChange={reportCompanyVisibility}
+                onSearchCompanyLogos={searchCompanyLogos}
                 onAssociateJobCompany={associateJobCompany}
                 onUpdateCompanyWebsite={updateCompanyWebsite}
                 onRefetchCompanies={refetchCompanies}

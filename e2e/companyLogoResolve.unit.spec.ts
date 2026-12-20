@@ -4,17 +4,17 @@ import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
 import {
   createSlidingWindowRateLimiter,
   isSameOriginRequest,
-} from '../api/utils/companyLogos/auth';
-import { drainCompanyLogoCleanupQueue } from '../api/utils/companyLogos/cleanup';
+} from '../api/_utils/companyLogos/auth';
+import { drainCompanyLogoCleanupQueue } from '../api/_utils/companyLogos/cleanup';
 import {
   LogoImageError,
   processCompanyLogoImage,
-} from '../api/utils/companyLogos/image';
+} from '../api/_utils/companyLogos/image';
 import {
   fetchLogoFromLogoDev,
   isAllowedPublicLookupDomain,
   isTrustedLogoDevDownloadUrl,
-} from '../api/utils/companyLogos/logoDev';
+} from '../api/_utils/companyLogos/logoDev';
 
 const USER_A = '00000000-0000-4000-8000-0000000000a1';
 const COMPANY_ID = '00000000-0000-4000-8000-000000000301';

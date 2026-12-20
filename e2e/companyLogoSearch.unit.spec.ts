@@ -1,0 +1,1011 @@
+import { test, expect } from '@playwright/test';
+import sharp from 'sharp';
+import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
+import { handleSearchCompanyLogos } from '../api/company-logos/search';
+import { createSlidingWindowRateLimiter } from '../api/_utils/companyLogos/auth';
+import {
+  doesDomainPlausiblyMatchEmployerName,
+  evaluateAutomaticSearchResult,
+  evaluateDomainHints,
+  extractListingRegistrableDomain,
+  prepareServerExplicitSearchQuery,
+  sanitizeServerCompanySearchName,
+} from '../api/_utils/companyLogos/search';
+import {
+  buildEditorOutgoingSearchPreview,
+  prepareExplicitSearchInput,
+  sanitizeCompanySearchName,
+} from '../src/lib/companySearchQuery';
+
+const USER_A = '00000000-0000-4000-8000-0000000000a1';
+const COMPANY_ID = '00000000-0000-4000-8000-000000000301';
+const CLAIM_TOKEN = '00000000-0000-4000-8000-000000000901';
+const VALID_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig';
+const SECRET_KEY = 'sk_test_logo_dev_secret_123';
+
+function createMockResponse() {
+  const headers: Record<string, string> = {};
+  let statusCode = 200;
+  let body: any = null;
+  const res: any = {
+    setHeader(name: string, value: string) {
+      headers[name.toLowerCase()] = String(value);
+      return res;
+    },
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(payload: any) {
+      body = payload;
+      return res;
+    },
+    get result() {
+      return { statusCode, headers, body };
+    },
+  };
+  return res;
+}
+
+function createMockRequest(overrides: Partial<any> = {}): any {
+  const { headers: overrideHeaders, body: overrideBody, ...rest } = overrides;
+  return {
+    method: 'POST',
+    ...rest,
+    headers: {
+      host: 'localhost:3000',
+      origin: 'http://localhost:3000',
+      'sec-fetch-site': 'same-origin',
+      authorization: `Bearer ${VALID_JWT}`,
+      ...(overrideHeaders ?? {}),
+    },
+    body: overrideBody ?? { query: 'Zalando' },
+  };
+}
+
+async function makePngBuffer(): Promise<Buffer> {
+  return sharp({
+    create: {
+      width: 128,
+      height: 128,
+      channels: 4,
+      background: { r: 255, g: 105, b: 0, alpha: 1 },
+    },
+  })
+    .png()
+    .toBuffer();
+}
+
+function createFakeSupabase(options: {
+  authUserId?: string | null;
+  preferenceRow?: { automatic_lookup_enabled: boolean } | null;
+  preferenceError?: { message: string } | null;
+  budgetRow?: { allowed: boolean; retry_at: string | null; pause_reason: string | null };
+  claimRow?: Record<string, any>;
+  commitRow?: Record<string, any>;
+  releaseRow?: Record<string, any>;
+} = {}) {
+  const calls: {
+    rpcs: Array<{ fn: string; args: Record<string, any> }>;
+    uploads: Array<{ path: string }>;
+    writesToTables: string[];
+  } = {
+    rpcs: [],
+    uploads: [],
+    writesToTables: [],
+  };
+
+  const supabase: any = {
+    auth: {
+      async getUser(jwt: string) {
+        if (options.authUserId === null || jwt !== VALID_JWT) {
+          return { data: { user: null }, error: { message: 'Invalid JWT' } };
+        }
+        return { data: { user: { id: options.authUserId ?? USER_A } }, error: null };
+      },
+    },
+    async rpc(fn: string, args: Record<string, any>) {
+      calls.rpcs.push({ fn, args });
+      if (fn === 'reserve_company_logo_provider_call') {
+        return {
+          data: [options.budgetRow ?? { allowed: true, retry_at: null, pause_reason: null }],
+          error: null,
+        };
+      }
+      if (fn === 'finish_company_logo_provider_call') {
+        return { data: null, error: null };
+      }
+      if (fn === 'claim_company_logo_resolution') {
+        return {
+          data: [
+            options.claimRow ?? {
+              status: 'claimed',
+              outcome: 'pending',
+              company_revision: 1,
+              claim_token: CLAIM_TOKEN,
+              claim_expires_at: '2026-12-20T10:00:30Z',
+              retry_at: null,
+              website_domain: null,
+              domain_provenance: null,
+              display_name: 'Zalando',
+              normalized_name: 'zalando',
+              logo_object_path: null,
+              logo_provider: null,
+              logo_etag: null,
+              logo_verified_at: null,
+              attempt_count: 0,
+              candidates: [],
+              hint_domains: [],
+              listing_links: ['https://www.linkedin.com/jobs/view/99999'],
+            },
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'commit_company_logo_resolution') {
+        return {
+          data: [
+            options.commitRow ?? {
+              committed: true,
+              outcome: 'ready',
+              company_revision: 2,
+              logo_object_path: args.p_staged_object_path,
+              logo_provider: 'logo_dev',
+              logo_etag: args.p_logo_etag,
+              logo_verified_at: args.p_now,
+              website_domain: args.p_expected_domain,
+              domain_provenance: args.p_resolved_domain_provenance ?? 'user_confirmed',
+            },
+          ],
+          error: null,
+        };
+      }
+      if (fn === 'release_company_logo_claim') {
+        return {
+          data: [
+            options.releaseRow ?? {
+              outcome: args.p_outcome,
+              retry_at: args.p_outcome === 'ambiguous' ? null : (args.p_pause_until ?? '2027-01-19T10:00:00Z'),
+              attempt_count: args.p_outcome === 'deferred' ? 1 : 0,
+              company_revision: args.p_outcome === 'ambiguous' ? (args.p_expected_revision ?? 1) + 1 : 1,
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: { message: `Unexpected RPC ${fn}` } };
+    },
+    from(table: string) {
+      if (table === 'company_logo_preferences') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    if (options.preferenceError) {
+                      return { data: null, error: options.preferenceError };
+                    }
+                    return {
+                      data: options.preferenceRow === undefined ? null : options.preferenceRow,
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'company_logo_storage_cleanup_queue') {
+        return {
+          select() {
+            return {
+              lte() {
+                return {
+                  order() {
+                    return {
+                      order() {
+                        return {
+                          async limit() {
+                            return { data: [], error: null };
+                          },
+                        };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+          async upsert() {
+            return { error: null };
+          },
+        };
+      }
+      return {
+        insert() {
+          calls.writesToTables.push(`insert:${table}`);
+          return Promise.resolve({ error: null });
+        },
+        update() {
+          calls.writesToTables.push(`update:${table}`);
+          return Promise.resolve({ error: null });
+        },
+      };
+    },
+    storage: {
+      from() {
+        return {
+          async upload(path: string) {
+            calls.uploads.push({ path });
+            return { error: null };
+          },
+        };
+      },
+    },
+  };
+
+  return { supabase, calls };
+}
+
+test.describe('Company logo search sanitization, hint validation & discovery (#120)', () => {
+  test('sanitizes company names, rejects contact info/pasted notes/shared hiring hosts, and stays in parity between client and server', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+
+    // Clean company names pass identically on client & server
+    for (const validName of ['Zalando SE', 'Deutsche Bahn', 'Dr. Oetker', 'Mercury', 'Spotify']) {
+      expect(sanitizeServerCompanySearchName(validName)).toEqual({ ok: true, query: validName });
+      expect(sanitizeCompanySearchName(validName)).toEqual({ ok: true, query: validName });
+    }
+
+    // Embedded URLs stripped from company text (including realistic 10-digit job IDs and long URLs)
+    for (const withUrl of [
+      'Zalando https://www.linkedin.com/jobs/view/123',
+      'Zalando https://www.linkedin.com/jobs/view/4012345678',
+      `Zalando https://www.linkedin.com/jobs/view/senior-software-engineer-at-zalando-berlin-4012345678?trk=${'a'.repeat(90)}`,
+    ]) {
+      expect(sanitizeServerCompanySearchName(withUrl)).toEqual({ ok: true, query: 'Zalando' });
+      expect(sanitizeCompanySearchName(withUrl)).toEqual({ ok: true, query: 'Zalando' });
+    }
+
+    // Contact info & pasted notes rejected on both client & server
+    for (const unsafe of [
+      'hr@zalando.de',
+      'Contact recruiting@acme.com for details',
+      'Call +49 30 12345678',
+      'Line 1\nLine 2',
+      'Great role with €95k salary in Berlin',
+      'This is a very long pasted note about the interview process with way too many words here',
+      'First sentence about the company. Second sentence about compensation.',
+      'Company: Zalando',
+    ]) {
+      expect(sanitizeServerCompanySearchName(unsafe).ok).toBe(false);
+      expect(sanitizeCompanySearchName(unsafe).ok).toBe(false);
+      expect(prepareServerExplicitSearchQuery(unsafe).ok).toBe(false);
+      expect(prepareExplicitSearchInput(unsafe).ok).toBe(false);
+    }
+
+    // Explicit search accepts clean public domains/URLs and rejects shared hiring platforms
+    expect(prepareServerExplicitSearchQuery('https://www.zalando.de/jobs/123')).toEqual({
+      ok: true,
+      kind: 'domain',
+      query: 'zalando.de',
+    });
+    expect(prepareExplicitSearchInput('https://www.zalando.de/jobs/123')).toEqual({
+      ok: true,
+      kind: 'domain',
+      query: 'zalando.de',
+    });
+    for (const shared of [
+      'https://www.linkedin.com/jobs/view/12345',
+      'https://de.indeed.com/viewjob?jk=abc',
+      'https://www.stepstone.de/stellenangebote--123',
+      'https://boards.greenhouse.io/zalando/jobs/1',
+      'https://jobs.lever.co/spotify/123',
+      'https://spotify.wd3.myworkdayjobs.com/en-US/careers',
+    ]) {
+      expect(extractListingRegistrableDomain(shared)).toBeNull();
+      expect(prepareServerExplicitSearchQuery(shared)).toEqual({ ok: false, error: 'shared_hiring_host' });
+      expect(prepareExplicitSearchInput(shared)).toEqual({ ok: false, error: 'shared_hiring_host' });
+    }
+
+    // Editor outgoing preview prefers valid employer website over name, and never reads listing links
+    expect(buildEditorOutgoingSearchPreview('Zalando', 'https://www.zalando.de/about')).toEqual({
+      ok: true,
+      kind: 'domain',
+      query: 'zalando.de',
+    });
+    expect(buildEditorOutgoingSearchPreview('Zalando', '')).toEqual({
+      ok: true,
+      kind: 'name',
+      query: 'Zalando',
+    });
+  });
+
+  test('validates Spotify recruiting site and employer domains without guessing suffixes', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+
+    // Spotify with separate recruiting sites
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'spotify.com')).toBe(true);
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'lifeatspotify.com')).toBe(true);
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'spotifyjobs.com')).toBe(true);
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'careers-spotify.com')).toBe(true);
+    // Unrelated agency/recruiting host does NOT match Spotify
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'awesome-recruiters.de')).toBe(false);
+    // Shared hiring host never matches
+    expect(doesDomainPlausiblyMatchEmployerName('Zalando', 'linkedin.com')).toBe(false);
+    // Partial prefix/unrelated company name does not falsely match homonyms
+    expect(doesDomainPlausiblyMatchEmployerName('Mercury', 'mercuryinsurance.com')).toBe(false);
+    expect(doesDomainPlausiblyMatchEmployerName('Spotify', 'spot.com')).toBe(false);
+
+    // Hint evaluation: Spotify on lifeatspotify.com validates cleanly without search
+    expect(
+      evaluateDomainHints('Spotify', [], ['https://www.lifeatspotify.com/jobs/senior-engineer'])
+    ).toMatchObject({
+      kind: 'validated',
+      domain: 'lifeatspotify.com',
+      provenance: 'job_link_hint',
+    });
+
+    // Zalando on LinkedIn ignores LinkedIn completely
+    expect(
+      evaluateDomainHints('Zalando', [], ['https://www.linkedin.com/jobs/view/5555'])
+    ).toMatchObject({
+      kind: 'none',
+    });
+
+    // Conflicting validated hints return conflicting rather than picking one
+    expect(
+      evaluateDomainHints('Mercury', ['mercury.com'], ['https://mercury.co.uk/careers'])
+    ).toMatchObject({
+      kind: 'conflicting',
+      conflictingCandidates: [
+        { name: 'Mercury', domain: 'mercury.com' },
+        { name: 'Mercury', domain: 'mercury.co.uk' },
+      ],
+    });
+  });
+
+  test('evaluates exact, conflicting, multiple, non-exact and empty search results strictly', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+
+    // Unique exact normalized match (even alongside non-exact sub-brands)
+    expect(
+      evaluateAutomaticSearchResult('Zalando', [
+        { name: 'Zalando', domain: 'zalando.de' },
+        { name: 'Zalando Lounge', domain: 'zalando-lounge.de' },
+      ])
+    ).toMatchObject({
+      kind: 'exact',
+      domain: 'zalando.de',
+      provenance: 'provider_exact',
+    });
+
+    // Multiple exact normalized matches with different domains (homonym) -> ambiguous
+    expect(
+      evaluateAutomaticSearchResult('Mercury', [
+        { name: 'Mercury', domain: 'mercury.com' },
+        { name: 'Mercury', domain: 'mercury.co.uk' },
+      ])
+    ).toMatchObject({
+      kind: 'ambiguous',
+      candidates: [
+        { name: 'Mercury', domain: 'mercury.com' },
+        { name: 'Mercury', domain: 'mercury.co.uk' },
+      ],
+    });
+
+    // Single non-exact match -> ambiguous (provider #1 ranking alone never proves identity)
+    expect(
+      evaluateAutomaticSearchResult('Mercury', [
+        { name: 'Mercury Financial', domain: 'mercuryfinancial.com' },
+      ])
+    ).toMatchObject({
+      kind: 'ambiguous',
+      candidates: [{ name: 'Mercury Financial', domain: 'mercuryfinancial.com' }],
+    });
+
+    // Conflicting explicit agent hint disagrees with exact search match -> ambiguous
+    expect(
+      evaluateAutomaticSearchResult(
+        'Acme',
+        [{ name: 'Acme', domain: 'acme.com' }],
+        { unvalidatedAgentDomains: ['acme-other-brand.de'] }
+      )
+    ).toMatchObject({
+      kind: 'ambiguous',
+    });
+
+    // Empty search results -> missing
+    expect(evaluateAutomaticSearchResult('Unknown GmbH', [])).toEqual({
+      kind: 'missing',
+      candidates: [],
+    });
+  });
+
+  test('POST /api/company-logos/search enforces auth, origin, preference, rate limits, no-store, max 5 candidates without image URLs and never persists drafts', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const env = { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY };
+
+    // 1. Cross-origin rejected (403)
+    {
+      const { supabase } = createFakeSupabase();
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(
+        createMockRequest({ headers: { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' } }),
+        res,
+        { supabase, env }
+      );
+      expect(res.result.statusCode).toBe(403);
+      expect(res.result.headers['cache-control']).toContain('no-store');
+    }
+
+    // 2. Integration token rejected (401)
+    {
+      const { supabase } = createFakeSupabase();
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(
+        createMockRequest({ headers: { authorization: 'Bearer ct_live_secret_agent_token' } }),
+        res,
+        { supabase, env }
+      );
+      expect(res.result.statusCode).toBe(401);
+      expect(res.result.body.code).toBe('integration_token_not_allowed');
+    }
+
+    // 3. Disabled account preference stops outbound search
+    {
+      const { supabase } = createFakeSupabase({ preferenceRow: { automatic_lookup_enabled: false } });
+      let fetchCalled = false;
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(createMockRequest({ body: { query: 'Mercury' } }), res, {
+        supabase,
+        env,
+        fetchImpl: async () => {
+          fetchCalled = true;
+          throw new Error('Should not call provider when disabled');
+        },
+      });
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toEqual({ outcome: 'disabled', candidates: [] });
+      expect(fetchCalled).toBe(false);
+    }
+
+    // 4. Rejects contact info & shared hiring hosts with 400 before provider call
+    {
+      const { supabase } = createFakeSupabase();
+      let fetchCalled = false;
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(
+        createMockRequest({ body: { query: 'https://www.linkedin.com/jobs/view/123' } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            throw new Error('Should not call provider');
+          },
+        }
+      );
+      expect(res.result.statusCode).toBe(400);
+      expect(res.result.body.reason).toBe('shared_hiring_host');
+      expect(fetchCalled).toBe(false);
+    }
+
+    // 5. Successful unsaved-draft search returns at most 5 {name, domain} items, strips logo_url, sends only sanitized query, and writes nothing to DB tables
+    {
+      const seenRequests: Array<{ url: string; auth: string | null }> = [];
+      const { supabase, calls } = createFakeSupabase();
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(createMockRequest({ body: { query: '  Mercury  ' } }), res, {
+        supabase,
+        env,
+        fetchImpl: async (input, init) => {
+          const url = String(input);
+          const headers = new Headers(init?.headers);
+          seenRequests.push({ url, auth: headers.get('authorization') });
+          return new Response(
+            JSON.stringify({
+              data: [
+                { name: 'Mercury', domain: 'mercury.com', logo_url: 'https://img.logo.dev/mercury.com?token=pk_1' },
+                { name: 'Mercury UK', domain: 'mercury.co.uk', logo_url: 'https://img.logo.dev/mercury.co.uk?token=pk_1' },
+                { name: 'LinkedIn', domain: 'linkedin.com', logo_url: 'https://img.logo.dev/linkedin.com' },
+                { name: 'Mercury 3', domain: 'mercury3.com', logo_url: 'https://img.logo.dev/3' },
+                { name: 'Mercury 4', domain: 'mercury4.com', logo_url: 'https://img.logo.dev/4' },
+                { name: 'Mercury 5', domain: 'mercury5.com', logo_url: 'https://img.logo.dev/5' },
+                { name: 'Mercury 6', domain: 'mercury6.com', logo_url: 'https://img.logo.dev/6' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        },
+      });
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.headers['cache-control']).toContain('no-store');
+      expect(seenRequests).toEqual([
+        { url: 'https://api.logo.dev/v2/search?q=Mercury&limit=5&method=match', auth: `Bearer ${SECRET_KEY}` },
+      ]);
+      expect(res.result.body).toEqual({
+        outcome: 'candidates',
+        query: 'Mercury',
+        candidates: [
+          { name: 'Mercury', domain: 'mercury.com' },
+          { name: 'Mercury UK', domain: 'mercury.co.uk' },
+          { name: 'Mercury 3', domain: 'mercury3.com' },
+          { name: 'Mercury 4', domain: 'mercury4.com' },
+          { name: 'Mercury 5', domain: 'mercury5.com' },
+        ],
+      });
+      // Ensure zero third-party image URLs appear anywhere in response body
+      expect(JSON.stringify(res.result.body)).not.toContain('logo_url');
+      expect(JSON.stringify(res.result.body)).not.toContain('img.logo.dev');
+      // Draft search must never persist companies or associations
+      expect(calls.writesToTables).toEqual([]);
+    }
+
+    // 6. Rate limiter returns 429 with Retry-After and retryAt
+    {
+      const limiter = createSlidingWindowRateLimiter(1, 60_000);
+      const { supabase } = createFakeSupabase();
+      const first = createMockResponse();
+      await handleSearchCompanyLogos(createMockRequest({ body: { query: 'Stripe' } }), first, {
+        supabase,
+        env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'false' },
+        rateLimiter: limiter,
+        now: () => new Date('2026-12-20T10:00:00Z'),
+      });
+      expect(first.result.statusCode).toBe(200);
+
+      const second = createMockResponse();
+      await handleSearchCompanyLogos(createMockRequest({ body: { query: 'Stripe' } }), second, {
+        supabase,
+        env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'false' },
+        rateLimiter: limiter,
+        now: () => new Date('2026-12-20T10:00:05Z'),
+      });
+      expect(second.result.statusCode).toBe(429);
+      expect(second.result.headers['retry-after']).toBeTruthy();
+      expect(second.result.body.retryAt).toBeTruthy();
+    }
+  });
+
+  test('POST /api/company-logos/resolve handles Zalando on LinkedIn, Spotify recruiting site, homonyms, empty search, unsafe company names and captures provider payloads', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const env = { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY };
+    const pngBytes = await makePngBuffer();
+
+    // 1. Zalando with LinkedIn listing -> ignores LinkedIn, sends ONLY sanitized name "Zalando" to /v2/search,
+    //    then fetches artwork for zalando.de and commits with provider_exact (never confirmed!).
+    {
+      const seenUrls: string[] = [];
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Zalando',
+          normalized_name: 'zalando',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: ['https://www.linkedin.com/jobs/view/zalando-senior-eng-12345'],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          uuid: () => '22222222-3333-4444-8555-666666666666',
+          fetchImpl: async (input) => {
+            const url = String(input);
+            seenUrls.push(url);
+            if (url === 'https://api.logo.dev/v2/search?q=Zalando&limit=5&method=match') {
+              return new Response(
+                JSON.stringify({
+                  data: [
+                    { name: 'Zalando', domain: 'zalando.de', logo_url: 'https://img.logo.dev/zalando.de' },
+                    { name: 'Zalando Lounge', domain: 'zalando-lounge.de' },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=zalando.de') {
+              return new Response(
+                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/z1', etag: 'ez1' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://img.logo.dev/assets/z1') {
+              return new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'Content-Type': 'image/png' } });
+            }
+            throw new Error(`Unexpected outbound URL: ${url}`);
+          },
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toMatchObject({
+        outcome: 'ready',
+        revision: 2,
+        websiteDomain: 'zalando.de',
+        domainProvenance: 'provider_exact',
+      });
+      expect(seenUrls).toEqual([
+        'https://api.logo.dev/v2/search?q=Zalando&limit=5&method=match',
+        'https://api.logo.dev/v2/brands/logo?domain=zalando.de',
+        'https://img.logo.dev/assets/z1',
+      ]);
+      // Never sends LinkedIn, listing URL, user ID, or session to Logo.dev
+      expect(seenUrls.join(' ')).not.toContain('linkedin');
+      expect(seenUrls.join(' ')).not.toContain('12345');
+      expect(seenUrls.join(' ')).not.toContain(USER_A);
+
+      const commitCall = calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution');
+      expect(commitCall?.args.p_resolved_domain_provenance).toBe('provider_exact');
+    }
+
+    // 2. Spotify with separate recruiting site lifeatspotify.com -> validated by name, fetches artwork directly without search
+    {
+      const seenUrls: string[] = [];
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Spotify',
+          normalized_name: 'spotify',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: ['https://www.lifeatspotify.com/jobs/backend-engineer'],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async (input) => {
+            const url = String(input);
+            seenUrls.push(url);
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com') {
+              return new Response(
+                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/sp1', etag: 'esp1' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://img.logo.dev/assets/sp1') {
+              return new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'Content-Type': 'image/png' } });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+          },
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toMatchObject({
+        outcome: 'ready',
+        websiteDomain: 'lifeatspotify.com',
+        domainProvenance: 'job_link_hint',
+      });
+      expect(seenUrls).toEqual([
+        'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
+        'https://img.logo.dev/assets/sp1',
+      ]);
+      expect(calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution')?.args.p_resolved_domain_provenance).toBe(
+        'job_link_hint'
+      );
+    }
+
+    // 2b. Spotify on recruiting site lifeatspotify.com when Logo.dev 404s on the recruiting domain ->
+    //     falls back once to sanitized Brand Search for "Spotify" and resolves spotify.com (provider_exact)
+    {
+      const seenUrls: string[] = [];
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Spotify',
+          normalized_name: 'spotify',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: ['https://www.lifeatspotify.com/jobs/backend-engineer'],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async (input) => {
+            const url = String(input);
+            seenUrls.push(url);
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com') {
+              return new Response(JSON.stringify({ data: { status: 'not_found' } }), { status: 404 });
+            }
+            if (url === 'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match') {
+              return new Response(
+                JSON.stringify({ data: [{ name: 'Spotify', domain: 'spotify.com' }] }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://api.logo.dev/v2/brands/logo?domain=spotify.com') {
+              return new Response(
+                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/sp2', etag: 'esp2' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (url === 'https://img.logo.dev/assets/sp2') {
+              return new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'Content-Type': 'image/png' } });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+          },
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toMatchObject({
+        outcome: 'ready',
+        websiteDomain: 'spotify.com',
+        domainProvenance: 'provider_exact',
+      });
+      expect(seenUrls).toEqual([
+        'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
+        'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match',
+        'https://api.logo.dev/v2/brands/logo?domain=spotify.com',
+        'https://img.logo.dev/assets/sp2',
+      ]);
+      expect(calls.rpcs.filter((r) => r.fn === 'reserve_company_logo_provider_call')).toHaveLength(2);
+      expect(calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution')?.args.p_resolved_domain_provenance).toBe(
+        'provider_exact'
+      );
+    }
+
+    // 2c. Reaching local monthly cap on the 2nd budget slot releases deferred without persisting pause_until
+    {
+      const { supabase, calls } = createFakeSupabase({
+        budgetRow: {
+          allowed: false,
+          retry_at: '2027-01-01T00:00:00Z',
+          pause_reason: 'credits_exhausted',
+        },
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Zalando',
+          normalized_name: 'zalando',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: [],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          now: () => new Date('2026-12-20T10:00:00Z'),
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({ data: [{ name: 'Zalando', domain: 'zalando.de' }] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            ),
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('deferred');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_error_code).toBe('provider_budget_exhausted');
+      expect(rel?.args.p_pause_provider_reason).toBeNull();
+      expect(rel?.args.p_pause_until).toBeNull();
+      expect(rel?.args.p_retry_after_seconds).toBeGreaterThan(0);
+    }
+
+    // 3. Homonym (Mercury) -> multiple matches -> released as ambiguous with bounded {name, domain} candidates, no logo download
+    {
+      const seenUrls: string[] = [];
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Mercury',
+          normalized_name: 'mercury',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: [],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async (input) => {
+            seenUrls.push(String(input));
+            return new Response(
+              JSON.stringify({
+                data: [
+                  { name: 'Mercury', domain: 'mercury.com', logo_url: 'https://img.logo.dev/mercury.com' },
+                  { name: 'Mercury', domain: 'mercury.co.uk', logo_url: 'https://img.logo.dev/mercury.co.uk' },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          },
+        }
+      );
+
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body).toEqual({
+        outcome: 'ambiguous',
+        revision: 2,
+        candidates: [
+          { name: 'Mercury', domain: 'mercury.com' },
+          { name: 'Mercury', domain: 'mercury.co.uk' },
+        ],
+      });
+      expect(seenUrls).toEqual(['https://api.logo.dev/v2/search?q=Mercury&limit=5&method=match']);
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_outcome).toBe('ambiguous');
+      expect(rel?.args.p_candidates).toEqual([
+        { name: 'Mercury', domain: 'mercury.com' },
+        { name: 'Mercury', domain: 'mercury.co.uk' },
+      ]);
+    }
+
+    // 4. Empty search -> missing with 30-day suppression
+    {
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Kleine Bäckerei Nord',
+          normalized_name: 'kleine bäckerei nord',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: [],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+        }
+      );
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('missing');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_outcome).toBe('missing');
+      expect(rel?.args.p_error_code).toBe('search_no_results');
+      expect(rel?.args.p_count_provider_call).toBe(true);
+    }
+
+    // 5. Contact info in company display name -> ZERO outbound calls, released as missing without billing
+    {
+      let fetchCalled = false;
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: {
+          status: 'claimed',
+          outcome: 'pending',
+          company_revision: 1,
+          claim_token: CLAIM_TOKEN,
+          claim_expires_at: '2026-12-20T10:00:30Z',
+          retry_at: null,
+          website_domain: null,
+          domain_provenance: null,
+          display_name: 'Recruiter hr@secret.example +49 30 9876543',
+          normalized_name: 'recruiter hr@secret.example +49 30 9876543',
+          logo_object_path: null,
+          logo_provider: null,
+          logo_etag: null,
+          logo_verified_at: null,
+          attempt_count: 0,
+          candidates: [],
+          hint_domains: [],
+          listing_links: [],
+        },
+      });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(
+        createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }),
+        res,
+        {
+          supabase,
+          env,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            throw new Error('Unsafe company name must never leave server');
+          },
+        }
+      );
+      expect(fetchCalled).toBe(false);
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('missing');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_error_code).toBe('unsafe_search_query');
+      expect(rel?.args.p_count_provider_call).toBe(false);
+    }
+  });
+});

@@ -10,7 +10,10 @@ This directory contains Vercel serverless functions for the CareerTrack Planer a
 | `/api/calendar/calendars` | `api/calendar/calendars.ts` | `POST` | Lists the signed-in user's Google Calendars via their Google OAuth `providerToken` | None |
 | `/api/calendar/events` | `api/calendar/events.ts` | `POST` | Fetches upcoming timed Google Calendar events (next 90 days) for importing as Interview Rounds | None |
 | `/api/integration/jobs` | `api/integration/jobs.ts` | `GET`, `POST`, `PATCH` | Integration Token-authenticated API for external agents to read, create, and update Job Applications (see root [`README.md`](../README.md#integration-api-muse)) | `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` (falls back to `VITE_SUPABASE_URL`) |
-| `/api/company-logos/resolve` | `api/company-logos/resolve.ts` | `POST` | Same-origin Supabase-session endpoint that resolves and privately caches Logo.dev brand artwork for confirmed public domains | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
+| `/api/company-logos/resolve` | `api/company-logos/resolve.ts` | `POST` | Same-origin Supabase-session endpoint that resolves and privately caches Logo.dev brand artwork for confirmed domains, validated hints, or exact sanitized name matches | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
+| `/api/company-logos/search` | `api/company-logos/search.ts` | `POST` | Same-origin Supabase-session endpoint for explicit user-initiated Logo.dev brand search (including unsaved drafts), returning at most 5 name/domain candidates with no third-party images | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
+
+> Shared server helpers live under `api/_utils/` (prefixed with `_` so Vercel excludes them from Serverless Function counting).
 
 ## Local Development
 

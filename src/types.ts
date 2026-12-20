@@ -65,7 +65,34 @@ export type CompanyLogoProvider = 'logo_dev' | 'hunter';
 
 export type CompanyLogoPreferenceStatus = 'loading' | 'enabled' | 'disabled' | 'unreadable';
 
-export type CompanyLogoResolveOutcome = 'ready' | 'pending' | 'disabled' | 'deferred' | 'missing';
+export type CompanyLogoResolveOutcome = 'ready' | 'pending' | 'disabled' | 'deferred' | 'missing' | 'ambiguous';
+
+export interface CompanyLogoCandidate {
+  name: string;
+  domain: string;
+}
+
+export interface CompanyLogoResolutionState {
+  outcome: 'ambiguous' | 'missing';
+  candidates: CompanyLogoCandidate[];
+}
+
+export type CompanyLogoSearchOutcome =
+  | 'candidates'
+  | 'missing'
+  | 'disabled'
+  | 'deferred'
+  | 'rate_limited'
+  | 'invalid_query'
+  | 'error';
+
+export interface CompanyLogoSearchResult {
+  outcome: CompanyLogoSearchOutcome;
+  candidates: CompanyLogoCandidate[];
+  query?: string;
+  retryAt?: string | null;
+  reason?: string;
+}
 
 export type CompanyReviewState = 'none' | 'ambiguous' | 'conflict';
 
@@ -94,6 +121,9 @@ export interface ResolvedCompanyLogoPatch {
   logoObjectPath: string | null;
   logoProvider: CompanyLogoProvider | null;
   logoVerifiedAt: string | null;
+  websiteDomain?: string | null;
+  domainProvenance?: CompanyDomainProvenance | null;
+  reviewState?: CompanyReviewState;
 }
 
 export interface JobCompanyAssociation {
@@ -137,6 +167,7 @@ export interface UpdateCompanyWebsiteParams {
   companyId: string;
   websiteDomain: string | null;
   expectedRevision: number;
+  domainProvenance?: 'user_confirmed' | 'candidate_confirmed';
   jobId?: string | null;
   expectedAssociationRevision?: number | null;
   expectedOwnerId?: string;
@@ -148,6 +179,7 @@ export interface JobCompanyIdentitySubmission {
   mode: AssociateJobCompanyMode;
   selectedCompanyId?: string | null;
   websiteDomain?: string | null;
+  websiteProvenance?: 'user_confirmed' | 'candidate_confirmed';
   websiteChanged: boolean;
   matchingDomainHint?: string | null;
   expectedWebsiteTargetCompanyId?: string | null;

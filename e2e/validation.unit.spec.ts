@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { validateGeminiConfig } from '../api/utils/validation';
+import { validateGeminiConfig } from '../api/_utils/validation';
 
 test.describe('validateGeminiConfig Unit Tests', () => {
   test('should return undefined for non-object inputs', () => {

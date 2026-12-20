@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAllRows } from '../lib/fetchAllRows';
+import { isConfirmedDomainProvenance } from '../lib/companyDomain';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { findJobsNeedingCompanyRepair, resolveJobCompanyIdentity } from '../lib/companyIdentity';
 import { supabase } from '../lib/supabase';
@@ -9,9 +10,11 @@ import {
   AssociateJobCompanyResult,
   Company,
   CompanyDomainProvenance,
+  CompanyLogoCandidate,
   CompanyLogoMode,
   CompanyLogoPreferenceStatus,
   CompanyLogoProvider,
+  CompanyLogoResolutionState,
   CompanyReviewState,
   JobApplication,
   JobCompanyAssociation,
@@ -43,6 +46,29 @@ interface DbCompanyLogoPreferenceRow {
   user_id: string;
   automatic_lookup_enabled: boolean;
   revision: number;
+}
+
+interface DbCompanyLogoStateRow {
+  company_id: string;
+  outcome: 'ambiguous' | 'missing';
+  candidates: unknown;
+}
+
+function sanitizeClientLogoCandidates(raw: unknown): CompanyLogoCandidate[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: CompanyLogoCandidate[] = [];
+  for (const item of raw) {
+    if (result.length >= 5) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    const domain = typeof rec.domain === 'string' ? rec.domain.trim().toLowerCase() : '';
+    if (!name || !domain || seen.has(domain)) continue;
+    seen.add(domain);
+    result.push({ name, domain });
+  }
+  return result;
 }
 
 interface DbJobCompanyRow {
@@ -126,6 +152,7 @@ const mapDbAssociation = (row: DbJobCompanyRow): JobCompanyAssociation => ({
 interface CompaniesFetchResult {
   companiesById: Record<string, Company>;
   associationsByJobId: Record<string, JobCompanyAssociation>;
+  companyLogoStatesByCompanyId: Record<string, CompanyLogoResolutionState>;
   preferenceStatus: Exclude<CompanyLogoPreferenceStatus, 'loading'>;
   preferenceRevision: number | null;
 }
@@ -142,6 +169,9 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
   const [companiesById, setCompaniesById] = useState<Record<string, Company>>({});
   const [associationsByJobId, setAssociationsByJobId] = useState<Record<string, JobCompanyAssociation>>({});
+  const [companyLogoStatesByCompanyId, setCompanyLogoStatesByCompanyId] = useState<
+    Record<string, CompanyLogoResolutionState>
+  >({});
   const [logoPreferenceStatus, setLogoPreferenceStatus] = useState<CompanyLogoPreferenceStatus>('loading');
   const [logoPreferenceRevision, setLogoPreferenceRevision] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -163,6 +193,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   const explicitInFlightJobsRef = useRef<Set<string>>(new Set());
   const repairCycleKeyRef = useRef<string>('');
   const repairAttemptedKeysRef = useRef<Set<string>>(new Set());
+  const companiesByIdRef = useRef<Record<string, Company>>(companiesById);
+  companiesByIdRef.current = companiesById;
   const associationsByJobIdRef = useRef<Record<string, JobCompanyAssociation>>(associationsByJobId);
   associationsByJobIdRef.current = associationsByJobId;
 
@@ -230,7 +262,28 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             }
           };
 
-          const [companyRows, associationRows, preference] = await Promise.all([
+          const readLogoStates = async (): Promise<Record<string, CompanyLogoResolutionState>> => {
+            try {
+              const { data, error } = await supabase.rpc('list_company_logo_states');
+              if (error || !Array.isArray(data)) {
+                return {};
+              }
+              const nextStates: Record<string, CompanyLogoResolutionState> = {};
+              for (const row of data as DbCompanyLogoStateRow[]) {
+                if (!row || typeof row.company_id !== 'string') continue;
+                if (row.outcome !== 'ambiguous' && row.outcome !== 'missing') continue;
+                nextStates[row.company_id] = {
+                  outcome: row.outcome,
+                  candidates: row.outcome === 'ambiguous' ? sanitizeClientLogoCandidates(row.candidates) : [],
+                };
+              }
+              return nextStates;
+            } catch {
+              return {};
+            }
+          };
+
+          const [companyRows, associationRows, preference, logoStates] = await Promise.all([
             fetchAllRows<DbCompanyRow>((from, to) =>
               supabase
                 .from('companies')
@@ -250,6 +303,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
               (row) => row.job_id
             ),
             readPreference(),
+            readLogoStates(),
           ]);
 
           const nextCompanies: Record<string, Company> = {};
@@ -267,6 +321,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           return {
             companiesById: nextCompanies,
             associationsByJobId: nextAssociations,
+            companyLogoStatesByCompanyId: logoStates,
             preferenceStatus: preference.status,
             preferenceRevision: preference.revision,
           };
@@ -328,6 +383,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         setCompleteSnapshotOwnerId(targetUserId);
         setCompaniesById(result.companiesById);
         setAssociationsByJobId(result.associationsByJobId);
+        setCompanyLogoStatesByCompanyId(result.companyLogoStatesByCompanyId);
         setLogoPreferenceStatus(result.preferenceStatus);
         setLogoPreferenceRevision(result.preferenceRevision);
         setSnapshotGeneration((prev) => prev + 1);
@@ -349,9 +405,11 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       explicitInFlightJobsRef.current.clear();
       repairCycleKeyRef.current = '';
       repairAttemptedKeysRef.current.clear();
+      companiesByIdRef.current = {};
       associationsByJobIdRef.current = {};
       setCompaniesById({});
       setAssociationsByJobId({});
+      setCompanyLogoStatesByCompanyId({});
       setLogoPreferenceStatus('loading');
       setLogoPreferenceRevision(null);
       setLoadFailed(false);
@@ -550,6 +608,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         p_expected_revision: params.expectedRevision,
         p_job_id: params.jobId ?? null,
         p_expected_association_revision: params.expectedAssociationRevision ?? null,
+        p_domain_provenance: params.domainProvenance ?? 'user_confirmed',
       });
 
       if (error) {
@@ -583,7 +642,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           if (existing && existing.revision > updated.revision) return prev;
           const domainChanged = existing ? existing.websiteDomain !== updated.websiteDomain : false;
           const clearProviderLogo = domainChanged && updated.logoMode === 'automatic';
-          return {
+          const next = {
             ...prev,
             [updated.id]: {
               ...updated,
@@ -593,6 +652,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
               createdAt: existing?.createdAt ?? updated.createdAt,
             },
           };
+          companiesByIdRef.current = next;
+          return next;
         });
         setAssociationsByJobId((prev) => {
           let changed = false;
@@ -606,6 +667,12 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             }
           }
           return changed ? next : prev;
+        });
+        setCompanyLogoStatesByCompanyId((prev) => {
+          if (!(updated.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[updated.id];
+          return next;
         });
       }
 
@@ -718,6 +785,10 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
         return;
       }
+      const currentExisting = companiesByIdRef.current[companyId];
+      if (!currentExisting || patch.revision < currentExisting.revision) {
+        return;
+      }
       mutationVersion.current += 1;
       setCompaniesById((prev) => {
         const existing = prev[companyId];
@@ -730,7 +801,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         ) {
           return prev;
         }
-        return {
+        const next = {
           ...prev,
           [companyId]: {
             ...existing,
@@ -738,9 +809,77 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             logoObjectPath: patch.logoObjectPath,
             logoProvider: patch.logoProvider,
             logoVerifiedAt: patch.logoVerifiedAt,
+            ...(patch.websiteDomain !== undefined ? { websiteDomain: patch.websiteDomain } : {}),
+            ...(patch.domainProvenance !== undefined ? { domainProvenance: patch.domainProvenance } : {}),
+            ...(patch.reviewState !== undefined ? { reviewState: patch.reviewState } : {}),
           },
         };
+        companiesByIdRef.current = next;
+        return next;
       });
+      setCompanyLogoStatesByCompanyId((prev) => {
+        if (!(companyId in prev)) return prev;
+        const next = { ...prev };
+        delete next[companyId];
+        return next;
+      });
+    },
+    []
+  );
+
+  const applyCompanyLogoResolutionState = useCallback(
+    (
+      companyId: string,
+      state: CompanyLogoResolutionState,
+      revision?: number,
+      expectedOwnerId?: string
+    ) => {
+      const ownerId = activeUserIdRef.current;
+      if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
+        return;
+      }
+      const currentExisting = companiesByIdRef.current[companyId];
+      if (!currentExisting) {
+        return;
+      }
+      if (typeof revision === 'number' && revision < currentExisting.revision) {
+        return;
+      }
+      if (
+        state.outcome === 'ambiguous' &&
+        currentExisting.websiteDomain &&
+        isConfirmedDomainProvenance(currentExisting.domainProvenance)
+      ) {
+        return;
+      }
+      mutationVersion.current += 1;
+      setCompanyLogoStatesByCompanyId((prev) => ({
+        ...prev,
+        [companyId]: {
+          outcome: state.outcome,
+          candidates: state.outcome === 'ambiguous' ? sanitizeClientLogoCandidates(state.candidates) : [],
+        },
+      }));
+      if (state.outcome === 'ambiguous') {
+        setCompaniesById((prev) => {
+          const existing = prev[companyId];
+          if (!existing) return prev;
+          if (typeof revision === 'number' && revision < existing.revision) return prev;
+          if (existing.websiteDomain && isConfirmedDomainProvenance(existing.domainProvenance)) {
+            return prev;
+          }
+          const next = {
+            ...prev,
+            [companyId]: {
+              ...existing,
+              reviewState: 'ambiguous' as const,
+              revision: typeof revision === 'number' ? Math.max(existing.revision, revision) : existing.revision,
+            },
+          };
+          companiesByIdRef.current = next;
+          return next;
+        });
+      }
     },
     []
   );
@@ -796,6 +935,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     companies,
     companiesById,
     associationsByJobId,
+    companyLogoStatesByCompanyId,
     companyUsageCounts,
     logoPreferenceStatus,
     logoPreferenceRevision,
@@ -806,6 +946,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     associateJobCompany,
     updateCompanyWebsite,
     applyResolvedCompanyLogo,
+    applyCompanyLogoResolutionState,
     removeAssociationForJob,
     refetchCompanies,
   };

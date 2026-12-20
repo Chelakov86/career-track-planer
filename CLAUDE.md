@@ -163,7 +163,7 @@ All routes require authentication and are wrapped in Layout.
 
 The Gemini API key is kept server-side via Vercel serverless functions:
 - `api/gemini.ts` - Handles AI requests, validates config via whitelist
-- `api/utils/validation.ts` - Whitelist-based parameter validation
+- `api/_utils/validation.ts` - Whitelist-based parameter validation
 - Client calls `/api/gemini` POST endpoint from `geminiService.ts`
 
 ---
@@ -548,7 +548,7 @@ TRANSLATIONS = {
 | Calendar Utils | `src/lib/calendar.ts` |
 | AI Service | `src/services/geminiService.ts` |
 | Gemini API | `api/gemini.ts` |
-| API Validation | `api/utils/validation.ts` |
+| API Validation | `api/_utils/validation.ts` |
 | Main Board | `src/components/JobBoard.tsx` |
 | Timeline | `src/components/TimelineView.tsx` |
 | Interview Editor | `src/components/InterviewRoundItem.tsx` |
