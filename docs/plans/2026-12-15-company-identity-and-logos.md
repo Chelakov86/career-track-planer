@@ -223,3 +223,17 @@ Test each increment as it lands. Apply the relevant subset of each check as cont
 ## Out of scope
 
 A company directory, dedicated company profiles or management API, ratings, research notes, company-specific analytics, AI-generated logos, brand-tinted cards, paid providers or overages, external autocomplete on keystrokes, automated fuzzy merges and changes to Event Log semantics are outside this release.
+
+## Ticket #121 verification
+
+The verification suite uses PGlite for migration 20 and runs Chromium and Pixel 5 against mocked Supabase and provider responses. It uses offline layout styles for browser checks and needs no live credentials. Install Chromium with `npx playwright install chromium`, or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an installed Chromium binary.
+
+| Command | Result |
+| --- | --- |
+| `npx tsc --noEmit` | Passed |
+| `npm run build` | Passed with Vite’s large chunk warning |
+| `npx playwright test -c playwright.company-logos.config.ts --reporter=list --workers=2` | 39 passed, 33 skipped by project |
+
+Tested the #121 changes on `043d235c77a9890264cba466e478ad9049e6ba1b`. Coverage includes exact retry and freshness boundaries, primary quota exhaustion with a listing hint, a longer primary retry delay when Hunter is unavailable, settlement failure after a billed request, and opt-out both before follow-up requests and before saving a late result. The browser suite verifies two-tab refresh without changes to Job Applications or Application Events and checks refresh button visibility under light and dark theme classes.
+
+Live Supabase, deployed quotas, provider coverage, production Tailwind appearance and the stability of Hunter placeholder fingerprints remain unverified. Keep Hunter disabled pending the rollout checks in the README.

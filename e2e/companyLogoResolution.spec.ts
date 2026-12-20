@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import sharp from 'sharp';
 import { setupMockSupabase } from './mockSupabase';
 import { formatLocalDate } from '../src/lib/date';
@@ -136,8 +136,7 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     await expect(page.getByText('Staff Engineer')).toBeVisible();
   });
 
-  test('A5: coalesces visible resolution across two tabs and skips hidden/collapsed cards', async ({ context }, testInfo) => {
-    test.skip(testInfo.project.name !== 'chromium', 'Multi-tab check runs once in Chromium');
+  async function setupStripeTabs(context: BrowserContext) {
     const logoBytes = await makeWebpLogo(99, 91, 255);
     const page1 = await context.newPage();
     const page2 = await context.newPage();
@@ -169,6 +168,58 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     seedState(state1);
     seedState(state2);
 
+    return { page1, page2, state1, state2, resolvedPath, companyStripeId };
+  }
+
+  test('A7: manual refresh updates both tabs without editing jobs or events', async ({ context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Multi-tab check runs once in Chromium');
+    const { page1, page2, state1, state2, resolvedPath, companyStripeId } = await setupStripeTabs(context);
+    const snapshot = () => [state1, state2].map(({ jobs, events }) => ({ jobs, events }));
+    const before = structuredClone(snapshot());
+    const refreshes: unknown[] = [];
+    for (const tab of [page1, page2]) await tab.route('**/api/company-logos/resolve', async route => {
+      const body = route.request().postDataJSON();
+      if (body.intent === 'refresh') {
+        refreshes.push(body);
+        for (const state of [state1, state2]) {
+          Object.assign(state.companies[0], { revision: 3, logo_object_path: resolvedPath,
+            logo_provider: 'hunter', logo_verified_at: new Date().toISOString() });
+        }
+        await route.fulfill({ json: {
+          outcome: 'ready', revision: 3, logoObjectPath: resolvedPath,
+          logoProvider: 'hunter', logoVerifiedAt: new Date().toISOString(),
+        } });
+      } else {
+        await route.fulfill({ json: { outcome: 'missing', revision: 2,
+          retryAt: new Date(Date.now() + 30 * 86400_000).toISOString() } });
+      }
+    });
+    for (const page of [page1, page2]) {
+      await page.goto('/');
+      await expect(page.getByTestId('company-logo').first()).toHaveAttribute('data-company-logo-state', 'monogram');
+    }
+    await page2.getByRole('button', { name: TRANSLATIONS.de.board.viewDetails }).first().click();
+    await page2.getByRole('button', { name: TRANSLATIONS.de.board.edit, exact: true }).click();
+    await page2.getByTestId('company-identity-toggle').click();
+    const refresh = page2.getByRole('button', { name: TRANSLATIONS.de.modal.companyIdentity.refreshLogo });
+    for (const dark of [false, true]) {
+      await page2.evaluate(enabled => document.documentElement.classList.toggle('dark', enabled), dark);
+      await expect(refresh).toBeVisible();
+    }
+    await refresh.click();
+    await expect(page1.getByTestId('company-logo').first()).toHaveAttribute('data-company-logo-state', 'image');
+    // The editor can scroll the board out of view. Returning to the card
+    // should load its new private image without saving any form changes.
+    await page2.getByRole('button', { name: TRANSLATIONS.de.board.cancel }).click();
+    await page2.getByTestId('company-logo').first().scrollIntoViewIfNeeded();
+    await expect(page2.getByTestId('company-logo').first()).toHaveAttribute('data-company-logo-state', 'image');
+    expect(refreshes).toEqual([{ companyId: companyStripeId, expectedRevision: 2, intent: 'refresh' }]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test('A5: coalesces visible resolution across two tabs and skips hidden/collapsed cards', async ({ context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Multi-tab check runs once in Chromium');
+    const { page1, page2, state1, state2, resolvedPath, companyStripeId } = await setupStripeTabs(context);
     let providerCalls = 0;
     let inFlightClaim = false;
     let resolvedOnce = false;

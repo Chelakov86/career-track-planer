@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { fetchHunterLogo } from '../api/_utils/companyLogos/hunter';
 import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
@@ -80,6 +82,10 @@ function createFakeSupabase(options: {
   authUserId?: string | null;
   companyRow?: { id: string; revision: number } | null;
   claimRow?: Record<string, any>;
+  claimRowsByProvider?: Record<string, Record<string, any>>;
+  followup?: () => { allowed: boolean; pause_reason?: string; retry_at?: string };
+  canContinue?: () => boolean;
+  settlementError?: { message: string };
   commitRow?: Record<string, any>;
   commitError?: { message: string } | null;
   releaseRow?: Record<string, any>;
@@ -116,10 +122,19 @@ function createFakeSupabase(options: {
     },
     async rpc(fn: string, args: Record<string, any>) {
       calls.rpcs.push({ fn, args });
-      if (fn === 'claim_company_logo_resolution') {
+      if (fn === 'reserve_company_logo_followup') {
+        return { data: [options.followup?.() ?? { allowed: true }], error: null };
+      }
+      if (fn === 'can_continue_company_logo_resolution') {
+        return { data: options.canContinue?.() ?? true, error: null };
+      }
+      if (fn === 'finish_company_logo_provider_call') {
+        return { data: null, error: options.settlementError ?? null };
+      }
+      if (fn === 'claim_company_logo_resolution' || fn === 'retry_company_logo_resolution') {
         return {
           data: [
-            options.claimRow ?? {
+            options.claimRowsByProvider?.[args.p_provider] ?? options.claimRow ?? {
               status: 'claimed',
               outcome: 'pending',
               company_revision: 2,
@@ -838,5 +853,189 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
       expect(calls.cleanupUpdates[0].values.attempts).toBe(1);
       expect(calls.cleanupUpdates[0].values.next_attempt_at).toBe('2026-12-20T10:05:00.000Z');
     }
+  });
+});
+
+test('#121: fallback uses only the validated domain, independent budgets and verified raster artwork', async () => {
+  const logo = await makePngBuffer();
+  const placeholder = await makePngBuffer(32, 32);
+  const env = {
+    COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY,
+    COMPANY_LOGOS_HUNTER_ENABLED: 'true', COMPANY_LOGOS_HUNTER_MONTHLY_CALL_LIMIT: '42',
+    COMPANY_LOGOS_HUNTER_PLACEHOLDER_SHA256: createHash('sha256').update(placeholder).digest('hex'),
+  };
+  const run = async (status: number, image: Buffer, overrides = {}, domain: string | null = 'stripe.com') => {
+    const { supabase, calls } = createFakeSupabase({ claimRow: {
+      status: 'claimed', claim_token: CLAIM_TOKEN, company_revision: 2,
+      website_domain: domain, display_name: 'Stripe', logo_provider: 'logo_dev',
+      logo_object_path: 'old.webp', logo_etag: 'old',
+    } });
+    const res = createMockResponse();
+    const urls: string[] = [];
+    await handleResolveCompanyLogo(createMockRequest({ body: {
+      companyId: COMPANY_ID, expectedRevision: 2, intent: 'refresh',
+    } }), res, {
+      supabase, env: { ...env, ...overrides }, rateLimiter: createSlidingWindowRateLimiter(),
+      now: () => new Date('2026-01-01T00:00:00Z'),
+      fetchImpl: async (url, init) => {
+        urls.push(String(url));
+        if (String(url).startsWith('https://api.logo.dev/')) return new Response(null, { status });
+        expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+        expect(new Headers(init?.headers).get('If-None-Match')).toBeNull();
+        return new Response(new Uint8Array(image), { headers: { etag: 'hunter-tag' } });
+      },
+    });
+    expect(calls.rpcs[0].fn).toBe('retry_company_logo_resolution');
+    return { calls, urls, outcome: res.result.body.outcome };
+  };
+  for (const status of [404, 402, 429, 500, 200]) {
+    const { calls, urls, outcome } = await run(status, logo);
+    expect(urls).toEqual(['https://api.logo.dev/v2/brands/logo?domain=stripe.com', 'https://logos.hunter.io/stripe.com']);
+    expect(outcome).toBe('ready');
+    expect(calls.rpcs.find(c => c.fn === 'reserve_company_logo_followup')?.args)
+      .toMatchObject({ p_user_id: USER_A, p_claim_token: CLAIM_TOKEN, p_monthly_call_limit: 42 });
+    expect(calls.rpcs.find(c => c.fn === 'commit_company_logo_resolution')?.args)
+      .toMatchObject({ p_provider: 'hunter', p_logo_etag: 'hunter-tag' });
+    if (status === 402 || status === 429) {
+      expect(calls.rpcs.find(c => c.fn === 'finish_company_logo_provider_call')?.args)
+        .toMatchObject({ p_provider: 'logo_dev', p_pause_provider_reason: status === 402 ? 'credits_exhausted' : 'rate_limited' });
+    }
+  }
+  for (const bytes of [placeholder, Buffer.alloc(0), Buffer.from('broken')]) {
+    const { calls, outcome } = await run(404, bytes);
+    expect(outcome).not.toBe('ready');
+    expect(calls.uploads).toHaveLength(0);
+  }
+  expect((await run(404, logo, { COMPANY_LOGOS_HUNTER_PLACEHOLDER_SHA256: '' })).urls).toHaveLength(1);
+  expect((await run(404, logo, { COMPANY_LOGOS_LOGO_DEV_ENABLED: 'false' })).urls).toEqual(['https://logos.hunter.io/stripe.com']);
+  expect((await run(404, logo, {}, null)).urls).toHaveLength(1);
+  expect((await run(404, logo, {}, 'localhost')).urls).toEqual([]);
+  expect((await run(202, logo)).urls).toHaveLength(1);
+});
+
+test('#121: Hunter conditional requests, timeout and long provider delays', async () => {
+  const request = (fetchImpl: typeof fetch) => fetchHunterLogo({
+    domain: 'stripe.com', existingEtag: '"cached"', placeholders: ['a'.repeat(64)],
+    nowMs: Date.parse('2026-01-01T00:00:00Z'), fixtureOrigin: null, timeoutMs: 50, fetchImpl,
+  });
+  const result = await request(async (_, init) => {
+    expect(new Headers(init?.headers).get('if-none-match')).toBe('"cached"');
+    expect(init?.redirect).toBe('error');
+    return new Response(null, { status: 304 });
+  });
+  expect(result).toEqual({ kind: 'unchanged', etag: '"cached"' });
+  expect(await request(async () => new Response(null, {
+    status: 429, headers: { 'Retry-After': 'Sun, 01 Feb 2026 00:00:00 GMT' },
+  }))).toEqual({ kind: 'rate_limited', retryAfterSeconds: 31 * 86400 });
+  expect((await request(() => new Promise<Response>(() => {}))).kind).toBe('transient_error');
+});
+
+test.describe('#121 review regressions', () => {
+  const env = {
+    COMPANY_LOGOS_LOOKUP_ENABLED: 'true',
+    LOGO_DEV_SECRET_KEY: SECRET_KEY,
+    COMPANY_LOGOS_HUNTER_ENABLED: 'true',
+    COMPANY_LOGOS_HUNTER_PLACEHOLDER_SHA256: 'a'.repeat(64),
+  };
+  const time = '2026-01-01T00:00:00Z';
+  const hintClaim = {
+    status: 'claimed', claim_token: CLAIM_TOKEN, company_revision: 2,
+    website_domain: null, display_name: 'Spotify',
+    listing_links: ['https://lifeatspotify.com/jobs/123'],
+  };
+  const artworkMetadata = () => Response.json({
+    data: { status: 'ready', url: 'https://img.logo.dev/assets/artwork' },
+  });
+
+  async function resolve(options: Parameters<typeof createFakeSupabase>[0], fetchImpl: typeof fetch) {
+    const { supabase, calls } = createFakeSupabase(options);
+    const res = createMockResponse();
+    const urls: string[] = [];
+    await handleResolveCompanyLogo(createMockRequest(), res, {
+      supabase, env, now: () => new Date(time),
+      rateLimiter: createSlidingWindowRateLimiter(),
+      fetchImpl: async (url, init) => {
+        urls.push(String(url));
+        return fetchImpl(url, init);
+      },
+    });
+    const released = calls.rpcs.find(c => c.fn === 'release_company_logo_claim')?.args;
+    return { calls, urls, released, outcome: res.result.body.outcome };
+  }
+
+  test.beforeEach(({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Resolver fixtures run once');
+  });
+
+  test('uses validated listing hints when the primary budget is exhausted', async () => {
+    const image = await makePngBuffer();
+    const { urls, outcome } = await resolve({
+      claimRowsByProvider: {
+        logo_dev: { status: 'done', outcome: 'deferred', retry_at: '2026-02-01T00:00:00Z' },
+        hunter: hintClaim,
+      },
+    }, async () => new Response(new Uint8Array(image)));
+    expect(urls).toEqual(['https://logos.hunter.io/lifeatspotify.com']);
+    expect(outcome).toBe('ready');
+  });
+
+  test('retains the primary Retry-After when Hunter has no quota', async () => {
+    const { urls, released, outcome } = await resolve({
+      followup: () => ({ allowed: false, pause_reason: 'rate_limited', retry_at: '2026-01-01T00:10:00Z' }),
+    }, async () => new Response(null, { status: 503, headers: { 'Retry-After': '86400' } }));
+    expect(urls).toHaveLength(1);
+    expect(outcome).toBe('deferred');
+    expect(released?.p_retry_after_seconds).toBe(86400);
+  });
+
+  test('retains the original charge if settlement fails on a billed asset 429', async () => {
+    const { urls, released, calls } = await resolve({
+      settlementError: { message: 'settlement unavailable' },
+    }, async url => String(url).includes('img.logo.dev')
+      ? new Response(null, { status: 429, headers: { 'Retry-After': '3600' } })
+      : artworkMetadata());
+    expect(urls).toHaveLength(2);
+    expect(calls.rpcs.filter(c => c.fn === 'finish_company_logo_provider_call')).toHaveLength(1);
+    expect(released).toMatchObject({ p_count_provider_call: true, p_retry_after_seconds: 3600 });
+  });
+
+  test('rechecks privacy before downloading asset bytes', async () => {
+    let enabled = true;
+    const { urls, released, outcome } = await resolve({ canContinue: () => enabled }, async () => {
+      enabled = false;
+      return artworkMetadata();
+    });
+    expect(urls).toHaveLength(1);
+    expect(outcome).toBe('disabled');
+    expect(released?.p_count_provider_call).toBe(true);
+  });
+
+  test('rechecks privacy before artwork after a successful name search', async () => {
+    let enabled = true;
+    const { urls, outcome } = await resolve({
+      claimRow: { ...hintClaim, listing_links: [] },
+      followup: () => enabled ? { allowed: true } : { allowed: false, pause_reason: 'disabled' },
+    }, async () => {
+      enabled = false;
+      return Response.json({ data: [{ name: 'Spotify', domain: 'spotify.com' }] });
+    });
+    expect(urls).toEqual(['https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match']);
+    expect(outcome).toBe('disabled');
+  });
+
+  test('rechecks privacy before sending a name after Hunter misses a listing domain', async () => {
+    let enabled = true;
+    const { urls, outcome } = await resolve({
+      claimRow: hintClaim,
+      followup: () => enabled ? { allowed: true } : { allowed: false, pause_reason: 'disabled' },
+    }, async url => {
+      if (String(url).startsWith('https://logos.hunter.io')) enabled = false;
+      return new Response(null, { status: 404 });
+    });
+    expect(urls).toEqual([
+      'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
+      'https://logos.hunter.io/lifeatspotify.com',
+    ]);
+    expect(outcome).toBe('disabled');
   });
 });

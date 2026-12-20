@@ -74,6 +74,7 @@ const AppContent: React.FC = () => {
   const {
     logoUrlsByCompanyId,
     reportCompanyVisibility,
+    refreshCompanyLogo,
     searchCompanyLogos,
   } = useCompanyLogos(user, {
     companiesById,
@@ -156,6 +157,7 @@ const AppContent: React.FC = () => {
                 companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
                 logoPreferenceStatus={logoPreferenceStatus}
                 onCompanyVisibilityChange={reportCompanyVisibility}
+                onRefreshCompanyLogo={refreshCompanyLogo}
                 onSearchCompanyLogos={searchCompanyLogos}
                 onAssociateJobCompany={associateJobCompany}
                 onUpdateCompanyWebsite={updateCompanyWebsite}

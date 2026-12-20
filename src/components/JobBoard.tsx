@@ -105,6 +105,7 @@ interface JobBoardProps {
   companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
   logoPreferenceStatus?: CompanyLogoPreferenceStatus;
   onCompanyVisibilityChange?: (instanceKey: string, companyId: string | null, isVisible: boolean) => void;
+  onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
   onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
   onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
@@ -130,6 +131,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   companyLogoStatesByCompanyId = {},
   logoPreferenceStatus = 'enabled',
   onCompanyVisibilityChange,
+  onRefreshCompanyLogo,
   onSearchCompanyLogos,
   onAssociateJobCompany,
   onUpdateCompanyWebsite,
@@ -1919,6 +1921,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           logoUrlsByCompanyId={logoUrlsByCompanyId}
           companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
           logoPreferenceStatus={logoPreferenceStatus}
+          onRefreshCompanyLogo={onRefreshCompanyLogo}
           onSearchCompanyLogos={onSearchCompanyLogos}
           resolvedCompany={
             formData.id

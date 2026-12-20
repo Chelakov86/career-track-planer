@@ -11,6 +11,7 @@ export const ACCOUNT_RATE_LIMIT_MAX_REQUESTS = 30;
 export interface ResolveCompanyLogoPayload {
   companyId: string;
   expectedRevision: number;
+  intent?: 'automatic' | 'refresh';
 }
 
 export interface SearchCompanyLogosPayload {
@@ -166,6 +167,9 @@ export function validateResolvePayload(
   }
 
   const expectedRevision = record.expectedRevision;
+  if (record.intent !== undefined && record.intent !== 'automatic' && record.intent !== 'refresh') {
+    return { ok: false, error: 'Invalid resolution intent' };
+  }
   if (
     typeof expectedRevision !== 'number' ||
     !Number.isInteger(expectedRevision) ||
@@ -180,6 +184,7 @@ export function validateResolvePayload(
     value: {
       companyId,
       expectedRevision,
+      ...(record.intent === 'refresh' ? { intent: 'refresh' } : {}),
     },
   };
 }

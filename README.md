@@ -121,10 +121,21 @@ Run pending SQL files manually in the Supabase Dashboard SQL Editor. The filenam
 17. [`add_company_identity_controls.sql`](migrations/add_company_identity_controls.sql)
 18. [`add_company_logo_resolution.sql`](migrations/add_company_logo_resolution.sql)
 19. [`add_company_logo_discovery.sql`](migrations/add_company_logo_discovery.sql)
+20. [`add_company_logo_refresh.sql`](migrations/add_company_logo_refresh.sql)
 
-Check what has already been applied before running a file: some earlier migrations are not safe to rerun (the company migrations `15`, `16`, `17`, `18`, and `19` are idempotent and safe to rerun). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
+Check what has already been applied before running a file: some earlier migrations are not safe to rerun (rerun company migrations 15–20 in order because later files replace earlier functions). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
 
 Analytics counts status transitions from the event log, so moving an application back and applying again records another application event. Existing applications receive best-effort backfilled events when the event-log migration runs. Interview counts use Interview Round dates; the timeline still derives milestones from application fields and rounds. See the [event-log decision](docs/adr/0001-application-event-log.md) for details.
+
+### Company logo providers
+
+Apply migration 20 before deploying refresh. Configure these server-only variables and redeploy after changes. Keep `COMPANY_LOGOS_LOOKUP_ENABLED=false` to stop all external calls while retaining private images. The account preference also gates both providers.
+
+* Set `COMPANY_LOGOS_LOGO_DEV_ENABLED=false` to disable [Logo.dev](https://www.logo.dev/) artwork and name search independently. Otherwise supply `LOGO_DEV_SECRET_KEY`. Search and artwork share `COMPANY_LOGOS_MONTHLY_CALL_LIMIT` (default 250 per UTC month). Check [pricing and attribution](https://www.logo.dev/pricing), reduce the cap for other API usage and keep paid overages off in the provider account. A request cap alone cannot guarantee a dollar amount.
+* [Hunter](https://hunter.io/api/logo) receives only a validated public domain. Set `COMPANY_LOGOS_HUNTER_ENABLED=false` to disable it independently (default). Its separate local cap is `COMPANY_LOGOS_HUNTER_MONTHLY_CALL_LIMIT` (default 250 requests per UTC month). These are deployment limits, not guaranteed provider allowances. A disabled or capped primary cannot discover a new domain by name.
+* Before enabling Hunter, sample multiple known missing domains repeatedly with the same Accept header as the adapter. Verify each placeholder has a stable SHA-256 digest of the raw response bytes, distinct from real logos. Configure every digest as comma-separated hex in `COMPANY_LOGOS_HUNTER_PLACEHOLDER_SHA256` and only then enable Hunter. Missing or malformed configuration disables fallback. If responses vary unpredictably, leave it off. Recheck regularly. Keep both attribution links in the employer editor and review each provider’s terms before rollout.
+
+Visible companies refresh after 90 days. Retry intervals are 15 minutes, 24 hours and 7 days, then automatic attempts stop. Misses last 30 days. **Refresh logo** in the employer editor retries a missing or stale image immediately unless provider delays, quotas, privacy settings or an active claim prevent it. The action uses the saved identity and does not save form edits.
 
 ### Company Identity Backfill, Reconciliation, and Rollback
 

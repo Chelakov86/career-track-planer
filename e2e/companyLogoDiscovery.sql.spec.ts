@@ -96,6 +96,7 @@ async function bootstrapDatabase(): Promise<PGlite> {
   }
   // Verify rerunnable idempotency
   await db.exec(readFileSync('migrations/add_company_logo_discovery.sql', 'utf8'));
+  await db.exec(readFileSync('migrations/add_company_logo_refresh.sql', 'utf8'));
 
   return db;
 }
@@ -329,6 +330,105 @@ test('Phase 3 discovery SQL (#120): unconfirmed claim surfaces links/hints, prov
       [zalandoPayments.jobId]
     );
     expect(afterEvents.rows).toEqual(beforeEvents.rows);
+  } finally {
+    await db.close();
+  }
+});
+
+test('#121: exact freshness, miss and retry boundaries, manual retry and obsolete claims', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const { companyId, revision } = await createJobAndCompany(db, OWNER_A, 'Stripe');
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    const day = 86400_000;
+    const at = (ms: number) => new Date(start + ms).toISOString();
+    const claim = async (ms: number, manual = false, rev = revision) => {
+      const fn = manual ? 'retry_company_logo_resolution' : 'claim_company_logo_resolution';
+      return (await db.query<any>(`SELECT to_jsonb(c) AS result FROM public.${fn}($1,$2,$3,'logo_dev',30,2,90,250,$4) c`,
+        [OWNER_A, companyId, rev, at(ms)])).rows[0].result;
+    };
+    const release = async (token: string, ms: number, outcome: string, delay = 0) =>
+      db.query(`SELECT * FROM public.release_company_logo_claim($1,$2,$3,$4,'provider_indexing',$5,'logo_dev',NULL,NULL,true,NULL,$6)`,
+        [OWNER_A, companyId, token, outcome, delay, at(ms)]);
+    const first = await claim(0);
+    await release(first.claim_token, 0, 'missing');
+    expect((await claim(30 * day - 1)).outcome).toBe('missing');
+    let elapsed = 30 * day;
+    for (const wait of [900000, day, 7 * day]) {
+      const next = await claim(elapsed);
+      expect(next.status).toBe('claimed');
+      await release(next.claim_token, elapsed, 'deferred');
+      elapsed += wait;
+      expect((await claim(elapsed - 1)).outcome).toBe('deferred');
+    }
+    const last = await claim(elapsed);
+    await release(last.claim_token, elapsed, 'deferred', 3600);
+    expect((await claim(elapsed + 3599999, true)).outcome).toBe('deferred');
+    elapsed += 3600000;
+    expect((await claim(elapsed)).outcome).toBe('deferred');
+    const manual = await claim(elapsed, true);
+    expect(manual.status).toBe('claimed');
+    const commit = async (token: string) => (await db.query<any>(
+      `SELECT * FROM public.commit_company_logo_resolution($1,$2,$3,$4,'stripe.com','hunter',$5,'etag',$6,'provider_exact')`,
+      [OWNER_A, companyId, revision, token, OWNER_A + '/' + companyId + '/' + token + '.webp', at(elapsed)])).rows[0];
+    expect((await commit(last.claim_token)).committed).toBe(false);
+    const saved = await commit(manual.claim_token);
+    expect(saved.committed).toBe(true);
+    elapsed += 90 * day;
+    expect((await claim(elapsed - 1, true, saved.company_revision)).outcome).toBe('ready');
+    const stale = await claim(elapsed, false, saved.company_revision);
+    expect(stale.status).toBe('claimed');
+    await release(stale.claim_token, elapsed, 'deferred', 86400);
+    for (const manual of [false, true]) {
+      const blocked = await claim(elapsed + day - 1, manual, saved.company_revision);
+      expect(blocked.outcome).toBe('deferred');
+      expect(new Date(blocked.retry_at).toISOString()).toBe(at(elapsed + day));
+    }
+    elapsed += day;
+    const retry = await claim(elapsed, true, saved.company_revision);
+    expect(retry.status).toBe('claimed');
+    expect(retry.logo_object_path).toBe(saved.logo_object_path);
+    const reserve = async () => (await db.query<any>(
+      `SELECT * FROM public.reserve_company_logo_followup($1,$2,$3,$4,'hunter',1,$5)`,
+      [OWNER_A, companyId, retry.claim_token, saved.company_revision, at(elapsed)])).rows[0];
+    expect((await reserve()).allowed).toBe(true);
+    expect((await reserve()).allowed).toBe(false);
+    await db.query(`INSERT INTO public.company_logo_preferences(user_id, automatic_lookup_enabled) VALUES ($1,false)`, [OWNER_A]);
+    expect((await reserve()).pause_reason).toBe('disabled');
+    expect((await claim(elapsed, true, saved.company_revision)).outcome).toBe('disabled');
+  } finally {
+    await db.close();
+  }
+});
+
+test('#121: discards late ambiguity after the account disables lookups', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const { companyId, revision } = await createJobAndCompany(db, OWNER_A, 'Mercury');
+    const { rows: [claim] } = await db.query<{ claim_token: string }>(
+      'SELECT claim_token FROM public.claim_company_logo_resolution($1,$2,$3)',
+      [OWNER_A, companyId, revision]
+    );
+    await db.query('INSERT INTO public.company_logo_preferences(user_id, automatic_lookup_enabled) VALUES ($1,false)', [OWNER_A]);
+    for (const provider of ['logo_dev', 'hunter']) {
+      const { rows } = await db.query(
+        'SELECT allowed, pause_reason FROM public.reserve_company_logo_followup($1,$2,$3,$4,$5,250,now())',
+        [OWNER_A, companyId, claim.claim_token, revision, provider]
+      );
+      expect(rows).toEqual([{ allowed: false, pause_reason: 'disabled' }]);
+    }
+    const { rows } = await db.query(
+      `SELECT outcome FROM public.release_company_logo_claim($1,$2,$3,'ambiguous',
+        p_candidates => $4, p_expected_revision => $5, p_count_provider_call => true)`,
+      [OWNER_A, companyId, claim.claim_token, JSON.stringify([{ name: 'Mercury', domain: 'mercury.com' }]), revision]
+    );
+    expect(rows).toEqual([{ outcome: 'disabled' }]);
+    const snapshot = await db.query(`SELECT c.revision, c.review_state, r.candidates, r.claim_token
+      FROM public.companies c JOIN public.company_logo_resolutions r ON c.id = r.company_id
+      WHERE c.id = $1`, [companyId]);
+    expect(snapshot.rows).toEqual([{ revision, review_state: 'none', candidates: [], claim_token: null }]);
   } finally {
     await db.close();
   }

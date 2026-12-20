@@ -168,13 +168,13 @@ export function parseRetryAfterSeconds(headerValue: string | null, nowMs: number
 
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 2_592_000) : null;
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 2_147_483_647) : null;
   }
 
   const parsedDateMs = Date.parse(trimmed);
   if (Number.isFinite(parsedDateMs)) {
     const deltaSeconds = Math.ceil((parsedDateMs - nowMs) / 1000);
-    return deltaSeconds > 0 ? Math.min(deltaSeconds, 2_592_000) : null;
+    return deltaSeconds > 0 ? Math.min(deltaSeconds, 2_147_483_647) : null;
   }
 
   return null;
@@ -223,7 +223,7 @@ export interface FetchLogoDevOptions {
   nowMs?: number;
 }
 
-async function withRequestTimeout<T>(
+export async function withRequestTimeout<T>(
   timeoutMs: number,
   fn: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {

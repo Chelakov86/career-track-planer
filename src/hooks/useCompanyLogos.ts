@@ -362,7 +362,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
   );
 
   // Build map of visible persisted jobs per Company so stale/unpersisted links are skipped.
-  const getVisibleCompaniesSnapshot = useCallback(() => {
+  const getVisibleCompaniesSnapshot = useCallback((manual?: { jobId: string; companyId: string }) => {
     const state = latestStateRef.current;
     const jobsById = new Map<string, JobApplication>();
     for (const job of state.jobs) {
@@ -372,7 +372,8 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     const visibleCompanyIds = new Set<string>();
     const validLinkByCompanyId = new Map<string, { association: JobCompanyAssociation; isStale: boolean }>();
 
-    for (const [instanceKey, reportedCompanyId] of visibleInstancesRef.current.entries()) {
+    const instances = manual ? new Map([[manual.jobId, manual.companyId]]) : visibleInstancesRef.current;
+    for (const [instanceKey, reportedCompanyId] of instances) {
       if (!isPersistedUuid(instanceKey)) continue;
       const job = jobsById.get(instanceKey);
       if (!job) continue;
@@ -547,7 +548,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     }, clampedDelay);
   }, []);
 
-  const pumpResolutionQueue = useCallback(() => {
+  const pumpResolutionQueue = useCallback((manual?: { jobId: string; companyId: string }) => {
     const ownerId = activeUserIdRef.current;
     const state = latestStateRef.current;
     if (!ownerId || !state.isForeground) return;
@@ -564,7 +565,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
       return;
     }
 
-    const { visibleCompanyIds, validLinkByCompanyId } = getVisibleCompaniesSnapshot();
+    const { visibleCompanyIds, validLinkByCompanyId } = getVisibleCompaniesSnapshot(manual);
     let earliestRetryMs: number | null = null;
 
     for (const companyId of visibleCompanyIds) {
@@ -594,7 +595,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
 
       const cooldownKey = `${company.revision}:${state.logoPreferenceRevision ?? 'none'}`;
       const cooldown = cooldownsRef.current.get(companyId);
-      if (cooldown && cooldown.key === cooldownKey) {
+      if (!manual && cooldown && cooldown.key === cooldownKey) {
         if (cooldown.untilMs === null) {
           // Disabled or exhausted automatic retries for this revision/preference.
           continue;
@@ -631,7 +632,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
         expiresAt: nowMs + LOCAL_CLAIM_TTL_MS,
       });
 
-      void (async () => {
+      const request = (async () => {
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           const accessToken = sessionData?.session?.access_token;
@@ -657,6 +658,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
             body: JSON.stringify({
               companyId,
               expectedRevision,
+              ...(manual ? { intent: 'refresh' } : {}),
             }),
             signal: controller.signal,
           });
@@ -715,7 +717,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
               companyId,
               patch,
             });
-            return;
+            return true;
           }
 
           if (payload.outcome === 'ambiguous') {
@@ -816,6 +818,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
           }
         }
       })();
+      if (manual) return request;
     }
 
     if (earliestRetryMs !== null && earliestRetryMs > nowMs && earliestRetryMs - nowMs <= 60_000) {
@@ -929,7 +932,11 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     }
   }, []);
 
+  const refreshCompanyLogo = useCallback(async (jobId: string, companyId: string) =>
+    Boolean(await pumpResolutionQueue({ jobId, companyId })), [pumpResolutionQueue]);
+
   return {
+    refreshCompanyLogo,
     logoUrlsByCompanyId,
     reportCompanyVisibility,
     searchCompanyLogos,
