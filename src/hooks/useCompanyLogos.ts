@@ -63,12 +63,14 @@ type CrossTabLogoMessage =
       userId: string;
       companyId: string;
       revision: number;
+      preferenceRevision: number | null;
       expiresAt: number;
     }
   | {
       type: 'resolved';
       userId: string;
       companyId: string;
+      preferenceRevision: number | null;
       patch: ResolvedCompanyLogoPatch;
     }
   | {
@@ -178,6 +180,17 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     logoPreferenceRevision,
     isForeground,
   };
+
+  const isCurrentLookup = useCallback((ownerId: string, revision: number | null) => {
+    const state = latestStateRef.current;
+    return activeUserIdRef.current === ownerId && state.logoPreferenceStatus === 'enabled' &&
+      state.logoPreferenceRevision === revision;
+  }, []);
+
+  useEffect(() => {
+    for (const controller of inFlightCompaniesRef.current.values()) controller.abort();
+    siblingClaimsRef.current.clear();
+  }, [logoPreferenceStatus, logoPreferenceRevision]);
 
   const revokeUnusedObjectUrls = useCallback(() => {
     const referencedPaths = new Set<string>(companyPathByIdRef.current.values());
@@ -290,7 +303,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
 
     channel.onmessage = (event: MessageEvent<CrossTabLogoMessage>) => {
       const msg = event.data;
-      if (!msg || msg.userId !== activeUserIdRef.current) return;
+      if (!msg || !isCurrentLookup(msg.userId, msg.preferenceRevision)) return;
 
       if (msg.type === 'claim_started') {
         const claimKey = `${msg.companyId}:${msg.revision}`;
@@ -334,7 +347,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
         channelRef.current = null;
       }
     };
-  }, [userId, applyResolvedCompanyLogo, applyCompanyLogoResolutionState]);
+  }, [userId, applyResolvedCompanyLogo, applyCompanyLogoResolutionState, isCurrentLookup]);
 
   const broadcastMessage = useCallback((message: CrossTabLogoMessage) => {
     try {
@@ -629,6 +642,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
         userId: ownerId,
         companyId,
         revision: expectedRevision,
+        preferenceRevision: prefRevision,
         expiresAt: nowMs + LOCAL_CLAIM_TTL_MS,
       });
 
@@ -644,7 +658,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
             return;
           }
 
-          if (epoch !== sessionEpochRef.current || activeUserIdRef.current !== ownerId) {
+          if (epoch !== sessionEpochRef.current || !isCurrentLookup(ownerId, prefRevision) || controller.signal.aborted) {
             return;
           }
 
@@ -663,7 +677,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
             signal: controller.signal,
           });
 
-          if (epoch !== sessionEpochRef.current || activeUserIdRef.current !== ownerId) {
+          if (epoch !== sessionEpochRef.current || !isCurrentLookup(ownerId, prefRevision) || controller.signal.aborted) {
             return;
           }
 
@@ -695,6 +709,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
           }
 
           const payload = (await response.json().catch(() => ({}))) as ResolveApiResponse;
+          if (!isCurrentLookup(ownerId, prefRevision) || controller.signal.aborted) return;
 
           if (payload.outcome === 'ready' && typeof payload.revision === 'number') {
             const patch: ResolvedCompanyLogoPatch = {
@@ -715,6 +730,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
               type: 'resolved',
               userId: ownerId,
               companyId,
+              preferenceRevision: prefRevision,
               patch,
             });
             return true;
@@ -828,6 +844,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     getVisibleCompaniesSnapshot,
     broadcastMessage,
     applyResolvedCompanyLogo,
+    isCurrentLookup,
     applyCompanyLogoResolutionState,
     refetchCompanies,
     scheduleQueuePump,
@@ -864,9 +881,10 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData?.session?.access_token;
-      if (!accessToken || activeUserIdRef.current !== ownerId) {
+      if (!accessToken || sessionData.session?.user.id !== ownerId) {
         return { outcome: 'error', candidates: [] };
       }
+      if (!isCurrentLookup(ownerId, state.logoPreferenceRevision)) return { outcome: 'disabled', candidates: [] };
 
       const response = await fetch('/api/company-logos/search', {
         method: 'POST',
@@ -885,6 +903,8 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
         retryAt?: string | null;
         reason?: string;
       };
+
+      if (!isCurrentLookup(ownerId, state.logoPreferenceRevision)) return { outcome: 'disabled', candidates: [] };
 
       if (response.status === 429) {
         return {
@@ -930,7 +950,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     } catch {
       return { outcome: 'error', candidates: [] };
     }
-  }, []);
+  }, [isCurrentLookup]);
 
   const refreshCompanyLogo = useCallback(async (jobId: string, companyId: string) =>
     Boolean(await pumpResolutionQueue({ jobId, companyId })), [pumpResolutionQueue]);

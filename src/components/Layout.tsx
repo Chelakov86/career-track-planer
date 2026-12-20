@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import type { CompanyLogoSettingsProps } from './CompanyLogoSettings';
 import { Language } from '../types';
 
 const SIDEBAR_STORAGE_KEY = 'career_track_sidebar_collapsed';
@@ -9,11 +10,13 @@ const SIDEBAR_STORAGE_KEY = 'career_track_sidebar_collapsed';
 interface LayoutProps {
     language: Language;
     setLanguage: (lang: Language) => void;
+    companyLogoSettings: CompanyLogoSettingsProps;
 }
 
 export const Layout: React.FC<LayoutProps> = ({
     language,
-    setLanguage
+    setLanguage,
+    companyLogoSettings,
 }) => {
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -66,6 +69,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 closeMobileMenu={() => setMobileMenuOpen(false)}
                 collapsed={sidebarCollapsed}
                 toggleCollapsed={() => setSidebarCollapsed(value => !value)}
+                companyLogoSettings={companyLogoSettings}
             />
 
             <main className="min-w-0 min-h-0 flex-1 overflow-y-auto h-[calc(100vh-64px)] md:h-screen p-4 md:p-6 lg:p-8 relative">

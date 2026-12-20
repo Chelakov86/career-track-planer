@@ -53,6 +53,7 @@ export interface JobModalSaveResult {
     errorMessage?: string;
     savedJob?: JobApplication;
     resetStagedRevision?: boolean;
+    updatedWebsiteCompany?: Company;
     completedAssociation?: {
         company: Company;
         association: JobCompanyAssociation;
@@ -86,6 +87,7 @@ interface JobModalProps {
     logoPreferenceStatus?: CompanyLogoPreferenceStatus;
     onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
     onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
+    allowLogoModeChanges?: boolean;
     resolvedCompany?: ResolvedJobCompany | null;
 }
 
@@ -106,6 +108,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     logoPreferenceStatus = 'enabled',
     onRefreshCompanyLogo,
     onSearchCompanyLogos,
+    allowLogoModeChanges = false,
     resolvedCompany = null,
 }) => {
     const { user } = useAuth();
@@ -150,10 +153,18 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
     const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
     const [stagedWebsiteTarget, setStagedWebsiteTarget] = useState<StagedWebsiteTarget | null>(null);
+    const [logoModeChange, setLogoModeChange] = useState<JobCompanyIdentitySubmission['logoModeChange']>();
     const [refreshStatus, setRefreshStatus] = useState<'idle' | 'pending' | 'unchanged'>('idle');
     const [searchingLogos, setSearchingLogos] = useState(false);
     const [searchResult, setSearchResult] = useState<CompanyLogoSearchResult | null>(null);
     const searchSeqRef = useRef(0);
+
+    useEffect(() => {
+        if (logoPreferenceStatus === 'enabled') return;
+        searchSeqRef.current += 1;
+        setSearchingLogos(false);
+        setSearchResult(null);
+    }, [logoPreferenceStatus]);
 
     const dialogRef = useRef<HTMLDivElement>(null);
     const discardRef = useRef<HTMLDialogElement>(null);
@@ -338,6 +349,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const companyIdentityDirty =
         mode === 'edit' &&
         (companySelectionChanged ||
+            Boolean(logoModeChange) ||
             websiteChanged ||
             Boolean(suppliedMatchingDomainHint && !isExistingUnchangedLink));
     const dirty = jobFieldsDirty || companyIdentityDirty;
@@ -366,6 +378,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     }, [requestClose]);
 
     const handleSelectSavedCompany = useCallback((company: Company) => {
+        setLogoModeChange(undefined);
         setFormData((prev) => ({ ...prev, company: company.displayName }));
         setSelectedCompanyId(company.id);
         setSeparateCompany(false);
@@ -399,6 +412,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             setSearchResult(null);
 
             const nextNormalized = normalizeCompanyName(nextValue);
+            if (nextNormalized !== normalizedFormCompany) setLogoModeChange(undefined);
 
             if (selectedCompanyId) {
                 const chosen = companiesById[selectedCompanyId];
@@ -434,6 +448,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             websiteTouchedByUser,
             baselineJob.id,
             normalizedBaselineCompany,
+            normalizedFormCompany,
             initialWebsiteDomain,
             companies.length,
         ]
@@ -497,6 +512,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     );
 
     const handleToggleSeparate = useCallback(() => {
+        setLogoModeChange(undefined);
         setIdentitySaveError(null);
         setWebsiteError(null);
         searchSeqRef.current += 1;
@@ -664,9 +680,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         const expectedCompanyRevision =
             effectiveMode === 'separate'
                 ? null
-                : useCapturedTarget
+                : websiteChanged && useCapturedTarget
                     ? stagedWebsiteTarget!.revision
-                    : (liveTargetCompany?.revision ?? null);
+                    : (logoModeChange?.revision ?? (useCapturedTarget ? stagedWebsiteTarget!.revision : liveTargetCompany?.revision) ?? null);
 
         const expectedCompanyWasConflict =
             effectiveMode === 'separate'
@@ -676,9 +692,9 @@ export const JobModal: React.FC<JobModalProps> = ({
                     : liveTargetCompany?.reviewState === 'conflict';
 
         const expectedAssociationRevision =
-            useCapturedTarget && stagedWebsiteTarget!.associationRevision !== null
-                ? stagedWebsiteTarget!.associationRevision
-                : (initialAssociation?.revision ?? null);
+            logoModeChange?.associationRevision ??
+            (useCapturedTarget ? stagedWebsiteTarget!.associationRevision : null) ??
+            initialAssociation?.revision ?? null;
 
         const identitySubmission: JobCompanyIdentitySubmission = {
             jobFieldsDirty,
@@ -688,6 +704,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             websiteDomain: websiteValidation.domain,
             websiteProvenance,
             websiteChanged,
+            logoModeChange,
             matchingDomainHint: suppliedMatchingDomainHint,
             expectedWebsiteTargetCompanyId,
             expectedCompanyRevision,
@@ -725,6 +742,18 @@ export const JobModal: React.FC<JobModalProps> = ({
                     );
                 } else if (result.resetStagedRevision) {
                     setStagedWebsiteTarget(null);
+                }
+                if (result.updatedWebsiteCompany) {
+                    setWebsiteTouchedByUser(false);
+                }
+                if (result.resetStagedRevision) {
+                    setLogoModeChange(undefined);
+                } else if (result.completedAssociation || result.updatedWebsiteCompany) {
+                    const completed = result.completedAssociation;
+                    const updated = result.updatedWebsiteCompany ?? completed?.company;
+                    setLogoModeChange(change => change && updated?.id === change.companyId
+                        ? { ...change, revision: updated.revision, associationRevision: completed?.association.revision ?? change.associationRevision }
+                        : change);
                 }
                 if (result.keepOpen) {
                     if (result.errorMessage) {
@@ -765,7 +794,11 @@ export const JobModal: React.FC<JobModalProps> = ({
         : selectedCompany?.id ??
           (isExistingUnchangedLink ? initialCompany?.id ?? null : effectiveTargetCompany?.id ?? null);
     const previewLogoUrl =
-        previewLogoCompanyId && !websiteChanged ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null) : null;
+        previewLogoCompanyId && !websiteChanged && !logoModeChange && effectiveTargetCompany?.logoMode !== 'generated'
+            ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null) : null;
+    const effectiveLogoMode = logoModeChange?.mode ?? effectiveTargetCompany?.logoMode;
+    const canChooseLogoMode = allowLogoModeChanges && effectiveTargetCompany &&
+        (selectedCompany || (isExistingUnchangedLink && !hasNeedsReview));
 
     const persistedLogoState =
         effectiveTargetCompany && !separateCompany
@@ -773,13 +806,13 @@ export const JobModal: React.FC<JobModalProps> = ({
             : null;
 
     const isCompanyAmbiguous = Boolean(
-        !separateCompany &&
+        effectiveLogoMode !== 'generated' && !separateCompany &&
         (effectiveTargetCompany?.reviewState === 'ambiguous' ||
             persistedLogoState?.outcome === 'ambiguous')
     );
 
     const isCompanyMissing = Boolean(
-        !separateCompany &&
+        effectiveLogoMode !== 'generated' && !separateCompany &&
         !isCompanyAmbiguous &&
         persistedLogoState?.outcome === 'missing' &&
         !effectiveTargetCompany?.logoObjectPath
@@ -870,8 +903,13 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany) {
             return ci.sourceNeedsReview;
         }
-        if (effectiveTargetCompany?.logoMode === 'uploaded') {
+        if (effectiveLogoMode === 'generated') return ci.sourceGenerated;
+        if (logoModeChange?.mode === 'automatic') return ci.restoreAutomatic;
+        if (effectiveLogoMode === 'uploaded') {
             return ci.sourceUploaded;
+        }
+        if (previewLogoUrl && effectiveTargetCompany?.logoProvider) {
+            return effectiveTargetCompany.logoProvider === 'logo_dev' ? 'Logo.dev' : 'Hunter';
         }
         if (effectiveDisplayWebsite) {
             return `${ci.sourceWebsiteConfirmed} · ${effectiveDisplayWebsite}`;
@@ -891,7 +929,10 @@ export const JobModal: React.FC<JobModalProps> = ({
         confirmCurrentReview,
         selectedCompanyId,
         separateCompany,
-        effectiveTargetCompany,
+        effectiveLogoMode,
+        effectiveTargetCompany?.logoProvider,
+        previewLogoUrl,
+        logoModeChange,
         effectiveDisplayWebsite,
         isCompanyAmbiguous,
         effectiveAutoMatchedDomain,
@@ -1107,7 +1148,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     onClick={() => setShowCompanyIdentity((prev) => !prev)}
                     className="w-full flex items-center gap-3 p-2.5 text-left hover:bg-gray-100/70 dark:hover:bg-slate-700/50 rounded-lg transition-colors min-h-[48px]"
                 >
-                    <CompanyLogo name={previewName} imageUrl={previewLogoUrl} size="md" />
+                    <CompanyLogo name={previewName} logoUrl={previewLogoUrl} size={showCompanyIdentity ? 'lg' : 'md'} />
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-gray-200">
                             <span className="truncate">{ci.sectionTitle}</span>
@@ -1333,6 +1374,25 @@ export const JobModal: React.FC<JobModalProps> = ({
                             )}
                         </div>
 
+                        {canChooseLogoMode && effectiveTargetCompany && (
+                            <div role="group" aria-label={ci.logoModeLabel} className="flex flex-wrap gap-2">
+                                {(['generated', 'automatic'] as const).filter(mode => mode !== effectiveTargetCompany.logoMode || logoModeChange?.mode === mode).map(mode => (
+                                    <button key={mode} type="button" disabled={saving} aria-pressed={logoModeChange?.mode === mode}
+                                        onClick={() => {
+                                            setIdentitySaveError(null);
+                                            setLogoModeChange(logoModeChange?.mode === mode ? undefined : {
+                                                mode,
+                                                companyId: effectiveTargetCompany.id,
+                                                revision: effectiveTargetCompany.revision,
+                                                associationRevision: initialAssociation?.revision ?? null,
+                                            });
+                                        }}
+                                        className="min-h-11 rounded-lg border border-gray-200 px-3 text-left text-xs font-medium text-gray-700 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-blue-500 aria-pressed:bg-blue-50 dark:border-slate-600 dark:text-gray-200 dark:hover:bg-slate-700 dark:aria-pressed:border-blue-400 dark:aria-pressed:bg-slate-700">
+                                        {mode === 'generated' ? ci.useGenerated : ci.restoreAutomatic}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                         {/* Explicit brand search (never fires while typing; explains outgoing query first) */}
                         {onSearchCompanyLogos && (
                             <div
@@ -1344,7 +1404,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <a className="underline" href="https://www.logo.dev/" target="_blank" rel="noreferrer">Logo.dev</a>
                                         {' · '}<a className="underline" href="https://hunter.io/api/logo" target="_blank" rel="noreferrer">Hunter</a>
                                     </span>
-                                    {onRefreshCompanyLogo && isExistingUnchangedLink && !websiteChanged && !hasNeedsReview &&
+                                    {onRefreshCompanyLogo && isExistingUnchangedLink && !websiteChanged && !logoModeChange && !hasNeedsReview &&
                                         initialCompany?.logoMode === 'automatic' && initialCompany.reviewState === 'none' &&
                                         logoPreferenceStatus === 'enabled' && !isCompanyLogoFresh(initialCompany) && (
                                         <button type="button" disabled={saving || refreshStatus === 'pending'}

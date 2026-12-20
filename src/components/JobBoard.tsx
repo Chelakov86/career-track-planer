@@ -11,6 +11,7 @@ import {
   CompanyLogoSearchResult,
   JobCompanyIdentitySubmission,
   ResolvedJobCompany,
+  SaveCompanyLogoModeParams,
   UpdateCompanyWebsiteParams,
 } from '../types';
 import { TRANSLATIONS } from '../constants';
@@ -109,6 +110,7 @@ interface JobBoardProps {
   onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
   onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
+  onSaveCompanyLogoMode?: (params: SaveCompanyLogoModeParams) => Promise<void>;
   onRefetchCompanies?: () => void | Promise<void>;
   onJobDeleted?: (jobId: string) => void;
   language: Language;
@@ -135,6 +137,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   onSearchCompanyLogos,
   onAssociateJobCompany,
   onUpdateCompanyWebsite,
+  onSaveCompanyLogoMode,
   onRefetchCompanies,
   onJobDeleted,
   language,
@@ -627,12 +630,17 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       let currentCompanyDomain: string | null = currentResolved?.company?.websiteDomain ?? null;
       let currentCompanyProvenance = currentResolved?.company?.domainProvenance ?? null;
       let assocResult: AssociateJobCompanyResult | null = null;
+      const logoChange = identity.logoModeChange;
+      let updatedWebsiteCompany: Company | undefined;
 
       try {
+        if (logoChange && identity.expectedCompanyRevision !== logoChange.revision) {
+          throw new Error('company_revision_conflict');
+        }
         if (needsAssociationCall && onAssociateJobCompany) {
           const shouldGuardSelectCompanyRevision =
             identity.mode === 'select' &&
-            (identity.websiteChanged || Boolean(identity.expectedCompanyWasConflict));
+            (identity.websiteChanged || Boolean(logoChange) || Boolean(identity.expectedCompanyWasConflict));
           assocResult = await onAssociateJobCompany({
             jobId: job.id,
             expectedCompanyName: job.company,
@@ -767,7 +775,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               const websiteAssociationRevision = assocResult
                 ? assocResult.association.revision
                 : (identity.expectedAssociationRevision ?? currentResolved?.association?.revision ?? null);
-              await onUpdateCompanyWebsite({
+              updatedWebsiteCompany = await onUpdateCompanyWebsite({
                 companyId: targetCompanyId,
                 websiteDomain: desiredDomain,
                 expectedRevision: targetCompanyRevision,
@@ -777,8 +785,28 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                 expectedOwnerId: ownerId,
               });
               if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+              targetCompanyRevision = updatedWebsiteCompany.revision;
             }
           }
+        }
+
+        if (logoChange && onSaveCompanyLogoMode) {
+          const association = assocResult?.association ?? currentResolved?.association;
+          if (!association || association.companyId !== logoChange.companyId ||
+              targetCompanyId !== logoChange.companyId ||
+              (!assocResult && association.revision !== logoChange.associationRevision) ||
+              targetCompanyRevision === null) {
+            throw new Error('association_revision_conflict');
+          }
+          await onSaveCompanyLogoMode({
+            companyId: logoChange.companyId,
+            mode: logoChange.mode,
+            expectedRevision: targetCompanyRevision,
+            jobId: job.id,
+            expectedAssociationRevision: association.revision,
+            expectedOwnerId: ownerId,
+          });
+          if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
         }
 
         clearPendingAssociationRetry(job.id);
@@ -794,8 +822,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           keepOpen: true,
           savedJob: job,
           resetStagedRevision: isConflict,
+          updatedWebsiteCompany,
           completedAssociation: assocResult
-            ? { company: assocResult.company, association: assocResult.association }
+            ? { company: updatedWebsiteCompany ?? assocResult.company, association: assocResult.association }
             : undefined,
           errorMessage: isConflict
             ? t.modal.companyIdentity.conflictError
@@ -809,6 +838,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       resolveCompanyForJob,
       onAssociateJobCompany,
       onUpdateCompanyWebsite,
+      onSaveCompanyLogoMode,
       onRefetchCompanies,
       clearPendingAssociationRetry,
       t,
@@ -1923,6 +1953,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           logoPreferenceStatus={logoPreferenceStatus}
           onRefreshCompanyLogo={onRefreshCompanyLogo}
           onSearchCompanyLogos={onSearchCompanyLogos}
+          allowLogoModeChanges={Boolean(onSaveCompanyLogoMode)}
           resolvedCompany={
             formData.id
               ? resolveCompanyForJob?.(

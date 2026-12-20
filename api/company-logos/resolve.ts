@@ -1,7 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import {
+  createCompanyLogoServiceClient,
   createSlidingWindowRateLimiter,
   isSameOriginRequest,
   setNoStoreHeaders,
@@ -100,15 +101,6 @@ export interface ResolveCompanyLogoDependencies {
   providerTimeoutMs?: number;
 }
 
-function createServiceClient(env: NodeJS.ProcessEnv): SupabaseClient | null {
-  const url = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) return null;
-  return createClient(url, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
 function startOfNextUtcMonth(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0));
 }
@@ -155,7 +147,7 @@ export async function handleResolveCompanyLogo(
     return res.status(403).json({ code: 'forbidden_origin', error: 'Cross-origin request rejected' });
   }
 
-  const supabase = deps.supabase ?? createServiceClient(env);
+  const supabase = deps.supabase ?? createCompanyLogoServiceClient(env);
   if (!supabase) {
     console.error('company_logo_resolve_misconfigured');
     return res.status(500).json({ code: 'server_configuration_error', error: 'Service unavailable' });
@@ -355,7 +347,7 @@ export async function handleResolveCompanyLogo(
         await enqueueStorageCleanup(supabase, params.stagedObjectPath, auth.userId, companyId);
       }
       return {
-        outcome: params.outcome,
+        outcome: params.outcome === 'ambiguous' ? 'deferred' : params.outcome,
         retryAt: params.pauseUntil ? params.pauseUntil.toISOString() : null,
         companyRevision: claim.company_revision,
       };
@@ -363,7 +355,7 @@ export async function handleResolveCompanyLogo(
 
     const row = unwrapSingleRow<ReleaseRpcRow>(relData);
     return {
-      outcome: row?.outcome ?? params.outcome,
+      outcome: row?.outcome ?? (params.outcome === 'ambiguous' ? 'deferred' : params.outcome),
       retryAt: row?.retry_at ?? null,
       companyRevision: row?.company_revision ?? claim.company_revision,
     };
@@ -420,26 +412,22 @@ export async function handleResolveCompanyLogo(
   };
 
   const guardedProviderFetch = () => {
-    let firstRequest = true;
+    let started = false;
     let blocked = false;
     const guardedFetch: typeof fetch = async (url, init) => {
-      // Claim acquisition or quota reservation authorized the first request.
-      // Check again before following a redirect or downloading an asset.
-      if (!firstRequest) {
-        const { data, error } = await supabase.rpc('can_continue_company_logo_resolution', {
-          ...claimIdentity,
-          p_now: currentTime().toISOString(),
-        });
-        if (error || data !== true) {
-          blocked = true;
-          throw new Error('company logo claim no longer eligible');
-        }
+      const { data, error } = await supabase.rpc('can_continue_company_logo_resolution', {
+        ...claimIdentity,
+        p_now: currentTime().toISOString(),
+      });
+      if (error || data !== true) {
+        blocked = true;
+        throw new Error('company logo claim no longer eligible');
       }
-      firstRequest = false;
       init?.signal?.throwIfAborted();
+      started = true;
       return fetchImpl(url, init);
     };
-    return { fetch: guardedFetch, wasBlocked: () => blocked };
+    return { fetch: guardedFetch, wasBlocked: () => blocked, wasStarted: () => started };
   };
 
   type SearchStepOutcome =
@@ -502,6 +490,11 @@ export async function handleResolveCompanyLogo(
     });
 
     if (providerFetch.wasBlocked()) {
+      if (useExtraBudget) {
+        await settleBudgetCall({ provider: 'logo_dev', separateReservation: true, billed: providerFetch.wasStarted() });
+      } else {
+        primaryCallBilled = providerFetch.wasStarted();
+      }
       await releaseClaim({ outcome: 'disabled', countProviderCall: primaryCallBilled });
       return { ok: false, response: res.status(200).json({ outcome: 'disabled', revision: claim.company_revision }) };
     }
@@ -760,6 +753,11 @@ export async function handleResolveCompanyLogo(
         ? await fetchHunterLogo({ ...options, placeholders })
         : await fetchLogoFromLogoDev({ ...options, secretKey, hasExistingObject: Boolean(existingEtag) });
       if (providerFetch.wasBlocked()) {
+        if (needsReservation) {
+          await settleBudgetCall({ provider, separateReservation: true, billed: providerFetch.wasStarted() });
+        } else {
+          primaryCallBilled = providerFetch.wasStarted();
+        }
         await releaseClaim({ outcome: 'disabled', countProviderCall: primaryCallBilled });
         return res.status(200).json({ outcome: 'disabled', revision: claim.company_revision });
       }

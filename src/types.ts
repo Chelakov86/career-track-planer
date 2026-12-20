@@ -173,6 +173,15 @@ export interface UpdateCompanyWebsiteParams {
   expectedOwnerId?: string;
 }
 
+export interface SaveCompanyLogoModeParams {
+  companyId: string;
+  mode: 'generated' | 'automatic';
+  expectedRevision: number;
+  jobId: string;
+  expectedAssociationRevision: number;
+  expectedOwnerId?: string;
+}
+
 export interface JobCompanyIdentitySubmission {
   jobFieldsDirty: boolean;
   companyIdentityDirty: boolean;
@@ -181,6 +190,12 @@ export interface JobCompanyIdentitySubmission {
   websiteDomain?: string | null;
   websiteProvenance?: 'user_confirmed' | 'candidate_confirmed';
   websiteChanged: boolean;
+  logoModeChange?: {
+    companyId: string;
+    revision: number;
+    associationRevision: number | null;
+    mode: SaveCompanyLogoModeParams['mode'];
+  };
   matchingDomainHint?: string | null;
   expectedWebsiteTargetCompanyId?: string | null;
   expectedCompanyRevision?: number | null;

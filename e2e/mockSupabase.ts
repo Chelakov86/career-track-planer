@@ -339,6 +339,18 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             return;
         }
 
+        if (url.pathname === '/rest/v1/rpc/set_company_logo_preference' && method === 'POST') {
+            const { p_expected_user_id, p_expected_revision, p_enabled } = request.postDataJSON();
+            const revision = state.logoPreferenceRow?.revision ?? 0;
+            if (p_expected_user_id !== activeUser.id || p_expected_revision !== revision) {
+                await route.fulfill({ status: 409, json: { code: '40001' } });
+                return;
+            }
+            state.logoPreferenceRow = { user_id: activeUser.id, automatic_lookup_enabled: p_enabled, revision: revision + 1 };
+            await route.fulfill({ json: [state.logoPreferenceRow] });
+            return;
+        }
+
         if (url.pathname.startsWith('/storage/v1/object/company-logos/') && method === 'GET') {
             const objectPath = decodeURIComponent(
                 url.pathname.slice('/storage/v1/object/company-logos/'.length)

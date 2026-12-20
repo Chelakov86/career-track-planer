@@ -1010,6 +1010,13 @@ test.describe('#121 review regressions', () => {
     expect(released?.p_count_provider_call).toBe(true);
   });
 
+  test('opt-out after claiming blocks the first provider call and releases the reservation', async () => {
+    const { urls, released, outcome } = await resolve({ canContinue: () => false }, async () => artworkMetadata());
+    expect(urls).toEqual([]);
+    expect(outcome).toBe('disabled');
+    expect(released?.p_count_provider_call).toBe(false);
+  });
+
   test('rechecks privacy before artwork after a successful name search', async () => {
     let enabled = true;
     const { urls, outcome } = await resolve({
