@@ -7,6 +7,7 @@ interface CleanupQueueRow {
   id: string;
   bucket_id: string;
   object_path: string;
+  user_id?: string | null;
   attempts: number;
 }
 
@@ -54,7 +55,7 @@ export async function drainCompanyLogoCleanupQueue(
 
   const { data, error } = await supabase
     .from('company_logo_storage_cleanup_queue')
-    .select('id, bucket_id, object_path, attempts')
+    .select('id, bucket_id, object_path, user_id, attempts')
     .lte('next_attempt_at', nowIso)
     .order('next_attempt_at', { ascending: true })
     .order('id', { ascending: true })
@@ -78,11 +79,21 @@ export async function drainCompanyLogoCleanupQueue(
 
   for (const [bucketId, bucketRows] of byBucket.entries()) {
     // Double-check none of these paths are currently referenced by any Company.
+    // Scope by user_id when every queued row carries it so Postgres can use
+    // idx_companies_user_logo_object_path (user_id, logo_object_path).
     const paths = bucketRows.map((row) => row.object_path);
-    const { data: referencedRows, error: refError } = await supabase
-      .from('companies')
-      .select('logo_object_path')
-      .in('logo_object_path', paths);
+    const allHaveUserIds = bucketRows.every(
+      (row) => typeof row.user_id === 'string' && row.user_id.length > 0
+    );
+    const refQuery = supabase.from('companies').select('logo_object_path');
+    const { data: referencedRows, error: refError } = allHaveUserIds
+      ? await refQuery
+          .in(
+            'user_id',
+            Array.from(new Set(bucketRows.map((row) => row.user_id as string)))
+          )
+          .in('logo_object_path', paths)
+      : await refQuery.in('logo_object_path', paths);
 
     if (refError) {
       continue;

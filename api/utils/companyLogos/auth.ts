@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INTEGRATION_TOKEN_PREFIX = 'ct_live_';
+const MAX_PG_INT32 = 2_147_483_647;
 
 export const ACCOUNT_RATE_LIMIT_WINDOW_MS = 60_000;
 export const ACCOUNT_RATE_LIMIT_MAX_REQUESTS = 30;
@@ -164,9 +165,10 @@ export function validateResolvePayload(
   if (
     typeof expectedRevision !== 'number' ||
     !Number.isInteger(expectedRevision) ||
-    expectedRevision < 1
+    expectedRevision < 1 ||
+    expectedRevision > MAX_PG_INT32
   ) {
-    return { ok: false, error: 'expectedRevision must be a positive integer' };
+    return { ok: false, error: 'expectedRevision must be a positive 32-bit integer' };
   }
 
   return {

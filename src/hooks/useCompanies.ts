@@ -718,6 +718,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
         return;
       }
+      mutationVersion.current += 1;
       setCompaniesById((prev) => {
         const existing = prev[companyId];
         if (!existing) return prev;

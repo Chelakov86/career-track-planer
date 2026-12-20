@@ -230,7 +230,10 @@ export async function handleResolveCompanyLogo(
   // Claim acquired: dispatch bounded Logo.dev server download for the confirmed domain.
   const claimToken = claim.claim_token!;
   const domain = claim.website_domain!;
-  const fixtureOrigin = parseLocalTestFixtureOrigin(env.COMPANY_LOGOS_TEST_FIXTURE_ORIGIN);
+  const fixtureOrigin =
+    env.VERCEL_ENV === 'production'
+      ? null
+      : parseLocalTestFixtureOrigin(env.COMPANY_LOGOS_TEST_FIXTURE_ORIGIN);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.providerTimeoutMs ?? PROVIDER_REQUEST_TIMEOUT_MS;
   const generateUuid = deps.uuid ?? randomUUID;
@@ -279,6 +282,7 @@ export async function handleResolveCompanyLogo(
   };
 
   let stagedObjectPath: string | null = null;
+  let providerCallBilled = false;
 
   try {
     const providerResult = await fetchLogoFromLogoDev({
@@ -293,6 +297,7 @@ export async function handleResolveCompanyLogo(
     });
 
     if (providerResult.kind === 'missing') {
+      providerCallBilled = true;
       const released = await releaseClaim({
         outcome: 'missing',
         errorCode: 'logo_not_found',
@@ -306,6 +311,7 @@ export async function handleResolveCompanyLogo(
     }
 
     if (providerResult.kind === 'indexing') {
+      providerCallBilled = true;
       const released = await releaseClaim({
         outcome: 'deferred',
         errorCode: 'provider_indexing',
@@ -320,6 +326,7 @@ export async function handleResolveCompanyLogo(
     }
 
     if (providerResult.kind === 'rate_limited') {
+      providerCallBilled = Boolean(providerResult.providerCallBilled);
       const pauseSeconds = providerResult.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_PAUSE_SECONDS;
       const pauseUntil = new Date((deps.now ?? (() => new Date()))().getTime() + pauseSeconds * 1000);
       const released = await releaseClaim({
@@ -328,7 +335,7 @@ export async function handleResolveCompanyLogo(
         retryAfterSeconds: pauseSeconds,
         pauseReason: 'rate_limited',
         pauseUntil,
-        countProviderCall: false,
+        countProviderCall: providerCallBilled,
       });
       return res.status(200).json({
         outcome: released.outcome,
@@ -354,11 +361,12 @@ export async function handleResolveCompanyLogo(
     }
 
     if (providerResult.kind === 'transient_error') {
+      providerCallBilled = Boolean(providerResult.providerCallBilled);
       const released = await releaseClaim({
         outcome: 'deferred',
         errorCode: providerResult.errorCode,
         retryAfterSeconds: providerResult.retryAfterSeconds ?? null,
-        countProviderCall: false,
+        countProviderCall: providerCallBilled,
       });
       return res.status(200).json({
         outcome: released.outcome,
@@ -366,6 +374,8 @@ export async function handleResolveCompanyLogo(
         ...(released.retryAt ? { retryAt: released.retryAt } : {}),
       });
     }
+
+    providerCallBilled = true;
 
     let nextEtag: string | null = null;
     if (providerResult.kind === 'unchanged') {
@@ -434,7 +444,7 @@ export async function handleResolveCompanyLogo(
       const released = await releaseClaim({
         outcome: 'deferred',
         errorCode: 'commit_failed',
-        countProviderCall: false,
+        countProviderCall: providerCallBilled,
         stagedObjectPath,
       });
       await drainCompanyLogoCleanupQueue(supabase, commitNow).catch(() => {});
@@ -481,6 +491,7 @@ export async function handleResolveCompanyLogo(
     const released = await releaseClaim({
       outcome: 'deferred',
       errorCode: 'unexpected_error',
+      countProviderCall: providerCallBilled,
       stagedObjectPath,
     });
     if (stagedObjectPath) {

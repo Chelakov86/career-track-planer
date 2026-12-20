@@ -127,12 +127,14 @@ export function detectAllowedRasterFormat(buffer: Buffer): AllowedRasterFormat {
  */
 export async function readBoundedResponseBytes(
   response: Response,
-  maxBytes: number = MAX_LOGO_INPUT_BYTES
+  maxBytes: number = MAX_LOGO_INPUT_BYTES,
+  signal?: AbortSignal
 ): Promise<Buffer> {
   const contentLengthHeader = response.headers.get('content-length');
   if (contentLengthHeader) {
     const parsedLength = Number(contentLengthHeader);
     if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
       throw new LogoImageError('image_too_large', 'Image Content-Length exceeds maximum allowed size');
     }
   }
@@ -152,9 +154,27 @@ export async function readBoundedResponseBytes(
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
 
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      const abortErr = new Error('Image read aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        const abortErr = new Error('Image read aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       if (done) break;
       if (!value || value.byteLength === 0) continue;
 
@@ -166,6 +186,9 @@ export async function readBoundedResponseBytes(
       chunks.push(value);
     }
   } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
     reader.releaseLock();
   }
 

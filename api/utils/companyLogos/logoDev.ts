@@ -195,6 +195,7 @@ export type LogoDevFetchResult =
   | {
       kind: 'rate_limited';
       retryAfterSeconds: number | null;
+      providerCallBilled?: boolean;
     }
   | {
       kind: 'credits_exhausted';
@@ -203,6 +204,7 @@ export type LogoDevFetchResult =
       kind: 'transient_error';
       errorCode: string;
       retryAfterSeconds?: number | null;
+      providerCallBilled?: boolean;
     };
 
 export interface FetchLogoDevOptions {
@@ -216,10 +218,47 @@ export interface FetchLogoDevOptions {
   nowMs?: number;
 }
 
-async function fetchWithTimeoutAndTrustedRedirect(
+async function withRequestTimeout<T>(
+  timeoutMs: number,
+  fn: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        const err = new Error('Provider request timed out');
+        err.name = 'AbortError';
+        reject(err);
+      },
+      { once: true }
+    );
+  });
+
+  try {
+    return await Promise.race([fn(controller.signal), abortPromise]);
+  } catch (error: any) {
+    if (timedOut || error?.name === 'AbortError') {
+      const abortErr = new Error('Provider request timed out');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWithTrustedRedirect(
   url: string,
   init: RequestInit,
-  timeoutMs: number,
+  signal: AbortSignal,
   isAllowedUrl: (candidate: string) => boolean,
   fetchImpl: typeof fetch
 ): Promise<{ response: Response } | { errorCode: string }> {
@@ -230,27 +269,23 @@ async function fetchWithTimeoutAndTrustedRedirect(
       return { errorCode: 'untrusted_destination' };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
     let response: Response;
     try {
       response = await fetchImpl(currentUrl, {
         ...init,
         redirect: 'manual',
-        signal: controller.signal,
+        signal,
       });
     } catch (error: any) {
-      clearTimeout(timer);
-      if (error?.name === 'AbortError') {
+      if (signal.aborted || error?.name === 'AbortError') {
         return { errorCode: 'provider_timeout' };
       }
       return { errorCode: 'provider_network_error' };
     }
-    clearTimeout(timer);
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
       if (!location || hop === 1) {
         return { errorCode: 'untrusted_redirect' };
       }
@@ -311,56 +346,92 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
   const baseOrigin = fixtureOrigin ? fixtureOrigin.origin : LOGO_DEV_API_ORIGIN;
   const apiUrl = `${baseOrigin}/v2/brands/logo?domain=${encodeURIComponent(domain)}`;
 
-  const apiCall = await fetchWithTimeoutAndTrustedRedirect(
-    apiUrl,
-    {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${secretKey}`,
-        Accept: 'application/json',
-      },
-    },
-    timeoutMs,
-    (candidate) => isTrustedLogoDevApiUrl(candidate, fixtureOrigin),
-    fetchImpl
-  );
-
-  if ('errorCode' in apiCall) {
-    return { kind: 'transient_error', errorCode: apiCall.errorCode };
-  }
-
-  const { response: apiResponse } = apiCall;
-  const retryAfterSeconds = parseRetryAfterSeconds(apiResponse.headers.get('retry-after'), nowMs);
-
-  if (apiResponse.status === 404) {
-    return { kind: 'missing' };
-  }
-  if (apiResponse.status === 202) {
-    return { kind: 'indexing', retryAfterSeconds };
-  }
-  if (apiResponse.status === 429) {
-    return { kind: 'rate_limited', retryAfterSeconds };
-  }
-  if (apiResponse.status === 402) {
-    return { kind: 'credits_exhausted' };
-  }
-  if (apiResponse.status === 401 || apiResponse.status === 403) {
-    return { kind: 'transient_error', errorCode: 'provider_auth_error' };
-  }
-  if (!apiResponse.ok) {
-    return { kind: 'transient_error', errorCode: 'provider_http_error', retryAfterSeconds };
-  }
-
-  let payload: LogoDevApiPayload;
+  // Enforce the 5s timeout across both the API request and reading its JSON body.
+  let apiStepResult:
+    | { kind: 'parsed'; payload: LogoDevApiPayload; retryAfterSeconds: number | null }
+    | { kind: 'done'; result: LogoDevFetchResult };
   try {
-    payload = (await apiResponse.json()) as LogoDevApiPayload;
-  } catch {
-    return { kind: 'transient_error', errorCode: 'provider_invalid_json' };
+    apiStepResult = await withRequestTimeout(timeoutMs, async (signal) => {
+      const apiCall = await fetchWithTrustedRedirect(
+        apiUrl,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            Accept: 'application/json',
+          },
+        },
+        signal,
+        (candidate) => isTrustedLogoDevApiUrl(candidate, fixtureOrigin),
+        fetchImpl
+      );
+
+      if ('errorCode' in apiCall) {
+        return { kind: 'done', result: { kind: 'transient_error', errorCode: apiCall.errorCode } };
+      }
+
+      const { response: apiResponse } = apiCall;
+      const retryAfterSeconds = parseRetryAfterSeconds(apiResponse.headers.get('retry-after'), nowMs);
+
+      if (apiResponse.status === 404) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return { kind: 'done', result: { kind: 'missing' } };
+      }
+      if (apiResponse.status === 202) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return { kind: 'done', result: { kind: 'indexing', retryAfterSeconds } };
+      }
+      if (apiResponse.status === 429) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return { kind: 'done', result: { kind: 'rate_limited', retryAfterSeconds } };
+      }
+      if (apiResponse.status === 402) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return { kind: 'done', result: { kind: 'credits_exhausted' } };
+      }
+      if (apiResponse.status === 401 || apiResponse.status === 403) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return { kind: 'done', result: { kind: 'transient_error', errorCode: 'provider_auth_error' } };
+      }
+      if (!apiResponse.ok) {
+        await apiResponse.body?.cancel().catch(() => {});
+        return {
+          kind: 'done',
+          result: { kind: 'transient_error', errorCode: 'provider_http_error', retryAfterSeconds },
+        };
+      }
+
+      try {
+        const parsed = (await apiResponse.json()) as LogoDevApiPayload;
+        return { kind: 'parsed', payload: parsed, retryAfterSeconds };
+      } catch (error: any) {
+        if (signal.aborted || error?.name === 'AbortError') {
+          return {
+            kind: 'done',
+            result: { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true },
+          };
+        }
+        return {
+          kind: 'done',
+          result: { kind: 'transient_error', errorCode: 'provider_invalid_json', providerCallBilled: true },
+        };
+      }
+    });
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      return { kind: 'transient_error', errorCode: 'provider_timeout' };
+    }
+    return { kind: 'transient_error', errorCode: 'provider_network_error' };
   }
 
+  if (apiStepResult.kind === 'done') {
+    return apiStepResult.result;
+  }
+
+  const { payload, retryAfterSeconds } = apiStepResult;
   const data = payload?.data;
   if (!data || typeof data !== 'object') {
-    return { kind: 'transient_error', errorCode: 'provider_invalid_payload' };
+    return { kind: 'transient_error', errorCode: 'provider_invalid_payload', providerCallBilled: true };
   }
 
   const status = typeof data.status === 'string' ? data.status.toLowerCase() : '';
@@ -371,7 +442,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
     return { kind: 'indexing', retryAfterSeconds };
   }
   if (status && status !== 'ready') {
-    return { kind: 'transient_error', errorCode: 'provider_unknown_status' };
+    return { kind: 'transient_error', errorCode: 'provider_unknown_status', providerCallBilled: true };
   }
 
   const etag = typeof data.etag === 'string' && data.etag.trim() ? data.etag.trim() : null;
@@ -385,56 +456,73 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
   }
 
   if (!isTrustedLogoDevDownloadUrl(temporaryDownloadUrl, fixtureOrigin)) {
-    return { kind: 'transient_error', errorCode: 'untrusted_download_host' };
+    return { kind: 'transient_error', errorCode: 'untrusted_download_host', providerCallBilled: true };
   }
 
   // Never send LOGO_DEV_SECRET_KEY to the temporary download URL.
-  const downloadCall = await fetchWithTimeoutAndTrustedRedirect(
-    temporaryDownloadUrl,
-    {
-      method: 'GET',
-      headers: {
-        Accept: 'image/png, image/webp, image/jpeg;q=0.9',
-      },
-    },
-    timeoutMs,
-    (candidate) => isTrustedLogoDevDownloadUrl(candidate, fixtureOrigin),
-    fetchImpl
-  );
-
-  if ('errorCode' in downloadCall) {
-    return { kind: 'transient_error', errorCode: downloadCall.errorCode };
-  }
-
-  const { response: assetResponse } = downloadCall;
-  if (assetResponse.status === 404) {
-    return { kind: 'missing' };
-  }
-  if (assetResponse.status === 429) {
-    return {
-      kind: 'rate_limited',
-      retryAfterSeconds: parseRetryAfterSeconds(assetResponse.headers.get('retry-after'), nowMs),
-    };
-  }
-  if (!assetResponse.ok) {
-    return { kind: 'transient_error', errorCode: 'download_http_error' };
-  }
-
-  const responseEtag =
-    etag ??
-    (assetResponse.headers.get('etag')?.trim() || null);
-
+  // Enforce the 5s timeout across both the asset request and streaming its bytes.
   try {
-    const bytes = await readBoundedResponseBytes(assetResponse, MAX_LOGO_INPUT_BYTES);
-    return {
-      kind: 'downloaded',
-      bytes,
-      etag: responseEtag,
-    };
-  } catch (error) {
-    if (error instanceof LogoImageError) {
-      return { kind: 'transient_error', errorCode: error.code };
+    return await withRequestTimeout(timeoutMs, async (signal) => {
+      const downloadCall = await fetchWithTrustedRedirect(
+        temporaryDownloadUrl,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'image/png, image/webp, image/jpeg;q=0.9',
+          },
+        },
+        signal,
+        (candidate) => isTrustedLogoDevDownloadUrl(candidate, fixtureOrigin),
+        fetchImpl
+      );
+
+      if ('errorCode' in downloadCall) {
+        return { kind: 'transient_error', errorCode: downloadCall.errorCode, providerCallBilled: true };
+      }
+
+      const { response: assetResponse } = downloadCall;
+      if (assetResponse.status === 404) {
+        await assetResponse.body?.cancel().catch(() => {});
+        return { kind: 'missing' };
+      }
+      if (assetResponse.status === 429) {
+        await assetResponse.body?.cancel().catch(() => {});
+        return {
+          kind: 'rate_limited',
+          retryAfterSeconds: parseRetryAfterSeconds(assetResponse.headers.get('retry-after'), nowMs),
+          providerCallBilled: true,
+        };
+      }
+      if (!assetResponse.ok) {
+        await assetResponse.body?.cancel().catch(() => {});
+        return { kind: 'transient_error', errorCode: 'download_http_error', providerCallBilled: true };
+      }
+
+      const responseEtag =
+        etag ??
+        (assetResponse.headers.get('etag')?.trim() || null);
+
+      try {
+        const bytes = await readBoundedResponseBytes(assetResponse, MAX_LOGO_INPUT_BYTES, signal);
+        return {
+          kind: 'downloaded',
+          bytes,
+          etag: responseEtag,
+        };
+      } catch (error: any) {
+        if (signal.aborted || error?.name === 'AbortError') {
+          return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
+        }
+        if (error instanceof LogoImageError) {
+          return { kind: 'transient_error', errorCode: error.code, providerCallBilled: true };
+        }
+        return { kind: 'transient_error', errorCode: 'download_read_error', providerCallBilled: true };
+      }
+    });
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
     }
-    return { kind: 'transient_error', errorCode: 'download_read_error' };
+    return { kind: 'transient_error', errorCode: 'download_read_error', providerCallBilled: true };
   }
 }

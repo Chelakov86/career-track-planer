@@ -237,6 +237,28 @@ test('Phase 3 SQL migration (#119): claims, coalescing, concurrency cap, backoff
     expect(freshCheck.outcome).toBe('ready');
     expect(freshCheck.logo_object_path).toBe(pathV1);
 
+    // 6b. Stale (>= 90 days): re-claim succeeds; replacing the object with NULL ETag
+    //     clears the stale ETag rather than keeping the previous object's ETag.
+    const refreshClaim = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 250, $4::timestamptz)`,
+        [OWNER_A, c1.companyId, commit1.company_revision, '2027-03-21T10:00:11Z']
+      )
+    ).rows[0];
+    expect(refreshClaim.status).toBe('claimed');
+    expect(refreshClaim.logo_etag).toBe('etag-v1');
+
+    const pathV2 = `${OWNER_A}/${c1.companyId}/00000000-0000-4000-8000-000000000002.webp`;
+    const commit1Refreshed = (
+      await db.query<any>(
+        `SELECT * FROM public.commit_company_logo_resolution($1, $2, $3, $4, 'stripe.com', 'logo_dev', $5, NULL, $6::timestamptz)`,
+        [OWNER_A, c1.companyId, commit1.company_revision, refreshClaim.claim_token, pathV2, '2027-03-21T10:00:15Z']
+      )
+    ).rows[0];
+    expect(commit1Refreshed.committed).toBe(true);
+    expect(commit1Refreshed.logo_object_path).toBe(pathV2);
+    expect(commit1Refreshed.logo_etag).toBeNull();
+
     // 7. Expired claim takeover on c2 (after 30s TTL) + failed commit enqueues staged orphan.
     const takeover2 = (
       await db.query<any>(
@@ -316,11 +338,11 @@ test('Phase 3 SQL migration (#119): claims, coalescing, concurrency cap, backoff
     expect(suppressedClaim.status).toBe('done');
     expect(suppressedClaim.outcome).toBe('missing');
 
-    // Website update on c1 enqueues pathV1 for cleanup; website update on c3 clears its 30-day miss suppression!
+    // Website update on c1 enqueues pathV2 for cleanup; website update on c3 clears its 30-day miss suppression!
     await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [OWNER_A]);
     await db.query(`SELECT * FROM public.update_company_website($1, 'stripe.de', $2, NULL, NULL)`, [
       c1.companyId,
-      commit1.company_revision,
+      commit1Refreshed.company_revision,
     ]);
     const c3Updated = (
       await db.query<{ revision: number }>(
@@ -329,11 +351,11 @@ test('Phase 3 SQL migration (#119): claims, coalescing, concurrency cap, backoff
       )
     ).rows[0];
 
-    expect(
-      (await db.query<{ object_path: string }>(`SELECT object_path FROM public.company_logo_storage_cleanup_queue`)).rows.map(
-        (r) => r.object_path
-      )
-    ).toContain(pathV1);
+    const cleanupPaths = (
+      await db.query<{ object_path: string }>(`SELECT object_path FROM public.company_logo_storage_cleanup_queue`)
+    ).rows.map((r) => r.object_path);
+    expect(cleanupPaths).toContain(pathV1);
+    expect(cleanupPaths).toContain(pathV2);
 
     const claim3AfterDomainChange = (
       await db.query<any>(
@@ -352,6 +374,68 @@ test('Phase 3 SQL migration (#119): claims, coalescing, concurrency cap, backoff
     ).rows[0];
     expect(r1.attempt_count).toBe(1);
     expect(new Date(r1.retry_at).toISOString()).toBe('2026-12-25T10:17:10.000Z');
+
+    const claim3Retry2 = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 250, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, c3Updated.revision, '2026-12-25T10:17:11Z']
+      )
+    ).rows[0];
+    expect(claim3Retry2.status).toBe('claimed');
+
+    const r2 = (
+      await db.query<any>(
+        `SELECT * FROM public.release_company_logo_claim($1, $2, $3, 'deferred', 'provider_timeout', NULL, 'logo_dev', NULL, NULL, FALSE, NULL, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, claim3Retry2.claim_token, '2026-12-25T10:17:12Z']
+      )
+    ).rows[0];
+    expect(r2.attempt_count).toBe(2);
+    expect(new Date(r2.retry_at).toISOString()).toBe('2026-12-26T10:17:12.000Z');
+
+    const claim3Retry3 = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 250, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, c3Updated.revision, '2026-12-26T10:17:13Z']
+      )
+    ).rows[0];
+    expect(claim3Retry3.status).toBe('claimed');
+
+    const r3 = (
+      await db.query<any>(
+        `SELECT * FROM public.release_company_logo_claim($1, $2, $3, 'deferred', 'provider_timeout', NULL, 'logo_dev', NULL, NULL, FALSE, NULL, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, claim3Retry3.claim_token, '2026-12-26T10:17:14Z']
+      )
+    ).rows[0];
+    expect(r3.attempt_count).toBe(3);
+    expect(new Date(r3.retry_at).toISOString()).toBe('2027-01-02T10:17:14.000Z');
+
+    const claim3Retry4 = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 250, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, c3Updated.revision, '2027-01-02T10:17:15Z']
+      )
+    ).rows[0];
+    expect(claim3Retry4.status).toBe('claimed');
+
+    const r4 = (
+      await db.query<any>(
+        `SELECT * FROM public.release_company_logo_claim($1, $2, $3, 'deferred', 'provider_timeout', NULL, 'logo_dev', NULL, NULL, FALSE, NULL, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, claim3Retry4.claim_token, '2027-01-02T10:17:16Z']
+      )
+    ).rows[0];
+    expect(r4.attempt_count).toBe(4);
+    expect(r4.retry_at).toBeNull();
+
+    // Exhausted retries stop automatic claims until changed evidence.
+    const exhaustedClaim = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 250, $4::timestamptz)`,
+        [OWNER_A, c3.companyId, c3Updated.revision, '2027-01-15T10:17:16Z']
+      )
+    ).rows[0];
+    expect(exhaustedClaim.status).toBe('done');
+    expect(exhaustedClaim.outcome).toBe('deferred');
+    expect(exhaustedClaim.retry_at).toBeNull();
 
     // 11. Stale job link stops outbound resolution even with confirmed domain.
     await db.query(`UPDATE public.jobs SET company = 'Renamed Corp' WHERE id = $1`, [c3.jobId]);
@@ -459,6 +543,86 @@ test('Phase 3 SQL migration (#119): owner RLS on preferences and private company
     expect(storageRowsB).toEqual([{ name: currentPathB }]);
 
     await db.exec('ROLLBACK');
+  } finally {
+    await db.close();
+  }
+});
+
+test('Phase 3 SQL migration (#119): monthly budget reserves atomically on claim, refunds unbilled releases, and uses UTC month boundaries', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+
+  try {
+    // Use a non-UTC session timezone across a DST transition month to prove UTC month boundaries.
+    await db.exec(`SET TIME ZONE 'Europe/Berlin'`);
+
+    const c1 = await createLinkedConfirmedCompany(db, OWNER_A, 'Alpha', 'alpha.com');
+    const c2 = await createLinkedConfirmedCompany(db, OWNER_A, 'Beta', 'beta.com');
+    const c3 = await createLinkedConfirmedCompany(db, OWNER_B, 'Gamma', 'gamma.com');
+
+    const tNow = '2027-03-15T10:00:00Z';
+
+    // Budget limit = 2: first two claims reserve 2 calls atomically.
+    const cl1 = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 2, $4::timestamptz)`,
+        [OWNER_A, c1.companyId, c1.revision, tNow]
+      )
+    ).rows[0];
+    expect(cl1.status).toBe('claimed');
+
+    const cl2 = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 2, $4::timestamptz)`,
+        [OWNER_A, c2.companyId, c2.revision, tNow]
+      )
+    ).rows[0];
+    expect(cl2.status).toBe('claimed');
+
+    // Third concurrent claim from another account is deferred to exact UTC start of next month (no DST drift!).
+    const cl3Blocked = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 2, $4::timestamptz)`,
+        [OWNER_B, c3.companyId, c3.revision, tNow]
+      )
+    ).rows[0];
+    expect(cl3Blocked.status).toBe('done');
+    expect(cl3Blocked.outcome).toBe('deferred');
+    expect(new Date(cl3Blocked.retry_at).toISOString()).toBe('2027-04-01T00:00:00.000Z');
+
+    // Committing cl1 does NOT double-increment monthly_calls (stays 2).
+    const committed1 = (
+      await db.query<any>(
+        `SELECT * FROM public.commit_company_logo_resolution($1, $2, $3, $4, 'alpha.com', 'logo_dev', $5, 'etag-1', $6::timestamptz)`,
+        [OWNER_A, c1.companyId, c1.revision, cl1.claim_token, `${OWNER_A}/${c1.companyId}/a.webp`, tNow]
+      )
+    ).rows[0];
+    expect(committed1.committed).toBe(true);
+
+    let budgetRow = (
+      await db.query<any>(`SELECT monthly_calls, budget_window_start FROM public.company_logo_provider_budgets WHERE provider = 'logo_dev'`)
+    ).rows[0];
+    expect(budgetRow.monthly_calls).toBe(2);
+    expect(new Date(budgetRow.budget_window_start).toISOString()).toBe('2027-03-01T00:00:00.000Z');
+
+    // Releasing cl2 as unbilled (p_count_provider_call = FALSE) refunds 1 reserved call -> monthly_calls becomes 1.
+    await db.query(
+      `SELECT * FROM public.release_company_logo_claim($1, $2, $3, 'deferred', 'provider_network_error', NULL, 'logo_dev', NULL, NULL, FALSE, NULL, $4::timestamptz)`,
+      [OWNER_A, c2.companyId, cl2.claim_token, tNow]
+    );
+    budgetRow = (
+      await db.query<any>(`SELECT monthly_calls FROM public.company_logo_provider_budgets WHERE provider = 'logo_dev'`)
+    ).rows[0];
+    expect(budgetRow.monthly_calls).toBe(1);
+
+    // Now Owner B's c3 can claim the freed slot!
+    const cl3Allowed = (
+      await db.query<any>(
+        `SELECT * FROM public.claim_company_logo_resolution($1, $2, $3, 'logo_dev', 30, 2, 90, 2, $4::timestamptz)`,
+        [OWNER_B, c3.companyId, c3.revision, tNow]
+      )
+    ).rows[0];
+    expect(cl3Allowed.status).toBe('claimed');
   } finally {
     await db.close();
   }

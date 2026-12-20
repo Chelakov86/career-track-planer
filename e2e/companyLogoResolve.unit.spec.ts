@@ -81,9 +81,10 @@ function createFakeSupabase(options: {
   companyRow?: { id: string; revision: number } | null;
   claimRow?: Record<string, any>;
   commitRow?: Record<string, any>;
+  commitError?: { message: string } | null;
   releaseRow?: Record<string, any>;
   uploadError?: { message: string } | null;
-  cleanupRows?: Array<{ id: string; bucket_id: string; object_path: string; attempts: number }>;
+  cleanupRows?: Array<{ id: string; bucket_id: string; object_path: string; user_id?: string | null; attempts: number }>;
   removeError?: { message: string } | null;
 } = {}) {
   const calls: {
@@ -92,12 +93,14 @@ function createFakeSupabase(options: {
     removes: Array<{ bucket: string; paths: string[] }>;
     cleanupUpdates: Array<{ id: string; values: Record<string, any> }>;
     cleanupDeletes: string[][];
+    companyInFilters: Array<{ column: string; values: string[] }>;
   } = {
     rpcs: [],
     uploads: [],
     removes: [],
     cleanupUpdates: [],
     cleanupDeletes: [],
+    companyInFilters: [],
   };
 
   const cleanupRows = options.cleanupRows ? [...options.cleanupRows] : [];
@@ -135,6 +138,9 @@ function createFakeSupabase(options: {
         };
       }
       if (fn === 'commit_company_logo_resolution') {
+        if (options.commitError) {
+          return { data: null, error: options.commitError };
+        }
         return {
           data: [
             options.commitRow ?? {
@@ -168,6 +174,18 @@ function createFakeSupabase(options: {
       if (table === 'companies') {
         return {
           select() {
+            const makeInChain = () => {
+              const chain: any = {
+                in(column: string, values: string[]) {
+                  calls.companyInFilters.push({ column, values });
+                  return chain;
+                },
+                then(resolve: (value: any) => any, reject?: (reason: any) => any) {
+                  return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+                },
+              };
+              return chain;
+            };
             return {
               eq() {
                 return {
@@ -180,8 +198,9 @@ function createFakeSupabase(options: {
                   },
                 };
               },
-              async in() {
-                return { data: [], error: null };
+              in(column: string, values: string[]) {
+                calls.companyInFilters.push({ column, values });
+                return makeInChain();
               },
             };
           },
@@ -348,7 +367,11 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
       secretKey: SECRET_KEY,
       fetchImpl: untrustedRedirectFetch,
     });
-    expect(redirectResult).toEqual({ kind: 'transient_error', errorCode: 'untrusted_redirect' });
+    expect(redirectResult).toEqual({
+      kind: 'transient_error',
+      errorCode: 'untrusted_redirect',
+      providerCallBilled: true,
+    });
 
     // Timeout enforcement
     const slowFetch: typeof fetch = (_input, init) =>
@@ -367,6 +390,43 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
       fetchImpl: slowFetch,
     });
     expect(timeoutResult).toEqual({ kind: 'transient_error', errorCode: 'provider_timeout' });
+
+    // Body-read stall timeout enforcement (headers resolve immediately, stream stalls)
+    const stalledBodyFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://api.logo.dev/v2/brands/logo')) {
+        return new Response(
+          JSON.stringify({
+            data: { status: 'ready', url: 'https://img.logo.dev/assets/slow-body', etag: 'e-slow' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const stalledStream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+        },
+        pull() {
+          return new Promise(() => {});
+        },
+      });
+      return new Response(stalledStream, {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    };
+
+    const bodyTimeoutResult = await fetchLogoFromLogoDev({
+      domain: 'stripe.com',
+      secretKey: SECRET_KEY,
+      timeoutMs: 50,
+      fetchImpl: stalledBodyFetch,
+    });
+    expect(bodyTimeoutResult).toEqual({
+      kind: 'transient_error',
+      errorCode: 'provider_timeout',
+      providerCallBilled: true,
+    });
   });
 });
 
@@ -403,10 +463,18 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
     expect(resIntegration.result.statusCode).toBe(401);
     expect(resIntegration.result.body.code).toBe('integration_token_not_allowed');
 
-    // Malformed body -> 400
+    // Malformed body -> 400 (including > 32-bit int expectedRevision)
     const res400 = createMockResponse();
     await handleResolveCompanyLogo(createMockRequest({ body: { companyId: 'not-a-uuid', expectedRevision: 0 } }), res400, { supabase, env });
     expect(res400.result.statusCode).toBe(400);
+
+    const res400Overflow = createMockResponse();
+    await handleResolveCompanyLogo(
+      createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 2_147_483_648 } }),
+      res400Overflow,
+      { supabase, env }
+    );
+    expect(res400Overflow.result.statusCode).toBe(400);
 
     // Rate limit -> 429 + Retry-After
     const tightLimiter = createSlidingWindowRateLimiter(1, 60_000);
@@ -656,12 +724,91 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
     }
   });
 
-  test('Storage orphan cleanup deletes unreferenced paths and retries on Storage API failure', async ({}, testInfo) => {
+  test('counts billed provider calls on post-API download/commit failures and ignores test fixture origin in production', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const pngBytes = await makePngBuffer(128, 128);
+
+    // 1. Download HTTP 500 after API 200 -> counts billed call.
+    {
+      const { supabase, calls } = createFakeSupabase();
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(createMockRequest(), res, {
+        supabase,
+        env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.includes('/v2/brands/logo')) {
+            return new Response(
+              JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/dl-fail', etag: 'e1' } }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(null, { status: 502 });
+        },
+      });
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('deferred');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_error_code).toBe('download_http_error');
+      expect(rel?.args.p_count_provider_call).toBe(true);
+    }
+
+    // 2. DB commit RPC failure after API 200 + upload -> counts billed call and queues staged object cleanup.
+    {
+      const { supabase, calls } = createFakeSupabase({ commitError: { message: 'DB unavailable' } });
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(createMockRequest(), res, {
+        supabase,
+        env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.includes('/v2/brands/logo')) {
+            return new Response(
+              JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/ok', etag: 'e1' } }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'Content-Type': 'image/png' } });
+        },
+      });
+      expect(res.result.statusCode).toBe(200);
+      expect(res.result.body.outcome).toBe('deferred');
+      const rel = calls.rpcs.find((r) => r.fn === 'release_company_logo_claim');
+      expect(rel?.args.p_error_code).toBe('commit_failed');
+      expect(rel?.args.p_count_provider_call).toBe(true);
+      expect(rel?.args.p_staged_object_path).toBeTruthy();
+    }
+
+    // 3. Production ignores COMPANY_LOGOS_TEST_FIXTURE_ORIGIN and still calls https://api.logo.dev.
+    {
+      const seenUrls: string[] = [];
+      const { supabase } = createFakeSupabase();
+      const res = createMockResponse();
+      await handleResolveCompanyLogo(createMockRequest(), res, {
+        supabase,
+        env: {
+          VERCEL_ENV: 'production',
+          COMPANY_LOGOS_LOOKUP_ENABLED: 'true',
+          LOGO_DEV_SECRET_KEY: SECRET_KEY,
+          COMPANY_LOGOS_TEST_FIXTURE_ORIGIN: 'http://127.0.0.1:4123',
+        },
+        fetchImpl: async (input) => {
+          seenUrls.push(String(input));
+          return new Response(null, { status: 404 });
+        },
+      });
+      expect(res.result.statusCode).toBe(200);
+      expect(seenUrls).toEqual(['https://api.logo.dev/v2/brands/logo?domain=stripe.com']);
+    }
+  });
+
+  test('Storage orphan cleanup deletes unreferenced paths, scopes check by user_id, and retries on Storage API failure', async ({}, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
     const orphanRow = {
       id: '00000000-0000-4000-8000-000000000701',
       bucket_id: 'company-logos',
       object_path: `${USER_A}/${COMPANY_ID}/orphan.webp`,
+      user_id: USER_A,
       attempts: 0,
     };
 
@@ -670,6 +817,10 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
       const { supabase, calls } = createFakeSupabase({ cleanupRows: [orphanRow] });
       const result = await drainCompanyLogoCleanupQueue(supabase, new Date('2026-12-20T10:00:00Z'));
       expect(result).toEqual({ deletedCount: 1, retriedCount: 0 });
+      expect(calls.companyInFilters).toEqual([
+        { column: 'user_id', values: [USER_A] },
+        { column: 'logo_object_path', values: [orphanRow.object_path] },
+      ]);
       expect(calls.removes).toEqual([{ bucket: 'company-logos', paths: [orphanRow.object_path] }]);
       expect(calls.cleanupDeletes).toEqual([[orphanRow.id]]);
     }

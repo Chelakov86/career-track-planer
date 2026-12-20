@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS public.company_logo_provider_budgets (
     pause_reason IS NULL OR pause_reason IN ('rate_limited', 'credits_exhausted')
   ),
   monthly_calls INTEGER NOT NULL DEFAULT 0 CHECK (monthly_calls >= 0),
-  budget_window_start TIMESTAMPTZ NOT NULL DEFAULT date_trunc('month', NOW()),
+  budget_window_start TIMESTAMPTZ NOT NULL DEFAULT (pg_catalog.date_trunc('month', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -246,8 +246,8 @@ DECLARE
   v_max_conc INTEGER := GREATEST(1, LEAST(COALESCE(p_max_concurrent, 2), 10));
   v_fresh_days INTEGER := GREATEST(1, COALESCE(p_freshness_days, 90));
   v_monthly_limit INTEGER := GREATEST(1, COALESCE(p_monthly_call_limit, 250));
-  v_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now);
-  v_next_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now) + interval '1 month';
+  v_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+  v_next_window_start TIMESTAMPTZ := (pg_catalog.date_trunc('month', p_now AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC';
 BEGIN
   IF p_user_id IS NULL OR p_company_id IS NULL THEN
     RETURN QUERY
@@ -398,11 +398,45 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Honor provider rate-limit / free-credit pause (no paid overages).
+  -- Cap active concurrent resolutions per account before locking the shared
+  -- provider budget row.
+  SELECT COUNT(*)::INTEGER, MIN(r.claim_expires_at)
+  INTO v_active_claims, v_earliest_claim_expiry
+  FROM public.company_logo_resolutions AS r
+  WHERE r.user_id = p_user_id
+    AND r.company_id <> p_company_id
+    AND r.claim_token IS NOT NULL
+    AND r.claim_expires_at > p_now;
+
+  IF v_active_claims >= v_max_conc THEN
+    RETURN QUERY
+    SELECT 'done'::TEXT, 'deferred'::TEXT, v_company.revision, NULL::UUID, NULL::TIMESTAMPTZ,
+           LEAST(COALESCE(v_earliest_claim_expiry, p_now + interval '5 seconds'), p_now + interval '5 seconds'),
+           v_company.website_domain, v_company.logo_object_path,
+           v_company.logo_provider, v_company.logo_etag, v_company.logo_verified_at,
+           COALESCE(v_res.attempt_count, 0);
+    RETURN;
+  END IF;
+
+  -- Lock the provider budget row and reserve one call atomically so concurrent
+  -- accounts cannot overshoot the monthly free-credit cap.
+  INSERT INTO public.company_logo_provider_budgets (
+    provider,
+    monthly_calls,
+    budget_window_start
+  )
+  VALUES (
+    p_provider,
+    0,
+    v_window_start
+  )
+  ON CONFLICT (provider) DO NOTHING;
+
   SELECT b.*
   INTO v_budget
   FROM public.company_logo_provider_budgets AS b
-  WHERE b.provider = p_provider;
+  WHERE b.provider = p_provider
+  FOR UPDATE;
 
   v_has_budget := FOUND;
 
@@ -428,24 +462,17 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Cap active concurrent resolutions per account.
-  SELECT COUNT(*)::INTEGER, MIN(r.claim_expires_at)
-  INTO v_active_claims, v_earliest_claim_expiry
-  FROM public.company_logo_resolutions AS r
-  WHERE r.user_id = p_user_id
-    AND r.company_id <> p_company_id
-    AND r.claim_token IS NOT NULL
-    AND r.claim_expires_at > p_now;
-
-  IF v_active_claims >= v_max_conc THEN
-    RETURN QUERY
-    SELECT 'done'::TEXT, 'deferred'::TEXT, v_company.revision, NULL::UUID, NULL::TIMESTAMPTZ,
-           LEAST(COALESCE(v_earliest_claim_expiry, p_now + interval '5 seconds'), p_now + interval '5 seconds'),
-           v_company.website_domain, v_company.logo_object_path,
-           v_company.logo_provider, v_company.logo_etag, v_company.logo_verified_at,
-           COALESCE(v_res.attempt_count, 0);
-    RETURN;
-  END IF;
+  UPDATE public.company_logo_provider_budgets
+  SET
+    monthly_calls = CASE
+      WHEN budget_window_start < v_window_start THEN 1
+      ELSE monthly_calls + 1
+    END,
+    budget_window_start = CASE
+      WHEN budget_window_start < v_window_start THEN v_window_start
+      ELSE budget_window_start
+    END
+  WHERE provider = p_provider;
 
   v_new_claim_token := gen_random_uuid();
   v_new_claim_expires := p_now + pg_catalog.make_interval(secs => v_claim_ttl);
@@ -525,7 +552,6 @@ DECLARE
   v_has_res BOOLEAN := FALSE;
   v_pref_enabled BOOLEAN := TRUE;
   v_has_valid_link BOOLEAN := FALSE;
-  v_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now);
 BEGIN
   IF p_provider IS NULL OR p_provider NOT IN ('logo_dev', 'hunter') THEN
     RAISE EXCEPTION 'invalid_provider' USING ERRCODE = '22023';
@@ -584,28 +610,6 @@ BEGIN
   )
   INTO v_has_valid_link;
 
-  -- Record the completed provider call against the current monthly budget window.
-  INSERT INTO public.company_logo_provider_budgets (
-    provider,
-    monthly_calls,
-    budget_window_start
-  )
-  VALUES (
-    p_provider,
-    1,
-    v_window_start
-  )
-  ON CONFLICT (provider) DO UPDATE
-  SET
-    monthly_calls = CASE
-      WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN 1
-      ELSE public.company_logo_provider_budgets.monthly_calls + 1
-    END,
-    budget_window_start = CASE
-      WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN v_window_start
-      ELSE public.company_logo_provider_budgets.budget_window_start
-    END;
-
   IF NOT v_pref_enabled
      OR v_company.logo_mode <> 'automatic'
      OR v_company.review_state <> 'none'
@@ -650,11 +654,15 @@ BEGIN
   END IF;
 
   -- Swap pointer (trg_company_logo_lifecycle automatically enqueues the old path).
+  -- Clear any previous ETag when replacing the object with an ETag-less response.
   UPDATE public.companies AS c
   SET
     logo_provider = p_provider,
     logo_object_path = COALESCE(p_staged_object_path, c.logo_object_path),
-    logo_etag = COALESCE(p_logo_etag, c.logo_etag),
+    logo_etag = CASE
+      WHEN p_staged_object_path IS NOT NULL THEN p_logo_etag
+      ELSE COALESCE(p_logo_etag, c.logo_etag)
+    END,
     logo_verified_at = p_now,
     revision = c.revision + 1
   WHERE c.id = p_company_id
@@ -710,10 +718,11 @@ SET search_path = ''
 AS $$
 DECLARE
   v_res public.company_logo_resolutions%ROWTYPE;
+  v_owns_claim BOOLEAN := FALSE;
   v_next_attempts INTEGER := 0;
   v_next_eligible TIMESTAMPTZ := NULL;
   v_provider_delay TIMESTAMPTZ := NULL;
-  v_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now);
+  v_window_start TIMESTAMPTZ := pg_catalog.date_trunc('month', p_now AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
 BEGIN
   IF p_outcome IS NULL OR p_outcome NOT IN ('missing', 'deferred', 'disabled') THEN
     RAISE EXCEPTION 'invalid_outcome' USING ERRCODE = '22023';
@@ -733,6 +742,15 @@ BEGIN
     ON CONFLICT (object_path) DO NOTHING;
   END IF;
 
+  SELECT r.*
+  INTO v_res
+  FROM public.company_logo_resolutions AS r
+  WHERE r.company_id = p_company_id
+    AND r.user_id = p_user_id
+  FOR UPDATE;
+
+  v_owns_claim := FOUND AND v_res.claim_token IS NOT DISTINCT FROM p_claim_token;
+
   IF p_pause_provider_reason IS NOT NULL AND p_pause_until IS NOT NULL THEN
     INSERT INTO public.company_logo_provider_budgets (
       provider,
@@ -745,53 +763,35 @@ BEGIN
       p_provider,
       p_pause_until,
       p_pause_provider_reason,
-      CASE WHEN p_count_provider_call THEN 1 ELSE 0 END,
+      0,
       v_window_start
     )
     ON CONFLICT (provider) DO UPDATE
     SET
       paused_until = GREATEST(COALESCE(public.company_logo_provider_budgets.paused_until, EXCLUDED.paused_until), EXCLUDED.paused_until),
-      pause_reason = EXCLUDED.pause_reason,
-      monthly_calls = CASE
-        WHEN NOT p_count_provider_call THEN public.company_logo_provider_budgets.monthly_calls
-        WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN 1
-        ELSE public.company_logo_provider_budgets.monthly_calls + 1
+      pause_reason = CASE
+        WHEN public.company_logo_provider_budgets.paused_until IS NOT NULL
+             AND public.company_logo_provider_budgets.paused_until > EXCLUDED.paused_until
+          THEN public.company_logo_provider_budgets.pause_reason
+        ELSE EXCLUDED.pause_reason
       END,
-      budget_window_start = CASE
-        WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN v_window_start
-        ELSE public.company_logo_provider_budgets.budget_window_start
-      END;
-  ELSIF p_count_provider_call THEN
-    INSERT INTO public.company_logo_provider_budgets (
-      provider,
-      monthly_calls,
-      budget_window_start
-    )
-    VALUES (
-      p_provider,
-      1,
-      v_window_start
-    )
-    ON CONFLICT (provider) DO UPDATE
-    SET
       monthly_calls = CASE
-        WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN 1
-        ELSE public.company_logo_provider_budgets.monthly_calls + 1
-      END,
-      budget_window_start = CASE
-        WHEN public.company_logo_provider_budgets.budget_window_start < v_window_start THEN v_window_start
-        ELSE public.company_logo_provider_budgets.budget_window_start
+        WHEN v_owns_claim
+             AND NOT p_count_provider_call
+             AND public.company_logo_provider_budgets.budget_window_start = v_window_start
+          THEN GREATEST(0, public.company_logo_provider_budgets.monthly_calls - 1)
+        ELSE public.company_logo_provider_budgets.monthly_calls
       END;
+  ELSIF v_owns_claim AND NOT p_count_provider_call THEN
+    -- Refund the call reserved by claim_company_logo_resolution when no billed
+    -- provider call actually occurred in the active budget window.
+    UPDATE public.company_logo_provider_budgets
+    SET monthly_calls = GREATEST(0, monthly_calls - 1)
+    WHERE provider = p_provider
+      AND budget_window_start = v_window_start;
   END IF;
 
-  SELECT r.*
-  INTO v_res
-  FROM public.company_logo_resolutions AS r
-  WHERE r.company_id = p_company_id
-    AND r.user_id = p_user_id
-  FOR UPDATE;
-
-  IF NOT FOUND OR v_res.claim_token IS DISTINCT FROM p_claim_token THEN
+  IF NOT v_owns_claim THEN
     RETURN QUERY
     SELECT p_outcome, p_pause_until, COALESCE(v_res.attempt_count, 0);
     RETURN;
