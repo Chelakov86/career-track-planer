@@ -8,9 +8,13 @@ import {
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import type {
   Company,
+  CompanyDomainProvenance,
+  CompanyLogoCandidate,
   CompanyLogoPreferenceStatus,
   CompanyLogoProvider,
+  CompanyLogoResolutionState,
   CompanyLogoResolveOutcome,
+  CompanyLogoSearchResult,
   JobApplication,
   JobCompanyAssociation,
   ResolvedCompanyLogoPatch,
@@ -31,6 +35,26 @@ interface ResolveApiResponse {
   logoObjectPath?: string | null;
   logoProvider?: CompanyLogoProvider | null;
   logoVerifiedAt?: string | null;
+  websiteDomain?: string | null;
+  domainProvenance?: CompanyDomainProvenance | null;
+  candidates?: CompanyLogoCandidate[];
+}
+
+function sanitizeCandidatesFromApi(raw: unknown): CompanyLogoCandidate[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: CompanyLogoCandidate[] = [];
+  for (const item of raw) {
+    if (result.length >= 5) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    const domain = typeof rec.domain === 'string' ? rec.domain.trim().toLowerCase() : '';
+    if (!name || !domain || seen.has(domain)) continue;
+    seen.add(domain);
+    result.push({ name, domain });
+  }
+  return result;
 }
 
 type CrossTabLogoMessage =
@@ -53,8 +77,9 @@ type CrossTabLogoMessage =
       companyId: string;
       revision: number;
       preferenceRevision: number | null;
-      outcome: 'missing' | 'deferred' | 'disabled' | 'pending';
+      outcome: 'missing' | 'deferred' | 'disabled' | 'pending' | 'ambiguous';
       retryAtMs: number | null;
+      candidates?: CompanyLogoCandidate[];
     };
 
 export interface UseCompanyLogosOptions {
@@ -68,6 +93,12 @@ export interface UseCompanyLogosOptions {
   applyResolvedCompanyLogo: (
     companyId: string,
     patch: ResolvedCompanyLogoPatch,
+    expectedOwnerId?: string
+  ) => void;
+  applyCompanyLogoResolutionState: (
+    companyId: string,
+    state: CompanyLogoResolutionState,
+    revision?: number,
     expectedOwnerId?: string
   ) => void;
   refetchCompanies: () => Promise<void>;
@@ -94,6 +125,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     logoPreferenceStatus,
     logoPreferenceRevision,
     applyResolvedCompanyLogo,
+    applyCompanyLogoResolutionState,
     refetchCompanies,
   } = options;
 
@@ -274,6 +306,21 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
           untilMs: msg.retryAtMs,
           key: cooldownKey,
         });
+        if (msg.outcome === 'ambiguous') {
+          applyCompanyLogoResolutionState(
+            msg.companyId,
+            { outcome: 'ambiguous', candidates: sanitizeCandidatesFromApi(msg.candidates) },
+            msg.revision,
+            msg.userId
+          );
+        } else if (msg.outcome === 'missing') {
+          applyCompanyLogoResolutionState(
+            msg.companyId,
+            { outcome: 'missing', candidates: [] },
+            undefined,
+            msg.userId
+          );
+        }
       }
     };
 
@@ -287,7 +334,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
         channelRef.current = null;
       }
     };
-  }, [userId, applyResolvedCompanyLogo]);
+  }, [userId, applyResolvedCompanyLogo, applyCompanyLogoResolutionState]);
 
   const broadcastMessage = useCallback((message: CrossTabLogoMessage) => {
     try {
@@ -653,14 +700,48 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
               logoObjectPath: payload.logoObjectPath ?? null,
               logoProvider: payload.logoProvider ?? null,
               logoVerifiedAt: payload.logoVerifiedAt ?? null,
+              ...(payload.websiteDomain !== undefined ? { websiteDomain: payload.websiteDomain } : {}),
+              ...(payload.domainProvenance !== undefined ? { domainProvenance: payload.domainProvenance } : {}),
+              reviewState: 'none',
             };
-            cooldownsRef.current.delete(companyId);
+            cooldownsRef.current.set(companyId, {
+              untilMs: null,
+              key: cooldownKey,
+            });
             applyResolvedCompanyLogo(companyId, patch, ownerId);
             broadcastMessage({
               type: 'resolved',
               userId: ownerId,
               companyId,
               patch,
+            });
+            return;
+          }
+
+          if (payload.outcome === 'ambiguous') {
+            const candidates = sanitizeCandidatesFromApi(payload.candidates);
+            const nextRevision = typeof payload.revision === 'number' ? payload.revision : expectedRevision;
+            // Record cooldown under expectedRevision so the synchronous finally-pump
+            // cannot re-fire before React commits reviewState = 'ambiguous'.
+            cooldownsRef.current.set(companyId, {
+              untilMs: null,
+              key: cooldownKey,
+            });
+            applyCompanyLogoResolutionState(
+              companyId,
+              { outcome: 'ambiguous', candidates },
+              nextRevision,
+              ownerId
+            );
+            broadcastMessage({
+              type: 'settled',
+              userId: ownerId,
+              companyId,
+              revision: nextRevision,
+              preferenceRevision: prefRevision,
+              outcome: 'ambiguous',
+              retryAtMs: null,
+              candidates,
             });
             return;
           }
@@ -698,6 +779,14 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
               untilMs: retryAtMs,
               key: cooldownKey,
             });
+            if (payload.outcome === 'missing') {
+              applyCompanyLogoResolutionState(
+                companyId,
+                { outcome: 'missing', candidates: [] },
+                undefined,
+                ownerId
+              );
+            }
             broadcastMessage({
               type: 'settled',
               userId: ownerId,
@@ -734,6 +823,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     getVisibleCompaniesSnapshot,
     broadcastMessage,
     applyResolvedCompanyLogo,
+    applyCompanyLogoResolutionState,
     refetchCompanies,
     scheduleQueuePump,
   ]);
@@ -756,8 +846,90 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     pumpResolutionQueue,
   ]);
 
+  const searchCompanyLogos = useCallback(async (query: string): Promise<CompanyLogoSearchResult> => {
+    const ownerId = activeUserIdRef.current;
+    const state = latestStateRef.current;
+    if (!ownerId) {
+      return { outcome: 'error', candidates: [] };
+    }
+    if (state.logoPreferenceStatus !== 'enabled') {
+      return { outcome: 'disabled', candidates: [] };
+    }
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      if (!accessToken || activeUserIdRef.current !== ownerId) {
+        return { outcome: 'error', candidates: [] };
+      }
+
+      const response = await fetch('/api/company-logos/search', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ query }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        outcome?: string;
+        candidates?: unknown;
+        query?: string;
+        retryAt?: string | null;
+        reason?: string;
+      };
+
+      if (response.status === 429) {
+        return {
+          outcome: 'rate_limited',
+          candidates: [],
+          retryAt: payload.retryAt ?? null,
+        };
+      }
+
+      if (response.status === 400 || response.status === 413) {
+        return {
+          outcome: 'invalid_query',
+          candidates: [],
+          reason: payload.reason,
+        };
+      }
+
+      if (!response.ok) {
+        return { outcome: 'error', candidates: [] };
+      }
+
+      if (payload.outcome === 'disabled') {
+        return { outcome: 'disabled', candidates: [] };
+      }
+      if (payload.outcome === 'deferred') {
+        return { outcome: 'deferred', candidates: [], retryAt: payload.retryAt ?? null };
+      }
+
+      const candidates = sanitizeCandidatesFromApi(payload.candidates);
+      if (payload.outcome === 'missing' || candidates.length === 0) {
+        return {
+          outcome: 'missing',
+          candidates: [],
+          query: payload.query,
+        };
+      }
+
+      return {
+        outcome: 'candidates',
+        candidates,
+        query: payload.query,
+      };
+    } catch {
+      return { outcome: 'error', candidates: [] };
+    }
+  }, []);
+
   return {
     logoUrlsByCompanyId,
     reportCompanyVisibility,
+    searchCompanyLogos,
   };
 };

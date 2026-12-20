@@ -9,6 +9,8 @@ import {
     Globe,
     Split,
     CheckCircle2,
+    Search,
+    Info,
 } from 'lucide-react';
 import {
     JobApplication,
@@ -16,6 +18,10 @@ import {
     Language,
     InterviewRound,
     Company,
+    CompanyLogoCandidate,
+    CompanyLogoPreferenceStatus,
+    CompanyLogoResolutionState,
+    CompanyLogoSearchResult,
     JobCompanyAssociation,
     ResolvedJobCompany,
     JobCompanyIdentitySubmission,
@@ -35,9 +41,11 @@ import {
     CompanyWebsiteValidationError,
     filterCompanySuggestions,
     findConfirmedCompaniesByDomain,
+    isConfirmedDomainProvenance,
     normalizeCompanyWebsite,
     predictAutomaticCompanyMatch,
 } from '../lib/companyDomain';
+import { buildEditorOutgoingSearchPreview } from '../lib/companySearchQuery';
 
 export interface JobModalSaveResult {
     keepOpen?: boolean;
@@ -72,6 +80,10 @@ interface JobModalProps {
     initialOpenCalendarImport?: boolean;
     companies?: Company[];
     companyUsageCounts?: Record<string, number>;
+    logoUrlsByCompanyId?: Record<string, string>;
+    companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
+    logoPreferenceStatus?: CompanyLogoPreferenceStatus;
+    onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
     resolvedCompany?: ResolvedJobCompany | null;
 }
 
@@ -87,6 +99,10 @@ export const JobModal: React.FC<JobModalProps> = ({
     initialOpenCalendarImport = false,
     companies = [],
     companyUsageCounts = {},
+    logoUrlsByCompanyId = {},
+    companyLogoStatesByCompanyId = {},
+    logoPreferenceStatus = 'enabled',
+    onSearchCompanyLogos,
     resolvedCompany = null,
 }) => {
     const { user } = useAuth();
@@ -109,7 +125,10 @@ export const JobModal: React.FC<JobModalProps> = ({
     const initialAssociation = resolvedCompany?.association ?? null;
     const initialCompanyId = initialCompany?.id ?? null;
     const linkedCompanyId = initialCompanyId ?? initialAssociation?.companyId ?? null;
-    const initialWebsiteDomain = initialCompany?.websiteDomain ?? '';
+    const initialWebsiteDomain =
+        initialCompany && isConfirmedDomainProvenance(initialCompany.domainProvenance)
+            ? (initialCompany.websiteDomain ?? '')
+            : '';
     const hasNeedsReview = Boolean(
         baselineJob.id &&
         (initialAssociation?.needsReview || initialCompany?.reviewState === 'conflict')
@@ -123,10 +142,14 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [separateCompany, setSeparateCompany] = useState(false);
     const [confirmCurrentReview, setConfirmCurrentReview] = useState(false);
     const [websiteInput, setWebsiteInput] = useState<string>(initialWebsiteDomain);
+    const [websiteProvenance, setWebsiteProvenance] = useState<'user_confirmed' | 'candidate_confirmed'>('user_confirmed');
     const [websiteError, setWebsiteError] = useState<CompanyWebsiteValidationError | null>(null);
     const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
     const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
     const [stagedWebsiteTarget, setStagedWebsiteTarget] = useState<StagedWebsiteTarget | null>(null);
+    const [searchingLogos, setSearchingLogos] = useState(false);
+    const [searchResult, setSearchResult] = useState<CompanyLogoSearchResult | null>(null);
+    const searchSeqRef = useRef(0);
 
     const dialogRef = useRef<HTMLDivElement>(null);
     const discardRef = useRef<HTMLDialogElement>(null);
@@ -260,10 +283,12 @@ export const JobModal: React.FC<JobModalProps> = ({
     const websiteBaselineForComparison = separateCompany
         ? ''
         : selectedCompany
-            ? (selectedCompany.websiteDomain ?? '')
+            ? (isConfirmedDomainProvenance(selectedCompany.domainProvenance) ? (selectedCompany.websiteDomain ?? '') : '')
             : isExistingUnchangedLink
                 ? initialWebsiteDomain
-                : (effectiveTargetCompany?.websiteDomain ?? '');
+                : (effectiveTargetCompany && isConfirmedDomainProvenance(effectiveTargetCompany.domainProvenance)
+                    ? (effectiveTargetCompany.websiteDomain ?? '')
+                    : '');
 
     // Clearing an existing Company's website requires explicitly editing that
     // Company (either an unchanged link on this job or an explicit saved
@@ -341,8 +366,12 @@ export const JobModal: React.FC<JobModalProps> = ({
         setSelectedCompanyId(company.id);
         setSeparateCompany(false);
         setConfirmCurrentReview(false);
-        setWebsiteInput(company.websiteDomain ?? '');
+        setWebsiteInput(
+            isConfirmedDomainProvenance(company.domainProvenance) ? (company.websiteDomain ?? '') : ''
+        );
+        setWebsiteProvenance('user_confirmed');
         setWebsiteTouchedByUser(false);
+        setSearchResult(null);
         setStagedWebsiteTarget({
             companyId: company.id,
             revision: company.revision,
@@ -645,6 +674,7 @@ export const JobModal: React.FC<JobModalProps> = ({
             mode: effectiveMode,
             selectedCompanyId: effectiveSelectedCompanyId,
             websiteDomain: websiteValidation.domain,
+            websiteProvenance,
             websiteChanged,
             matchingDomainHint: suppliedMatchingDomainHint,
             expectedWebsiteTargetCompanyId,
@@ -718,9 +748,109 @@ export const JobModal: React.FC<JobModalProps> = ({
           effectiveTargetCompany?.displayName ||
           trimmedCompany;
 
+    const previewLogoCompanyId = separateCompany
+        ? null
+        : selectedCompany?.id ??
+          (isExistingUnchangedLink ? initialCompany?.id ?? null : effectiveTargetCompany?.id ?? null);
+    const previewLogoUrl =
+        previewLogoCompanyId && !websiteChanged ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null) : null;
+
+    const persistedLogoState =
+        effectiveTargetCompany && !separateCompany
+            ? companyLogoStatesByCompanyId[effectiveTargetCompany.id] ?? null
+            : null;
+
+    const isCompanyAmbiguous = Boolean(
+        !separateCompany &&
+        (effectiveTargetCompany?.reviewState === 'ambiguous' ||
+            persistedLogoState?.outcome === 'ambiguous')
+    );
+
+    const isCompanyMissing = Boolean(
+        !separateCompany &&
+        !isCompanyAmbiguous &&
+        persistedLogoState?.outcome === 'missing' &&
+        !effectiveTargetCompany?.logoObjectPath
+    );
+
+    const outgoingSearchPreview = useMemo(
+        () => buildEditorOutgoingSearchPreview(formData.company, websiteInput),
+        [formData.company, websiteInput]
+    );
+
+    const displayedCandidates: CompanyLogoCandidate[] = useMemo(() => {
+        if (searchResult?.outcome === 'candidates' && searchResult.candidates.length > 0) {
+            return searchResult.candidates.slice(0, 5);
+        }
+        if (
+            !separateCompany &&
+            persistedLogoState?.outcome === 'ambiguous' &&
+            persistedLogoState.candidates.length > 0
+        ) {
+            return persistedLogoState.candidates.slice(0, 5);
+        }
+        return [];
+    }, [searchResult, separateCompany, persistedLogoState]);
+
+    const handleSelectCandidate = useCallback(
+        (candidate: CompanyLogoCandidate) => {
+            if (!websiteTouchedByUser && !separateCompany && !stagedWebsiteTarget) {
+                setStagedWebsiteTarget({
+                    companyId: effectiveTargetCompany?.id ?? null,
+                    revision: effectiveTargetCompany?.revision ?? null,
+                    wasConflict: effectiveTargetCompany?.reviewState === 'conflict',
+                    associationRevision: initialAssociation?.revision ?? null,
+                });
+            }
+            setWebsiteInput(candidate.domain);
+            setWebsiteTouchedByUser(true);
+            setWebsiteProvenance('candidate_confirmed');
+            setWebsiteError(null);
+            setIdentitySaveError(null);
+        },
+        [websiteTouchedByUser, separateCompany, stagedWebsiteTarget, effectiveTargetCompany, initialAssociation?.revision]
+    );
+
+    const handleSearchCompanyLogos = useCallback(async () => {
+        if (saving || searchingLogos || !onSearchCompanyLogos) return;
+        if (logoPreferenceStatus !== 'enabled') {
+            setSearchResult({ outcome: 'disabled', candidates: [] });
+            return;
+        }
+        if (outgoingSearchPreview.ok === false) {
+            return;
+        }
+
+        const seq = ++searchSeqRef.current;
+        setSearchingLogos(true);
+        try {
+            const result = await onSearchCompanyLogos(outgoingSearchPreview.query);
+            if (searchSeqRef.current === seq) {
+                setSearchResult(result);
+            }
+        } finally {
+            if (searchSeqRef.current === seq) {
+                setSearchingLogos(false);
+            }
+        }
+    }, [saving, searchingLogos, onSearchCompanyLogos, logoPreferenceStatus, outgoingSearchPreview]);
+
+    const targetHasConfirmedDomain = Boolean(
+        effectiveTargetCompany?.websiteDomain &&
+        isConfirmedDomainProvenance(effectiveTargetCompany.domainProvenance)
+    );
+
     const effectiveDisplayWebsite = websiteTouchedByUser
-        ? (parsedWebsite.ok ? parsedWebsite.domain : effectiveTargetCompany?.websiteDomain ?? null)
-        : (effectiveTargetCompany?.websiteDomain ?? null);
+        ? (parsedWebsite.ok ? parsedWebsite.domain : (targetHasConfirmedDomain ? effectiveTargetCompany?.websiteDomain ?? null : null))
+        : (targetHasConfirmedDomain ? effectiveTargetCompany?.websiteDomain ?? null : null);
+
+    const effectiveAutoMatchedDomain =
+        !websiteTouchedByUser &&
+        !separateCompany &&
+        effectiveTargetCompany?.websiteDomain &&
+        !targetHasConfirmedDomain
+            ? effectiveTargetCompany.websiteDomain
+            : null;
 
     const currentSourceLabel = useMemo(() => {
         if (hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany) {
@@ -732,6 +862,15 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (effectiveDisplayWebsite) {
             return `${ci.sourceWebsiteConfirmed} · ${effectiveDisplayWebsite}`;
         }
+        if (isCompanyAmbiguous) {
+            return ci.sourceAmbiguous;
+        }
+        if (effectiveAutoMatchedDomain) {
+            return `${ci.sourceAutoMatched} · ${effectiveAutoMatchedDomain}`;
+        }
+        if (isCompanyMissing) {
+            return ci.sourceMissing;
+        }
         return ci.sourceMonogram;
     }, [
         hasNeedsReview,
@@ -740,6 +879,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         separateCompany,
         effectiveTargetCompany,
         effectiveDisplayWebsite,
+        isCompanyAmbiguous,
+        effectiveAutoMatchedDomain,
+        isCompanyMissing,
         ci,
     ]);
 
@@ -951,7 +1093,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     onClick={() => setShowCompanyIdentity((prev) => !prev)}
                     className="w-full flex items-center gap-3 p-2.5 text-left hover:bg-gray-100/70 dark:hover:bg-slate-700/50 rounded-lg transition-colors min-h-[48px]"
                 >
-                    <CompanyLogo name={previewName} size="md" />
+                    <CompanyLogo name={previewName} imageUrl={previewLogoUrl} size="md" />
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-gray-200">
                             <span className="truncate">{ci.sectionTitle}</span>
@@ -962,6 +1104,23 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 >
                                     <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                                     {ci.sourceNeedsReview}
+                                </span>
+                            )}
+                            {!showUnresolvedReview && isCompanyAmbiguous && !websiteChanged && (
+                                <span
+                                    data-testid="company-ambiguous-badge"
+                                    className="inline-flex items-center gap-1 shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 px-2 py-0.5 text-[10px] font-semibold"
+                                >
+                                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                                    {ci.sourceAmbiguous}
+                                </span>
+                            )}
+                            {!showUnresolvedReview && isCompanyMissing && !websiteChanged && (
+                                <span
+                                    data-testid="company-missing-badge"
+                                    className="inline-flex items-center gap-1 shrink-0 rounded-full bg-gray-200/80 dark:bg-slate-700 text-gray-700 dark:text-gray-300 px-2 py-0.5 text-[10px] font-semibold"
+                                >
+                                    {ci.sourceMissing}
                                 </span>
                             )}
                         </div>
@@ -1042,6 +1201,46 @@ export const JobModal: React.FC<JobModalProps> = ({
                             </div>
                         )}
 
+                        {/* Ambiguous logo discovery state */}
+                        {!showUnresolvedReview && isCompanyAmbiguous && (
+                            <div
+                                data-testid="company-ambiguous-banner"
+                                className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3 space-y-1.5"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                                            {ci.ambiguousBannerTitle}
+                                        </div>
+                                        <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-0.5">
+                                            {ci.ambiguousBannerDesc}
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Missing logo state (distinct from ambiguous) */}
+                        {!showUnresolvedReview && isCompanyMissing && (
+                            <div
+                                data-testid="company-missing-banner"
+                                className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 p-3"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <Info className="w-4 h-4 text-gray-500 dark:text-gray-400 shrink-0 mt-0.5" aria-hidden="true" />
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                                            {ci.missingBannerTitle}
+                                        </div>
+                                        <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
+                                            {ci.missingBannerDesc}
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
                         {/* Employer website field (separate from job listing link) */}
                         <div>
                             <label
@@ -1085,6 +1284,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     }
                                     setWebsiteInput(e.target.value);
                                     setWebsiteTouchedByUser(true);
+                                    setWebsiteProvenance('user_confirmed');
                                     setWebsiteError(null);
                                     setIdentitySaveError(null);
                                 }}
@@ -1115,6 +1315,134 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 </p>
                             )}
                         </div>
+
+                        {/* Explicit brand search (never fires while typing; explains outgoing query first) */}
+                        {onSearchCompanyLogos && (
+                            <div
+                                data-testid="company-logo-search-section"
+                                className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 p-2.5 space-y-2"
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="min-w-0 flex-1 text-xs text-gray-600 dark:text-gray-300">
+                                        {logoPreferenceStatus !== 'enabled' ? (
+                                            <span data-testid="company-search-disabled-notice">
+                                                {ci.searchDisabledNotice}
+                                            </span>
+                                        ) : outgoingSearchPreview.ok ? (
+                                            <span data-testid="company-search-disclosure">
+                                                {ci.searchDisclosure.replace('{query}', outgoingSearchPreview.query)}
+                                            </span>
+                                        ) : outgoingSearchPreview.error === 'empty' ? (
+                                            <span>{ci.searchEmptyQuery}</span>
+                                        ) : outgoingSearchPreview.error === 'shared_hiring_host' ? (
+                                            <span data-testid="company-search-unsafe-notice">
+                                                {ci.searchSharedHiringHost}
+                                            </span>
+                                        ) : (
+                                            <span data-testid="company-search-unsafe-notice">
+                                                {ci.searchUnsafeQuery}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        data-testid="company-logo-search-button"
+                                        disabled={
+                                            saving ||
+                                            searchingLogos ||
+                                            logoPreferenceStatus !== 'enabled' ||
+                                            !outgoingSearchPreview.ok
+                                        }
+                                        onClick={() => {
+                                            void handleSearchCompanyLogos();
+                                        }}
+                                        className="inline-flex items-center gap-1.5 shrink-0 rounded-lg border border-gray-200 dark:border-slate-600 bg-gray-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-gray-800 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors min-h-[36px]"
+                                    >
+                                        <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{searchingLogos ? ci.searchingAction : ci.searchAction}</span>
+                                    </button>
+                                </div>
+
+                                {searchResult && searchResult.outcome !== 'candidates' && (
+                                    <p
+                                        data-testid="company-search-status"
+                                        role="status"
+                                        className="text-xs text-gray-600 dark:text-gray-300 border-t border-gray-100 dark:border-slate-800 pt-2"
+                                    >
+                                        {searchResult.outcome === 'missing'
+                                            ? ci.searchNoMatches.replace(
+                                                  '{query}',
+                                                  searchResult.query ??
+                                                      (outgoingSearchPreview.ok ? outgoingSearchPreview.query : '')
+                                              )
+                                            : searchResult.outcome === 'disabled'
+                                                ? ci.searchDisabledNotice
+                                                : searchResult.outcome === 'deferred'
+                                                    ? ci.searchDeferredNotice
+                                                    : searchResult.outcome === 'rate_limited'
+                                                        ? ci.searchRateLimitedNotice
+                                                        : searchResult.outcome === 'invalid_query'
+                                                            ? ci.searchUnsafeQuery
+                                                            : ci.searchErrorNotice}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Bounded candidate suggestions (name & domain only, zero third-party images) */}
+                        {displayedCandidates.length > 0 && (
+                            <div
+                                data-testid="company-logo-candidates"
+                                className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 p-2.5 space-y-2"
+                            >
+                                <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">
+                                    {ci.candidatesHeading}
+                                </div>
+                                <div className="space-y-1.5">
+                                    {displayedCandidates.map((candidate) => {
+                                        const isSelected =
+                                            websiteTouchedByUser &&
+                                            parsedWebsite.ok &&
+                                            parsedWebsite.domain === candidate.domain;
+                                        return (
+                                            <button
+                                                key={candidate.domain}
+                                                type="button"
+                                                aria-pressed={isSelected}
+                                                data-testid={`company-logo-candidate-${candidate.domain}`}
+                                                onClick={() => handleSelectCandidate(candidate)}
+                                                className={`w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors min-h-[40px] ${
+                                                    isSelected
+                                                        ? 'border-primary bg-primary/10 dark:bg-primary/20 text-gray-900 dark:text-white'
+                                                        : 'border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/70 text-gray-800 dark:text-gray-100 hover:border-primary/60 dark:hover:border-blue-400'
+                                                }`}
+                                            >
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="font-medium truncate">{candidate.name}</div>
+                                                    <div className="text-gray-500 dark:text-gray-400 truncate">
+                                                        {candidate.domain}
+                                                    </div>
+                                                </div>
+                                                {isSelected && (
+                                                    <CheckCircle2 className="w-4 h-4 text-primary dark:text-blue-400 shrink-0" aria-hidden="true" />
+                                                )}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {websiteTouchedByUser &&
+                                    websiteProvenance === 'candidate_confirmed' &&
+                                    parsedWebsite.ok &&
+                                    parsedWebsite.domain && (
+                                        <p
+                                            data-testid="company-candidate-selected-hint"
+                                            className="text-xs text-primary dark:text-blue-300 font-medium"
+                                        >
+                                            {ci.candidateSelectedHint.replace('{domain}', parsedWebsite.domain)}
+                                        </p>
+                                    )}
+                            </div>
+                        )}
 
                         {/* Related saved employers sharing the entered domain */}
                         {relatedDomainCompanies.length > 0 && parsedWebsite.ok && parsedWebsite.domain && (
@@ -1303,20 +1631,26 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <div className="p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 flex items-center gap-3 min-w-0">
                                             <CompanyLogo
                                                 name={initialCompany?.displayName || formData.company}
+                                                imageUrl={
+                                                    initialCompany?.id
+                                                        ? (logoUrlsByCompanyId[initialCompany.id] ?? null)
+                                                        : null
+                                                }
                                                 size="md"
                                             />
                                             <div className="min-w-0 flex-1">
                                                 <div className="text-sm text-gray-800 dark:text-gray-200 break-words font-medium">
                                                     {formData.company}
                                                 </div>
-                                                {initialCompany?.websiteDomain && (
-                                                    <div
-                                                        data-testid="job-modal-view-company-domain"
-                                                        className="text-xs text-gray-500 dark:text-gray-400 truncate"
-                                                    >
-                                                        {initialCompany.websiteDomain}
-                                                    </div>
-                                                )}
+                                                {initialCompany?.websiteDomain &&
+                                                    isConfirmedDomainProvenance(initialCompany.domainProvenance) && (
+                                                        <div
+                                                            data-testid="job-modal-view-company-domain"
+                                                            className="text-xs text-gray-500 dark:text-gray-400 truncate"
+                                                        >
+                                                            {initialCompany.websiteDomain}
+                                                        </div>
+                                                    )}
                                             </div>
                                         </div>
                                     ) : (

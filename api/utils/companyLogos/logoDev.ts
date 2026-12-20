@@ -4,6 +4,11 @@ import {
   MAX_LOGO_INPUT_BYTES,
   readBoundedResponseBytes,
 } from './image.js';
+import {
+  MAX_SEARCH_CANDIDATES,
+  sanitizeProviderSearchCandidates,
+  type CompanyLogoCandidate,
+} from './search.js';
 
 export const PROVIDER_REQUEST_TIMEOUT_MS = 5_000;
 export const LOGO_DEV_API_ORIGIN = 'https://api.logo.dev';
@@ -524,5 +529,152 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
       return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
     }
     return { kind: 'transient_error', errorCode: 'download_read_error', providerCallBilled: true };
+  }
+}
+
+export type LogoDevSearchResult =
+  | {
+      kind: 'ok';
+      candidates: CompanyLogoCandidate[];
+    }
+  | {
+      kind: 'rate_limited';
+      retryAfterSeconds: number | null;
+      providerCallBilled?: boolean;
+    }
+  | {
+      kind: 'credits_exhausted';
+    }
+  | {
+      kind: 'transient_error';
+      errorCode: string;
+      retryAfterSeconds?: number | null;
+      providerCallBilled?: boolean;
+    };
+
+export interface SearchLogoDevOptions {
+  query: string;
+  secretKey: string;
+  limit?: number;
+  timeoutMs?: number;
+  fixtureOrigin?: URL | null;
+  fetchImpl?: typeof fetch;
+  nowMs?: number;
+}
+
+const MAX_SEARCH_RESPONSE_BYTES = 256 * 1024;
+
+/**
+ * Calls Logo.dev's server-side Brand Search API (`GET /v2/search?q=<query>&limit=5&method=match`).
+ * Sends ONLY the sanitized company name or normalized public domain in `q` —
+ * never a listing URL, position, notes, salary, status, session, or user ID.
+ * Returns at most 5 validated `{ name, domain }` pairs with all third-party
+ * image URLs and extra provider fields stripped.
+ */
+export async function searchBrandsFromLogoDev(
+  options: SearchLogoDevOptions
+): Promise<LogoDevSearchResult> {
+  const {
+    query,
+    secretKey,
+    limit = MAX_SEARCH_CANDIDATES,
+    timeoutMs = PROVIDER_REQUEST_TIMEOUT_MS,
+    fixtureOrigin = null,
+    fetchImpl = fetch,
+    nowMs = Date.now(),
+  } = options;
+
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) {
+    return { kind: 'transient_error', errorCode: 'invalid_search_query' };
+  }
+
+  const boundedLimit = Math.max(1, Math.min(Math.trunc(limit), MAX_SEARCH_CANDIDATES));
+  const baseOrigin = fixtureOrigin ? fixtureOrigin.origin : LOGO_DEV_API_ORIGIN;
+  const searchUrl = `${baseOrigin}/v2/search?q=${encodeURIComponent(trimmedQuery)}&limit=${boundedLimit}&method=match`;
+
+  try {
+    return await withRequestTimeout(timeoutMs, async (signal) => {
+      const apiCall = await fetchWithTrustedRedirect(
+        searchUrl,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            Accept: 'application/json',
+          },
+        },
+        signal,
+        (candidate) => isTrustedLogoDevApiUrl(candidate, fixtureOrigin),
+        fetchImpl
+      );
+
+      if ('errorCode' in apiCall) {
+        return { kind: 'transient_error', errorCode: apiCall.errorCode };
+      }
+
+      const { response } = apiCall;
+      const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'), nowMs);
+
+      if (response.status === 404) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'ok', candidates: [] };
+      }
+      if (response.status === 429) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'rate_limited', retryAfterSeconds };
+      }
+      if (response.status === 402) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'credits_exhausted' };
+      }
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        return { kind: 'transient_error', errorCode: 'provider_auth_error' };
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          kind: 'transient_error',
+          errorCode: 'provider_http_error',
+          retryAfterSeconds,
+        };
+      }
+
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readBoundedResponseBytes(response, MAX_SEARCH_RESPONSE_BYTES, signal);
+      } catch (error: any) {
+        if (signal.aborted || error?.name === 'AbortError') {
+          return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
+        }
+        return { kind: 'transient_error', errorCode: 'provider_response_too_large', providerCallBilled: true };
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBytes.toString('utf8'));
+      } catch {
+        return { kind: 'transient_error', errorCode: 'provider_invalid_json', providerCallBilled: true };
+      }
+
+      const rawItems = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { data?: unknown }).data)
+          ? ((parsed as { data: unknown[] }).data)
+          : null;
+
+      if (!rawItems) {
+        return { kind: 'transient_error', errorCode: 'provider_invalid_payload', providerCallBilled: true };
+      }
+
+      const candidates = sanitizeProviderSearchCandidates(rawItems).slice(0, boundedLimit);
+      return { kind: 'ok', candidates };
+    });
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      return { kind: 'transient_error', errorCode: 'provider_timeout' };
+    }
+    return { kind: 'transient_error', errorCode: 'provider_network_error' };
   }
 }

@@ -120,8 +120,9 @@ Run pending SQL files manually in the Supabase Dashboard SQL Editor. The filenam
 16. [`add_company_backfill.sql`](migrations/add_company_backfill.sql)
 17. [`add_company_identity_controls.sql`](migrations/add_company_identity_controls.sql)
 18. [`add_company_logo_resolution.sql`](migrations/add_company_logo_resolution.sql)
+19. [`add_company_logo_discovery.sql`](migrations/add_company_logo_discovery.sql)
 
-Check what has already been applied before running a file: some earlier migrations are not safe to rerun (the company migrations `15`, `16`, `17`, and `18` are idempotent and safe to rerun). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
+Check what has already been applied before running a file: some earlier migrations are not safe to rerun (the company migrations `15`, `16`, `17`, `18`, and `19` are idempotent and safe to rerun). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
 
 Analytics counts status transitions from the event log, so moving an application back and applying again records another application event. Existing applications receive best-effort backfilled events when the event-log migration runs. Interview counts use Interview Round dates; the timeline still derives milestones from application fields and rounds. See the [event-log decision](docs/adr/0001-application-event-log.md) for details.
 

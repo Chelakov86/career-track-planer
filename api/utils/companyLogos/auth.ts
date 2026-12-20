@@ -13,6 +13,10 @@ export interface ResolveCompanyLogoPayload {
   expectedRevision: number;
 }
 
+export interface SearchCompanyLogosPayload {
+  query: string;
+}
+
 export function setNoStoreHeaders(res: VercelResponse): void {
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Pragma', 'no-cache');
@@ -176,6 +180,38 @@ export function validateResolvePayload(
     value: {
       companyId,
       expectedRevision,
+    },
+  };
+}
+
+export function validateSearchPayload(
+  body: unknown,
+  maxQueryLength: number = 2048
+):
+  | { ok: true; value: SearchCompanyLogosPayload }
+  | { ok: false; status: 400 | 413; code: string; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, code: 'invalid_request', error: 'Request body must be a JSON object' };
+  }
+
+  const record = body as Record<string, unknown>;
+  if (typeof record.query !== 'string') {
+    return { ok: false, status: 400, code: 'invalid_request', error: 'query must be a string' };
+  }
+
+  if (record.query.length > maxQueryLength) {
+    return { ok: false, status: 413, code: 'payload_too_large', error: 'Search query is too long' };
+  }
+
+  const trimmed = record.query.trim();
+  if (!trimmed) {
+    return { ok: false, status: 400, code: 'invalid_request', error: 'query must not be empty' };
+  }
+
+  return {
+    ok: true,
+    value: {
+      query: record.query,
     },
   };
 }

@@ -80,6 +80,11 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         failJobCompaniesAtOffset: -1,
         failLogoPreference: false,
         logoPreferenceRow: null as { user_id: string; automatic_lookup_enabled: boolean; revision: number } | null,
+        companyLogoStates: [] as Array<{
+            company_id: string;
+            outcome: 'ambiguous' | 'missing';
+            candidates: Array<{ name: string; domain: string }>;
+        }>,
         logoStorageObjects: {} as Record<string, { body: Buffer; contentType?: string }>,
         logoStorageDelayMs: 0,
         failLogoStoragePaths: new Set<string>(),
@@ -692,9 +697,14 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             }
 
             const nowIso = new Date().toISOString();
-            const nextProvenance = normalizedDomain ? 'user_confirmed' : null;
+            const requestedProvenance =
+                payload.p_domain_provenance === 'candidate_confirmed'
+                    ? 'candidate_confirmed'
+                    : 'user_confirmed';
+            const nextProvenance = normalizedDomain ? requestedProvenance : null;
+            const domainChanged = company.website_domain !== normalizedDomain;
             const changed =
-                company.website_domain !== normalizedDomain ||
+                domainChanged ||
                 company.domain_provenance !== nextProvenance ||
                 company.review_state !== 'none';
 
@@ -709,9 +719,17 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                 company.website_domain = normalizedDomain;
                 company.domain_provenance = nextProvenance;
                 company.review_state = 'none';
+                if (domainChanged && company.logo_mode === 'automatic') {
+                    company.logo_provider = null;
+                    company.logo_object_path = null;
+                    company.logo_verified_at = null;
+                }
                 company.revision += 1;
                 company.updated_at = nowIso;
             }
+            state.companyLogoStates = state.companyLogoStates.filter(
+                (entry) => entry.company_id !== company.id
+            );
 
             await route.fulfill({
                 contentType: 'application/json',
@@ -727,6 +745,14 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     created_at: company.created_at,
                     updated_at: company.updated_at,
                 }]),
+            });
+            return;
+        }
+
+        if (url.pathname === '/rest/v1/rpc/list_company_logo_states' && method === 'POST') {
+            await route.fulfill({
+                contentType: 'application/json',
+                body: JSON.stringify(state.companyLogoStates),
             });
             return;
         }

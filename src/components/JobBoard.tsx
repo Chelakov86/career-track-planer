@@ -6,6 +6,9 @@ import {
   AssociateJobCompanyParams,
   AssociateJobCompanyResult,
   Company,
+  CompanyLogoPreferenceStatus,
+  CompanyLogoResolutionState,
+  CompanyLogoSearchResult,
   JobCompanyIdentitySubmission,
   ResolvedJobCompany,
   UpdateCompanyWebsiteParams,
@@ -24,6 +27,7 @@ import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/go
 import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
+import { isConfirmedDomainProvenance } from '../lib/companyDomain';
 
 // Debounce hook for search
 function useDebounce<T>(value: T, delay: number): T {
@@ -98,7 +102,10 @@ interface JobBoardProps {
   companies?: Company[];
   companyUsageCounts?: Record<string, number>;
   logoUrlsByCompanyId?: Record<string, string>;
+  companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
+  logoPreferenceStatus?: CompanyLogoPreferenceStatus;
   onCompanyVisibilityChange?: (instanceKey: string, companyId: string | null, isVisible: boolean) => void;
+  onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
   onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
   onRefetchCompanies?: () => void | Promise<void>;
@@ -120,7 +127,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   companies = [],
   companyUsageCounts = {},
   logoUrlsByCompanyId = {},
+  companyLogoStatesByCompanyId = {},
+  logoPreferenceStatus = 'enabled',
   onCompanyVisibilityChange,
+  onSearchCompanyLogos,
   onAssociateJobCompany,
   onUpdateCompanyWebsite,
   onRefetchCompanies,
@@ -743,9 +753,13 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
           if (targetCompanyId && targetCompanyRevision !== null) {
             const desiredDomain = identity.websiteDomain ?? null;
+            const currentReviewState = assocResult
+              ? assocResult.company.reviewState
+              : (currentResolved?.company?.reviewState ?? 'none');
             const alreadyMatchesConfirmed =
               currentCompanyDomain === desiredDomain &&
-              (desiredDomain === null || currentCompanyProvenance === 'user_confirmed');
+              currentReviewState === 'none' &&
+              (desiredDomain === null || isConfirmedDomainProvenance(currentCompanyProvenance));
 
             if (!alreadyMatchesConfirmed) {
               const websiteAssociationRevision = assocResult
@@ -755,6 +769,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                 companyId: targetCompanyId,
                 websiteDomain: desiredDomain,
                 expectedRevision: targetCompanyRevision,
+                domainProvenance: identity.websiteProvenance ?? 'user_confirmed',
                 jobId: job.id,
                 expectedAssociationRevision: websiteAssociationRevision,
                 expectedOwnerId: ownerId,
@@ -1901,6 +1916,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           initialOpenCalendarImport={resumeCalendarImport}
           companies={companies}
           companyUsageCounts={companyUsageCounts}
+          logoUrlsByCompanyId={logoUrlsByCompanyId}
+          companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
+          logoPreferenceStatus={logoPreferenceStatus}
+          onSearchCompanyLogos={onSearchCompanyLogos}
           resolvedCompany={
             formData.id
               ? resolveCompanyForJob?.(

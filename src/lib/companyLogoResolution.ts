@@ -1,4 +1,3 @@
-import { isConfirmedDomainProvenance } from './companyDomain';
 import type {
   Company,
   CompanyLogoPreferenceStatus,
@@ -59,7 +58,9 @@ export interface AutomaticLogoResolutionEligibilityInput {
 
 /**
  * Determines whether a persisted, visible Company is eligible for automatic
- * Logo.dev domain resolution in Phase 3 (#119).
+ * Logo.dev resolution (confirmed domain, validated listing/agent hint, or
+ * exact sanitized name search). Ambiguous and conflict Companies wait for
+ * explicit user action and never auto-resolve.
  */
 export function canAutomaticallyResolveCompanyLogo({
   company,
@@ -77,9 +78,6 @@ export function canAutomaticallyResolveCompanyLogo({
   if (!company) return false;
   if (company.logoMode !== 'automatic') return false;
   if (company.reviewState !== 'none') return false;
-  if (!company.websiteDomain || !isConfirmedDomainProvenance(company.domainProvenance)) {
-    return false;
-  }
   if (isCompanyLogoFresh(company, nowMs)) {
     return false;
   }
