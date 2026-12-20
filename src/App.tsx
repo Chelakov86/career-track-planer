@@ -12,6 +12,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { FocusTimerProvider } from './contexts/FocusTimerContext';
 import { useJobs } from './hooks/useJobs';
 import { useCompanies } from './hooks/useCompanies';
+import { useCompanyLogos } from './hooks/useCompanyLogos';
 import { useApplicationEvents } from './hooks/useApplicationEvents';
 import { getSchedule } from './constants';
 import { getFocusEligibleBlockIds } from './lib/focusTimer';
@@ -54,13 +55,34 @@ const AppContent: React.FC = () => {
   } = useJobs(user);
   const {
     companies,
+    companiesById,
+    associationsByJobId,
     companyUsageCounts,
+    logoPreferenceStatus,
+    logoPreferenceRevision,
+    loadFailed: companiesLoadFailed,
+    hasCompleteSnapshot: companiesHasCompleteSnapshot,
     resolveCompanyForJob,
     associateJobCompany,
     updateCompanyWebsite,
+    applyResolvedCompanyLogo,
     removeAssociationForJob,
     refetchCompanies,
   } = useCompanies(user, { jobs, persistedJobsSnapshot, jobsSnapshotFailed });
+  const {
+    logoUrlsByCompanyId,
+    reportCompanyVisibility,
+  } = useCompanyLogos(user, {
+    companiesById,
+    associationsByJobId,
+    jobs,
+    hasCompleteSnapshot: companiesHasCompleteSnapshot,
+    loadFailed: companiesLoadFailed,
+    logoPreferenceStatus,
+    logoPreferenceRevision,
+    applyResolvedCompanyLogo,
+    refetchCompanies,
+  });
   const {
     events: applicationEvents,
     loading: applicationEventsLoading,
@@ -126,6 +148,8 @@ const AppContent: React.FC = () => {
                 resolveCompanyForJob={resolveCompanyForJob}
                 companies={companies}
                 companyUsageCounts={companyUsageCounts}
+                logoUrlsByCompanyId={logoUrlsByCompanyId}
+                onCompanyVisibilityChange={reportCompanyVisibility}
                 onAssociateJobCompany={associateJobCompany}
                 onUpdateCompanyWebsite={updateCompanyWebsite}
                 onRefetchCompanies={refetchCompanies}

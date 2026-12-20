@@ -10,10 +10,13 @@ import {
   Company,
   CompanyDomainProvenance,
   CompanyLogoMode,
+  CompanyLogoPreferenceStatus,
+  CompanyLogoProvider,
   CompanyReviewState,
   JobApplication,
   JobCompanyAssociation,
   JobCompanyAssociationSource,
+  ResolvedCompanyLogoPatch,
   ResolvedJobCompany,
   UpdateCompanyWebsiteParams,
   User,
@@ -27,10 +30,19 @@ interface DbCompanyRow {
   website_domain: string | null;
   domain_provenance: CompanyDomainProvenance | null;
   logo_mode: CompanyLogoMode;
+  logo_provider: CompanyLogoProvider | null;
+  logo_object_path: string | null;
+  logo_verified_at: string | null;
   review_state: CompanyReviewState;
   revision: number;
   created_at: string;
   updated_at: string;
+}
+
+interface DbCompanyLogoPreferenceRow {
+  user_id: string;
+  automatic_lookup_enabled: boolean;
+  revision: number;
 }
 
 interface DbJobCompanyRow {
@@ -78,7 +90,7 @@ interface DbUpdateCompanyWebsiteRpcRow {
 }
 
 const COMPANY_SELECT_COLUMNS =
-  'id, user_id, display_name, normalized_name, website_domain, domain_provenance, logo_mode, review_state, revision, created_at, updated_at';
+  'id, user_id, display_name, normalized_name, website_domain, domain_provenance, logo_mode, logo_provider, logo_object_path, logo_verified_at, review_state, revision, created_at, updated_at';
 
 const JOB_COMPANY_SELECT_COLUMNS =
   'job_id, user_id, company_id, normalized_company_name_snapshot, association_source, needs_review, domain_hint, revision, created_at, updated_at';
@@ -90,6 +102,9 @@ const mapDbCompany = (row: DbCompanyRow): Company => ({
   websiteDomain: row.website_domain ?? null,
   domainProvenance: row.domain_provenance ?? null,
   logoMode: row.logo_mode,
+  logoProvider: row.logo_provider ?? null,
+  logoObjectPath: row.logo_object_path ?? null,
+  logoVerifiedAt: row.logo_verified_at ?? null,
   reviewState: row.review_state,
   revision: row.revision,
   createdAt: row.created_at,
@@ -111,6 +126,8 @@ const mapDbAssociation = (row: DbJobCompanyRow): JobCompanyAssociation => ({
 interface CompaniesFetchResult {
   companiesById: Record<string, Company>;
   associationsByJobId: Record<string, JobCompanyAssociation>;
+  preferenceStatus: Exclude<CompanyLogoPreferenceStatus, 'loading'>;
+  preferenceRevision: number | null;
 }
 
 export interface UseCompaniesOptions {
@@ -125,6 +142,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
   const [companiesById, setCompaniesById] = useState<Record<string, Company>>({});
   const [associationsByJobId, setAssociationsByJobId] = useState<Record<string, JobCompanyAssociation>>({});
+  const [logoPreferenceStatus, setLogoPreferenceStatus] = useState<CompanyLogoPreferenceStatus>('loading');
+  const [logoPreferenceRevision, setLogoPreferenceRevision] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [hasCompleteSnapshot, setHasCompleteSnapshot] = useState(false);
@@ -181,7 +200,37 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
       const promise = (async (): Promise<CompaniesFetchResult | null> => {
         try {
-          const [companyRows, associationRows] = await Promise.all([
+          const readPreference = async (): Promise<{
+            status: Exclude<CompanyLogoPreferenceStatus, 'loading'>;
+            revision: number | null;
+          }> => {
+            try {
+              const { data, error } = await supabase
+                .from('company_logo_preferences')
+                .select('user_id, automatic_lookup_enabled, revision')
+                .eq('user_id', targetUserId)
+                .maybeSingle();
+
+              if (error) {
+                return { status: 'unreadable', revision: null };
+              }
+
+              const row = data as DbCompanyLogoPreferenceRow | null;
+              if (!row) {
+                // Successfully read absent preference defaults ON.
+                return { status: 'enabled', revision: 0 };
+              }
+
+              return {
+                status: row.automatic_lookup_enabled ? 'enabled' : 'disabled',
+                revision: typeof row.revision === 'number' ? row.revision : 1,
+              };
+            } catch {
+              return { status: 'unreadable', revision: null };
+            }
+          };
+
+          const [companyRows, associationRows, preference] = await Promise.all([
             fetchAllRows<DbCompanyRow>((from, to) =>
               supabase
                 .from('companies')
@@ -200,6 +249,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
                   .range(from, to),
               (row) => row.job_id
             ),
+            readPreference(),
           ]);
 
           const nextCompanies: Record<string, Company> = {};
@@ -217,6 +267,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           return {
             companiesById: nextCompanies,
             associationsByJobId: nextAssociations,
+            preferenceStatus: preference.status,
+            preferenceRevision: preference.revision,
           };
         } catch (error) {
           // Keep company metadata failures separate from jobs and Event Log errors.
@@ -267,6 +319,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         setLoadFailed(true);
         setHasCompleteSnapshot(false);
         setCompleteSnapshotOwnerId(null);
+        setLogoPreferenceStatus('unreadable');
+        setLogoPreferenceRevision(null);
       } else {
         setLoadFailed(false);
         setHasCompleteSnapshot(true);
@@ -274,6 +328,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         setCompleteSnapshotOwnerId(targetUserId);
         setCompaniesById(result.companiesById);
         setAssociationsByJobId(result.associationsByJobId);
+        setLogoPreferenceStatus(result.preferenceStatus);
+        setLogoPreferenceRevision(result.preferenceRevision);
         setSnapshotGeneration((prev) => prev + 1);
       }
       setIsRefreshing(false);
@@ -296,6 +352,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       associationsByJobIdRef.current = {};
       setCompaniesById({});
       setAssociationsByJobId({});
+      setLogoPreferenceStatus('loading');
+      setLogoPreferenceRevision(null);
       setLoadFailed(false);
       setHasCompleteSnapshot(false);
       setStateOwnerId(null);
@@ -434,7 +492,13 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
             if (existing && existing.revision >= company.revision) return prev;
             return {
               ...prev,
-              [company.id]: { ...company, createdAt: existing?.createdAt ?? company.createdAt },
+              [company.id]: {
+                ...company,
+                logoProvider: existing?.logoProvider ?? null,
+                logoObjectPath: existing?.logoObjectPath ?? null,
+                logoVerifiedAt: existing?.logoVerifiedAt ?? null,
+                createdAt: existing?.createdAt ?? company.createdAt,
+              },
             };
           });
           setAssociationsByJobId((prev) => {
@@ -517,9 +581,17 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         setCompaniesById((prev) => {
           const existing = prev[updated.id];
           if (existing && existing.revision > updated.revision) return prev;
+          const domainChanged = existing ? existing.websiteDomain !== updated.websiteDomain : false;
+          const clearProviderLogo = domainChanged && updated.logoMode === 'automatic';
           return {
             ...prev,
-            [updated.id]: { ...updated, createdAt: existing?.createdAt ?? updated.createdAt },
+            [updated.id]: {
+              ...updated,
+              logoProvider: clearProviderLogo ? null : existing?.logoProvider ?? null,
+              logoObjectPath: clearProviderLogo ? null : existing?.logoObjectPath ?? null,
+              logoVerifiedAt: clearProviderLogo ? null : existing?.logoVerifiedAt ?? null,
+              createdAt: existing?.createdAt ?? updated.createdAt,
+            },
           };
         });
         setAssociationsByJobId((prev) => {
@@ -640,6 +712,38 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     runAssociation,
   ]);
 
+  const applyResolvedCompanyLogo = useCallback(
+    (companyId: string, patch: ResolvedCompanyLogoPatch, expectedOwnerId?: string) => {
+      const ownerId = activeUserIdRef.current;
+      if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId)) {
+        return;
+      }
+      setCompaniesById((prev) => {
+        const existing = prev[companyId];
+        if (!existing) return prev;
+        if (patch.revision < existing.revision) return prev;
+        if (
+          patch.revision === existing.revision &&
+          existing.logoObjectPath === patch.logoObjectPath &&
+          existing.logoVerifiedAt === patch.logoVerifiedAt
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [companyId]: {
+            ...existing,
+            revision: patch.revision,
+            logoObjectPath: patch.logoObjectPath,
+            logoProvider: patch.logoProvider,
+            logoVerifiedAt: patch.logoVerifiedAt,
+          },
+        };
+      });
+    },
+    []
+  );
+
   const removeAssociationForJob = useCallback((jobId: string) => {
     mutationVersion.current += 1;
     perJobRequestSeqRef.current.set(jobId, (perJobRequestSeqRef.current.get(jobId) ?? 0) + 1);
@@ -692,12 +796,15 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     companiesById,
     associationsByJobId,
     companyUsageCounts,
+    logoPreferenceStatus,
+    logoPreferenceRevision,
     loading,
     loadFailed,
     hasCompleteSnapshot,
     resolveCompanyForJob,
     associateJobCompany,
     updateCompanyWebsite,
+    applyResolvedCompanyLogo,
     removeAssociationForJob,
     refetchCompanies,
   };

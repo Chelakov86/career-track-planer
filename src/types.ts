@@ -61,6 +61,12 @@ export type CompanyDomainProvenance =
 
 export type CompanyLogoMode = 'automatic' | 'uploaded' | 'generated';
 
+export type CompanyLogoProvider = 'logo_dev' | 'hunter';
+
+export type CompanyLogoPreferenceStatus = 'loading' | 'enabled' | 'disabled' | 'unreadable';
+
+export type CompanyLogoResolveOutcome = 'ready' | 'pending' | 'disabled' | 'deferred' | 'missing';
+
 export type CompanyReviewState = 'none' | 'ambiguous' | 'conflict';
 
 export type JobCompanyAssociationSource = 'automatic' | 'explicit' | 'separated';
@@ -74,10 +80,20 @@ export interface Company {
   websiteDomain?: string | null;
   domainProvenance?: CompanyDomainProvenance | null;
   logoMode: CompanyLogoMode;
+  logoProvider?: CompanyLogoProvider | null;
+  logoObjectPath?: string | null;
+  logoVerifiedAt?: string | null;
   reviewState: CompanyReviewState;
   revision: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ResolvedCompanyLogoPatch {
+  revision: number;
+  logoObjectPath: string | null;
+  logoProvider: CompanyLogoProvider | null;
+  logoVerifiedAt: string | null;
 }
 
 export interface JobCompanyAssociation {

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pencil, Trash2, Calendar, Clock, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
 import { JobApplication, Language } from '../types';
 import { TRANSLATIONS } from '../constants';
@@ -14,6 +14,8 @@ interface JobCardProps {
     companyStale?: boolean;
     companyDiscoveryEligible?: boolean;
     logoUrl?: string | null;
+    isContainerVisible?: boolean;
+    onCompanyVisibilityChange?: (instanceKey: string, companyId: string | null, isVisible: boolean) => void;
     currentTime?: Date;
     isGhost?: boolean;
     draggedItemId?: string | null;
@@ -40,6 +42,8 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     companyStale = false,
     companyDiscoveryEligible = false,
     logoUrl,
+    isContainerVisible = true,
+    onCompanyVisibilityChange,
     currentTime = new Date(),
     isGhost = false,
     draggedItemId,
@@ -56,9 +60,44 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     onTouchEnd
 }) => {
     const t = TRANSLATIONS[language];
+    const cardRef = useRef<HTMLDivElement | null>(null);
     const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
     const hasDragged = useRef(false);
     const [showInterviews, setShowInterviews] = useState(false);
+
+    useEffect(() => {
+        if (!onCompanyVisibilityChange) return;
+        const companyId = companyIdentity?.id ?? null;
+        if (isGhost || !isContainerVisible || !companyId || companyStale) {
+            onCompanyVisibilityChange(job.id, null, false);
+            return;
+        }
+
+        const element = cardRef.current;
+        if (!element || typeof IntersectionObserver === 'undefined') {
+            onCompanyVisibilityChange(job.id, companyId, true);
+            return () => {
+                onCompanyVisibilityChange(job.id, null, false);
+            };
+        }
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                const entry = entries[entries.length - 1];
+                const isActuallyVisible = Boolean(
+                    entry?.isIntersecting && element.getClientRects().length > 0
+                );
+                onCompanyVisibilityChange(job.id, isActuallyVisible ? companyId : null, isActuallyVisible);
+            },
+            { threshold: 0.01 }
+        );
+
+        observer.observe(element);
+        return () => {
+            observer.disconnect();
+            onCompanyVisibilityChange(job.id, null, false);
+        };
+    }, [isGhost, isContainerVisible, companyStale, job.id, companyIdentity?.id, onCompanyVisibilityChange]);
     const relativeUpdatedAt = formatRelativeTime(job.updatedAt, job.lastUpdated, language, currentTime);
     const exactUpdatedAt = formatUpdatedAt(job.updatedAt, job.lastUpdated, language);
     const updatedAtLabel = `${t.board.labels.lastUpdatedDetails}: ${exactUpdatedAt}`;
@@ -122,6 +161,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
 
     return (
         <div
+            ref={cardRef}
             data-company-id={companyIdentity?.id ?? undefined}
             data-company-stale={companyStale ? 'true' : undefined}
             data-company-discovery-eligible={companyDiscoveryEligible ? 'true' : 'false'}

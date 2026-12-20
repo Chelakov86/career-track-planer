@@ -78,6 +78,12 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         failCompanies: false,
         failCompaniesAtOffset: -1,
         failJobCompaniesAtOffset: -1,
+        failLogoPreference: false,
+        logoPreferenceRow: null as { user_id: string; automatic_lookup_enabled: boolean; revision: number } | null,
+        logoStorageObjects: {} as Record<string, { body: Buffer; contentType?: string }>,
+        logoStorageDelayMs: 0,
+        failLogoStoragePaths: new Set<string>(),
+        logoStorageGetPaths: [] as string[],
         failAssociateCount: 0,
         failUpdateWebsiteCount: 0,
         postJobsCount: 0,
@@ -110,6 +116,9 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     website_domain: null,
                     domain_provenance: null,
                     logo_mode: 'automatic',
+                    logo_provider: null,
+                    logo_object_path: null,
+                    logo_verified_at: null,
                     review_state: 'none',
                     revision: 1,
                     created_at: `${today}T10:00:00Z`,
@@ -154,6 +163,7 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         companyGetCounts: {
             companies: 0,
             job_companies: 0,
+            company_logo_preferences: 0,
         },
     };
 
@@ -301,6 +311,59 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             return;
         }
 
+        if (url.pathname === '/rest/v1/company_logo_preferences' && method === 'GET') {
+            state.companyGetCounts.company_logo_preferences++;
+            if (state.failLogoPreference) {
+                await route.fulfill({ status: 500, json: { message: 'Preference fetch failed' } });
+                return;
+            }
+            const accept = request.headers()['accept'] ?? '';
+            const row =
+                state.logoPreferenceRow && state.logoPreferenceRow.user_id === activeUser.id
+                    ? state.logoPreferenceRow
+                    : null;
+            if (accept.includes('application/vnd.pgrst.object+json')) {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify(row),
+                });
+                return;
+            }
+            await route.fulfill({ status: 200, json: row ? [row] : [] });
+            return;
+        }
+
+        if (url.pathname.startsWith('/storage/v1/object/company-logos/') && method === 'GET') {
+            const objectPath = decodeURIComponent(
+                url.pathname.slice('/storage/v1/object/company-logos/'.length)
+            );
+            state.logoStorageGetPaths.push(objectPath);
+            if (state.logoStorageDelayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, state.logoStorageDelayMs));
+            }
+            if (state.failLogoStoragePaths.has(objectPath)) {
+                await route.fulfill({ status: 500, json: { message: 'Storage download failed' } });
+                return;
+            }
+            const isOwnedCurrentRef = state.companies.some(
+                (company) =>
+                    company.user_id === activeUser.id &&
+                    company.logo_object_path === objectPath
+            );
+            const stored = state.logoStorageObjects[objectPath];
+            if (!isOwnedCurrentRef || !stored) {
+                await route.fulfill({ status: 404, json: { message: 'Object not found' } });
+                return;
+            }
+            await route.fulfill({
+                status: 200,
+                contentType: stored.contentType ?? 'image/webp',
+                body: stored.body,
+            });
+            return;
+        }
+
         if (url.pathname === '/rest/v1/rpc/associate_job_company' && method === 'POST') {
             const payload = (request.postDataJSON() ?? {}) as Record<string, any>;
             state.associateCalls.push(payload);
@@ -443,6 +506,9 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
                     website_domain: null,
                     domain_provenance: null,
                     logo_mode: 'automatic',
+                    logo_provider: null,
+                    logo_object_path: null,
+                    logo_verified_at: null,
                     review_state: 'none',
                     revision: 1,
                     created_at: nowIso,
