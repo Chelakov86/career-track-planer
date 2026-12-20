@@ -1,3 +1,4 @@
+import { isCompanyLogoFresh } from '../lib/companyLogoResolution';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
     X,
@@ -83,6 +84,7 @@ interface JobModalProps {
     logoUrlsByCompanyId?: Record<string, string>;
     companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
     logoPreferenceStatus?: CompanyLogoPreferenceStatus;
+    onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
     onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
     resolvedCompany?: ResolvedJobCompany | null;
 }
@@ -102,6 +104,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     logoUrlsByCompanyId = {},
     companyLogoStatesByCompanyId = {},
     logoPreferenceStatus = 'enabled',
+    onRefreshCompanyLogo,
     onSearchCompanyLogos,
     resolvedCompany = null,
 }) => {
@@ -147,6 +150,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
     const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
     const [stagedWebsiteTarget, setStagedWebsiteTarget] = useState<StagedWebsiteTarget | null>(null);
+    const [refreshStatus, setRefreshStatus] = useState<'idle' | 'pending' | 'unchanged'>('idle');
     const [searchingLogos, setSearchingLogos] = useState(false);
     const [searchResult, setSearchResult] = useState<CompanyLogoSearchResult | null>(null);
     const searchSeqRef = useRef(0);
@@ -1335,6 +1339,28 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 data-testid="company-logo-search-section"
                                 className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 p-2.5 space-y-2"
                             >
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
+                                    <span>{ci.logoCredits}{' '}
+                                        <a className="underline" href="https://www.logo.dev/" target="_blank" rel="noreferrer">Logo.dev</a>
+                                        {' · '}<a className="underline" href="https://hunter.io/api/logo" target="_blank" rel="noreferrer">Hunter</a>
+                                    </span>
+                                    {onRefreshCompanyLogo && isExistingUnchangedLink && !websiteChanged && !hasNeedsReview &&
+                                        initialCompany?.logoMode === 'automatic' && initialCompany.reviewState === 'none' &&
+                                        logoPreferenceStatus === 'enabled' && !isCompanyLogoFresh(initialCompany) && (
+                                        <button type="button" disabled={saving || refreshStatus === 'pending'}
+                                            className="rounded px-2 py-2 font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-slate-800 disabled:opacity-60"
+                                            onClick={async () => {
+                                                setRefreshStatus('pending');
+                                                const ready = await onRefreshCompanyLogo(baselineJob.id!, initialCompany.id);
+                                                setRefreshStatus(ready ? 'idle' : 'unchanged');
+                                            }}>
+                                            {refreshStatus === 'pending' ? ci.refreshingLogo : ci.refreshLogo}
+                                        </button>
+                                    )}
+                                </div>
+                                {refreshStatus === 'unchanged' && (
+                                    <p role="status" className="text-xs text-gray-600 dark:text-gray-300">{ci.refreshUnavailable}</p>
+                                )}
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="min-w-0 flex-1 text-xs text-gray-600 dark:text-gray-300">
                                         {logoPreferenceStatus !== 'enabled' ? (

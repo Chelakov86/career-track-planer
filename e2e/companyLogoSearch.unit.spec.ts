@@ -106,7 +106,8 @@ function createFakeSupabase(options: {
     },
     async rpc(fn: string, args: Record<string, any>) {
       calls.rpcs.push({ fn, args });
-      if (fn === 'reserve_company_logo_provider_call') {
+      if (fn === 'can_continue_company_logo_resolution') return { data: true, error: null };
+      if (fn === 'reserve_company_logo_provider_call' || fn === 'reserve_company_logo_followup') {
         return {
           data: [options.budgetRow ?? { allowed: true, retry_at: null, pause_reason: null }],
           error: null,
@@ -795,7 +796,7 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
         'https://api.logo.dev/v2/brands/logo?domain=spotify.com',
         'https://img.logo.dev/assets/sp2',
       ]);
-      expect(calls.rpcs.filter((r) => r.fn === 'reserve_company_logo_provider_call')).toHaveLength(2);
+      expect(calls.rpcs.filter((r) => r.fn === 'reserve_company_logo_followup')).toHaveLength(2);
       expect(calls.rpcs.find((r) => r.fn === 'commit_company_logo_resolution')?.args.p_resolved_domain_provenance).toBe(
         'provider_exact'
       );

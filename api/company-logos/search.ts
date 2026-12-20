@@ -159,7 +159,7 @@ export async function handleSearchCompanyLogos(
 
   const lookupSwitchEnabled = env.COMPANY_LOGOS_LOOKUP_ENABLED === 'true';
   const secretKey = env.LOGO_DEV_SECRET_KEY?.trim() || '';
-  if (!lookupSwitchEnabled || !secretKey) {
+  if (!lookupSwitchEnabled || env.COMPANY_LOGOS_LOGO_DEV_ENABLED === 'false' || !secretKey) {
     return res.status(200).json({
       outcome: 'disabled',
       candidates: [],
