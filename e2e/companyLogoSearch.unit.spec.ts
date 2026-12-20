@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
 import { handleSearchCompanyLogos } from '../api/company-logos/search';
-import { createSlidingWindowRateLimiter } from '../api/utils/companyLogos/auth';
+import { createSlidingWindowRateLimiter } from '../api/_utils/companyLogos/auth';
 import {
   doesDomainPlausiblyMatchEmployerName,
   evaluateAutomaticSearchResult,
@@ -10,7 +10,7 @@ import {
   extractListingRegistrableDomain,
   prepareServerExplicitSearchQuery,
   sanitizeServerCompanySearchName,
-} from '../api/utils/companyLogos/search';
+} from '../api/_utils/companyLogos/search';
 import {
   buildEditorOutgoingSearchPreview,
   prepareExplicitSearchInput,

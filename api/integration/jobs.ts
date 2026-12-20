@@ -14,7 +14,7 @@ import {
   satisfiesPatchScopes,
   validateCreateJob,
   validatePatchJob
-} from '../utils/integration.js';
+} from '../_utils/integration.js';
 
 // Token-authenticated access to one user's Job Applications for external
 // agents (e.g. Muse). The caller presents an Integration Token created in

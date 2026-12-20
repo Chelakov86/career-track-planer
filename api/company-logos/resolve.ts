@@ -8,19 +8,19 @@ import {
   validateResolvePayload,
   verifySupabaseSessionOwner,
   type RateLimiter,
-} from '../utils/companyLogos/auth.js';
+} from '../_utils/companyLogos/auth.js';
 import {
   COMPANY_LOGOS_BUCKET,
   drainCompanyLogoCleanupQueue,
   enqueueStorageCleanup,
-} from '../utils/companyLogos/cleanup.js';
-import { LogoImageError, processCompanyLogoImage } from '../utils/companyLogos/image.js';
+} from '../_utils/companyLogos/cleanup.js';
+import { LogoImageError, processCompanyLogoImage } from '../_utils/companyLogos/image.js';
 import {
   fetchLogoFromLogoDev,
   parseLocalTestFixtureOrigin,
   PROVIDER_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
-} from '../utils/companyLogos/logoDev.js';
+} from '../_utils/companyLogos/logoDev.js';
 import {
   evaluateAutomaticSearchResult,
   evaluateDomainHints,
@@ -28,7 +28,7 @@ import {
   sanitizeProviderSearchCandidates,
   sanitizeServerCompanySearchName,
   type CompanyLogoCandidate,
-} from '../utils/companyLogos/search.js';
+} from '../_utils/companyLogos/search.js';
 
 const DEFAULT_CLAIM_TTL_SECONDS = 30;
 const DEFAULT_MAX_CONCURRENT_CLAIMS = 2;

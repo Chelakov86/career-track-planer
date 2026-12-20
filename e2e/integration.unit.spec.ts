@@ -13,7 +13,7 @@ import {
   satisfiesPatchScopes,
   validateCreateJob,
   validatePatchJob
-} from '../api/utils/integration';
+} from '../api/_utils/integration';
 
 const TOKEN = `ct_live_${'a'.repeat(43)}`;
 

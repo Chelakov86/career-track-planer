@@ -7,17 +7,17 @@ import {
   validateSearchPayload,
   verifySupabaseSessionOwner,
   type RateLimiter,
-} from '../utils/companyLogos/auth.js';
+} from '../_utils/companyLogos/auth.js';
 import {
   parseLocalTestFixtureOrigin,
   PROVIDER_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
-} from '../utils/companyLogos/logoDev.js';
+} from '../_utils/companyLogos/logoDev.js';
 import {
   MAX_RAW_SEARCH_QUERY_LENGTH,
   MAX_SEARCH_CANDIDATES,
   prepareServerExplicitSearchQuery,
-} from '../utils/companyLogos/search.js';
+} from '../_utils/companyLogos/search.js';
 
 const DEFAULT_MONTHLY_CALL_LIMIT = 250;
 const DEFAULT_RATE_LIMIT_PAUSE_SECONDS = 15 * 60;

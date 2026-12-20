@@ -4,7 +4,7 @@
 
 - This is a single Vite + React + TypeScript SPA. The browser entrypoint is `src/main.tsx`; `src/App.tsx` provides auth/theme context and owns the protected routes `/`, `/timeline`, `/schedule`, `/stats`, and `/integration`.
 - `src/components/` contains UI, `src/contexts/` contains auth/theme state, `src/hooks/` contains Supabase CRUD, `src/lib/` contains client utilities, and `src/services/geminiService.ts` calls the AI API.
-- `api/` contains Vercel serverless functions, `migrations/` contains manually applied Supabase SQL, and `e2e/` contains all Playwright tests. The `@/*` TypeScript/Vite alias resolves to `src/*`.
+- `api/` contains Vercel serverless functions (keep shared non-endpoint helpers under `api/_utils/` so Vercel ignores them and does not count them toward the Hobby plan's 12-function limit), `migrations/` contains manually applied Supabase SQL, and `e2e/` contains all Playwright tests. The `@/*` TypeScript/Vite alias resolves to `src/*`.
 
 ## Setup And Verification
 

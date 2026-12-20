@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { extractMeetingLink, normalizeGoogleCalendarEvent, stripHtmlToText } from '../api/utils/googleCalendar';
+import { extractMeetingLink, normalizeGoogleCalendarEvent, stripHtmlToText } from '../api/_utils/googleCalendar';
 
 test.describe('Google Calendar normalization', () => {
   test('maps a timed event into import fields', () => {

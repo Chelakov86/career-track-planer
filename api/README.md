@@ -13,6 +13,8 @@ This directory contains Vercel serverless functions for the CareerTrack Planer a
 | `/api/company-logos/resolve` | `api/company-logos/resolve.ts` | `POST` | Same-origin Supabase-session endpoint that resolves and privately caches Logo.dev brand artwork for confirmed domains, validated hints, or exact sanitized name matches | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
 | `/api/company-logos/search` | `api/company-logos/search.ts` | `POST` | Same-origin Supabase-session endpoint for explicit user-initiated Logo.dev brand search (including unsaved drafts), returning at most 5 name/domain candidates with no third-party images | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
 
+> Shared server helpers live under `api/_utils/` (prefixed with `_` so Vercel excludes them from Serverless Function counting).
+
 ## Local Development
 
 `npm run dev` starts Vite and serves **only the frontend SPA** — requests to `/api/*` return `404` because `vite.config.ts` intentionally has no API middleware or proxy. (`npm run preview` is also frontend-only.)

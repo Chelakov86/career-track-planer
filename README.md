@@ -357,7 +357,7 @@ src/
 api/
 ├── gemini.ts         # Server-side Gemini handler
 ├── calendar/         # Google Calendar list and event handlers
-└── utils/            # Request validation and Calendar normalization
+└── _utils/           # Shared server helpers (underscore-prefixed so Vercel ignores them as endpoints)
 e2e/                  # Playwright browser, API, and utility tests
 migrations/           # Manually applied incremental SQL migrations
 docs/                 # Agent workflow, design plans, and architecture decisions
