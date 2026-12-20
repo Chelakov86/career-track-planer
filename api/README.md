@@ -10,6 +10,7 @@ This directory contains Vercel serverless functions for the CareerTrack Planer a
 | `/api/calendar/calendars` | `api/calendar/calendars.ts` | `POST` | Lists the signed-in user's Google Calendars via their Google OAuth `providerToken` | None |
 | `/api/calendar/events` | `api/calendar/events.ts` | `POST` | Fetches upcoming timed Google Calendar events (next 90 days) for importing as Interview Rounds | None |
 | `/api/integration/jobs` | `api/integration/jobs.ts` | `GET`, `POST`, `PATCH` | Integration Token-authenticated API for external agents to read, create, and update Job Applications (see root [`README.md`](../README.md#integration-api-muse)) | `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` (falls back to `VITE_SUPABASE_URL`) |
+| `/api/company-logos/resolve` | `api/company-logos/resolve.ts` | `POST` | Same-origin Supabase-session endpoint that resolves and privately caches Logo.dev brand artwork for confirmed public domains | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
 
 ## Local Development
 
@@ -17,7 +18,7 @@ This directory contains Vercel serverless functions for the CareerTrack Planer a
 
 To run the SPA and `/api/*` serverless functions together locally:
 
-1. Configure your environment variables in `.env.local` (or pull them with the Vercel CLI). Keep server-side secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) without any `VITE_` prefix so they are never exposed to the browser.
+1. Configure your environment variables in `.env.local` (or pull them with the Vercel CLI). Keep server-side secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`) without any `VITE_` prefix so they are never exposed to the browser.
 2. Run [`vercel dev`](https://vercel.com/docs/cli/dev) from the repository root and use the URL it reports (for example, `http://localhost:3000/api/gemini`).
 3. Set `VITE_SITE_URL` and your Supabase auth redirect URLs to match the URL reported by `vercel dev`.
 

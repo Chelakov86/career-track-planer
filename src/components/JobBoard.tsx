@@ -97,6 +97,8 @@ interface JobBoardProps {
   resolveCompanyForJob?: (job: JobApplication) => ResolvedJobCompany;
   companies?: Company[];
   companyUsageCounts?: Record<string, number>;
+  logoUrlsByCompanyId?: Record<string, string>;
+  onCompanyVisibilityChange?: (instanceKey: string, companyId: string | null, isVisible: boolean) => void;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
   onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
   onRefetchCompanies?: () => void | Promise<void>;
@@ -117,6 +119,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   resolveCompanyForJob,
   companies = [],
   companyUsageCounts = {},
+  logoUrlsByCompanyId = {},
+  onCompanyVisibilityChange,
   onAssociateJobCompany,
   onUpdateCompanyWebsite,
   onRefetchCompanies,
@@ -1640,6 +1644,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                 companyIdentity={resolved?.company ?? null}
                 companyStale={resolved?.isStale ?? false}
                 companyDiscoveryEligible={resolved?.discoveryEligible ?? false}
+                logoUrl={resolved?.company ? logoUrlsByCompanyId[resolved.company.id] ?? null : null}
                 currentTime={currentTime}
                 isGhost={true}
                 onEdit={openEditModal}
@@ -2395,6 +2400,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                           companyIdentity={resolved?.company ?? null}
                           companyStale={resolved?.isStale ?? false}
                           companyDiscoveryEligible={resolved?.discoveryEligible ?? false}
+                          logoUrl={resolved?.company ? logoUrlsByCompanyId[resolved.company.id] ?? null : null}
+                          isContainerVisible={!isMobile || isOpen}
+                          onCompanyVisibilityChange={onCompanyVisibilityChange}
                           currentTime={currentTime}
                           draggedItemId={draggedItemId}
                           onView={openViewModal}
