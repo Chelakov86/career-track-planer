@@ -61,6 +61,8 @@ const AppContent: React.FC = () => {
     companyUsageCounts,
     logoPreferenceStatus,
     logoPreferenceRevision,
+    setCompanyLogoPreference,
+    saveCompanyLogoMode,
     loadFailed: companiesLoadFailed,
     hasCompleteSnapshot: companiesHasCompleteSnapshot,
     resolveCompanyForJob,
@@ -136,6 +138,11 @@ const AppContent: React.FC = () => {
             <Layout
               language={language}
               setLanguage={setLanguage}
+              companyLogoSettings={{
+                status: logoPreferenceStatus,
+                onChange: setCompanyLogoPreference,
+                onRetry: refetchCompanies,
+              }}
             />
           }
         >
@@ -161,6 +168,7 @@ const AppContent: React.FC = () => {
                 onSearchCompanyLogos={searchCompanyLogos}
                 onAssociateJobCompany={associateJobCompany}
                 onUpdateCompanyWebsite={updateCompanyWebsite}
+                onSaveCompanyLogoMode={saveCompanyLogoMode}
                 onRefetchCompanies={refetchCompanies}
                 onJobDeleted={removeAssociationForJob}
                 language={language}

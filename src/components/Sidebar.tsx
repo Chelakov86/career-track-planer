@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { Calendar, Layout, Clock, BarChart2, Plug, LogOut, X, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeSelector } from './ThemeSelector';
+import { CompanyLogoSettings, type CompanyLogoSettingsProps } from './CompanyLogoSettings';
 import { TRANSLATIONS } from '../constants';
 import { Language } from '../types';
 
@@ -13,6 +14,7 @@ interface SidebarProps {
     closeMobileMenu: () => void;
     collapsed: boolean;
     toggleCollapsed: () => void;
+    companyLogoSettings: CompanyLogoSettingsProps;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -21,7 +23,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     mobileMenuOpen,
     closeMobileMenu,
     collapsed,
-    toggleCollapsed
+    toggleCollapsed,
+    companyLogoSettings,
 }) => {
     const { user, logout } = useAuth();
     const t = TRANSLATIONS[language];
@@ -126,6 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                 </div>
 
+                <CompanyLogoSettings language={language} collapsed={collapsed} {...companyLogoSettings} />
                 <div className={`flex items-center justify-between gap-2 ${collapsed ? 'md:flex-col' : ''}`}>
                     <ThemeSelector language={language} placement="top" />
                     <div className={`flex flex-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-md p-0.5 shadow-sm ${collapsed ? 'md:flex-col md:w-full md:flex-none' : ''}`}>

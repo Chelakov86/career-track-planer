@@ -1,9 +1,26 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INTEGRATION_TOKEN_PREFIX = 'ct_live_';
 const MAX_PG_INT32 = 2_147_483_647;
+
+export function createCompanyLogoServiceClient(env: NodeJS.ProcessEnv): SupabaseClient | null {
+  const url = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) return null;
+  return createClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+export function isCompanyLogoUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
+export function isCompanyLogoRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_PG_INT32;
+}
 
 export const ACCOUNT_RATE_LIMIT_WINDOW_MS = 60_000;
 export const ACCOUNT_RATE_LIMIT_MAX_REQUESTS = 30;
@@ -162,7 +179,7 @@ export function validateResolvePayload(
 
   const record = body as Record<string, unknown>;
   const companyId = typeof record.companyId === 'string' ? record.companyId.trim() : '';
-  if (!UUID_RE.test(companyId)) {
+  if (!isCompanyLogoUuid(companyId)) {
     return { ok: false, error: 'companyId must be a valid UUID' };
   }
 
@@ -170,12 +187,7 @@ export function validateResolvePayload(
   if (record.intent !== undefined && record.intent !== 'automatic' && record.intent !== 'refresh') {
     return { ok: false, error: 'Invalid resolution intent' };
   }
-  if (
-    typeof expectedRevision !== 'number' ||
-    !Number.isInteger(expectedRevision) ||
-    expectedRevision < 1 ||
-    expectedRevision > MAX_PG_INT32
-  ) {
+  if (!isCompanyLogoRevision(expectedRevision)) {
     return { ok: false, error: 'expectedRevision must be a positive 32-bit integer' };
   }
 

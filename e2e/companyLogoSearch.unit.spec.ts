@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
 import { handleSearchCompanyLogos } from '../api/company-logos/search';
+import { handleSaveCompanyLogo } from '../api/company-logos/save';
 import { createSlidingWindowRateLimiter } from '../api/_utils/companyLogos/auth';
 import {
   doesDomainPlausiblyMatchEmployerName,
@@ -78,12 +79,13 @@ async function makePngBuffer(): Promise<Buffer> {
 
 function createFakeSupabase(options: {
   authUserId?: string | null;
-  preferenceRow?: { automatic_lookup_enabled: boolean } | null;
+  preferenceRow?: { automatic_lookup_enabled: boolean; revision?: number } | null;
   preferenceError?: { message: string } | null;
   budgetRow?: { allowed: boolean; retry_at: string | null; pause_reason: string | null };
   claimRow?: Record<string, any>;
   commitRow?: Record<string, any>;
   releaseRow?: Record<string, any>;
+  releaseError?: { message: string };
 } = {}) {
   const calls: {
     rpcs: Array<{ fn: string; args: Record<string, any> }>;
@@ -162,6 +164,7 @@ function createFakeSupabase(options: {
         };
       }
       if (fn === 'release_company_logo_claim') {
+        if (options.releaseError) return { data: null, error: options.releaseError };
         return {
           data: [
             options.releaseRow ?? {
@@ -1008,5 +1011,79 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
       expect(rel?.args.p_error_code).toBe('unsafe_search_query');
       expect(rel?.args.p_count_provider_call).toBe(false);
     }
+  });
+});
+
+test.describe('#122 company logo API controls', () => {
+  test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== 'chromium', 'API checks run once'));
+
+  test('search sends zero requests when preferences fail and drops results from an older revision', async () => {
+    const env = { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY };
+    for (const scenario of ['unreadable', 'redirect', 'late_result'] as const) {
+      const preference = {
+        preferenceError: scenario === 'unreadable' ? { message: 'unavailable' } : null,
+        preferenceRow: { automatic_lookup_enabled: true, revision: 1 },
+      };
+      const { supabase, calls } = createFakeSupabase(preference);
+      let providerCalls = 0;
+      const res = createMockResponse();
+      await handleSearchCompanyLogos(createMockRequest(), res, {
+        supabase,
+        env,
+        fetchImpl: async () => {
+          providerCalls += 1;
+          preference.preferenceRow = { automatic_lookup_enabled: true, revision: 3 };
+          if (scenario === 'redirect') return new Response(null, {
+            status: 302, headers: { Location: 'https://api.logo.dev/v2/search?q=Zalando' },
+          });
+          return Response.json({ data: [{ name: 'Zalando', domain: 'zalando.de' }] });
+        },
+      });
+      expect(res.result.body).toEqual({ outcome: 'disabled', candidates: [] });
+      expect(providerCalls).toBe(scenario === 'unreadable' ? 0 : 1);
+      expect(calls.rpcs.filter(call => call.fn === 'finish_company_logo_provider_call')).toHaveLength(providerCalls);
+    }
+  });
+
+  test('resolution with an unsettled claim never returns provider candidates', async () => {
+    const { supabase } = createFakeSupabase({ releaseError: { message: 'preference read failed' } });
+    const res = createMockResponse();
+    await handleResolveCompanyLogo(createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }), res, {
+      supabase,
+      env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+      fetchImpl: async () => Response.json({ data: [
+        { name: 'Zalando', domain: 'zalando.de' }, { name: 'Zalando', domain: 'zalando.com' },
+      ] }),
+    });
+    expect(res.result.body).toEqual({ outcome: 'deferred', revision: 1 });
+  });
+
+  test('save accepts a verified owner, scopes the write and rejects stale, foreign and unauthenticated requests', async () => {
+    const requests: Record<string, unknown>[] = [];
+    const { supabase } = createFakeSupabase();
+    supabase.rpc = async (_: string, args: Record<string, unknown>) => {
+      requests.push(args);
+      if (args.p_company_id !== COMPANY_ID) return { data: null, error: { code: 'P0002' } };
+      if (args.p_expected_revision !== 1) return { data: null, error: { code: '40001' } };
+      return { data: [{ id: COMPANY_ID, logo_mode: args.p_mode, revision: 2 }], error: null };
+    };
+    const payload = { companyId: COMPANY_ID, expectedRevision: 1, mode: 'generated', userId: 'ignored' };
+    for (const [headers, body, status] of [
+      [{ authorization: '' }, payload, 401],
+      [{ authorization: 'Bearer ct_live_test' }, payload, 401],
+      [{ origin: 'https://other.invalid' }, payload, 403],
+      [{}, { ...payload, mode: 'uploaded' }, 400],
+      [{}, { ...payload, companyId: USER_A }, 404],
+      [{}, { ...payload, expectedRevision: 5 }, 409],
+      [{}, payload, 200],
+    ] as const) {
+      const res = createMockResponse();
+      await handleSaveCompanyLogo(createMockRequest({ headers, body }), res, { supabase, env: {} });
+      expect(res.result.statusCode).toBe(status);
+      expect(res.result.headers['cache-control']).toContain('no-store');
+      if (status === 200) expect(res.result.body.company).toMatchObject({ logo_mode: 'generated', revision: 2 });
+    }
+    expect(requests).toHaveLength(3);
+    expect(requests.every(args => args.p_user_id === USER_A)).toBe(true);
   });
 });

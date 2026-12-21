@@ -237,3 +237,19 @@ The verification suite uses PGlite for migration 20 and runs Chromium and Pixel 
 Tested the #121 changes on `043d235c77a9890264cba466e478ad9049e6ba1b`. Coverage includes exact retry and freshness boundaries, primary quota exhaustion with a listing hint, a longer primary retry delay when Hunter is unavailable, settlement failure after a billed request, and opt-out both before follow-up requests and before saving a late result. The browser suite verifies two-tab refresh without changes to Job Applications or Application Events and checks refresh button visibility under light and dark theme classes.
 
 Live Supabase, deployed quotas, provider coverage, production Tailwind appearance and the stability of Hunter placeholder fingerprints remain unverified. Keep Hunter disabled pending the rollout checks in the README.
+
+## Ticket #122 verification
+
+Tested the #122 changes on base revision `1f109f19357153dbb362b66693528b5e0227102b` using migration 21 in PGlite and mocked Supabase and provider responses in Chromium. The controls suite also ran with a local copy of the app’s Tailwind CDN script at `TEST_TAILWIND_PATH`.
+
+| Command | Result |
+| --- | --- |
+| `npx tsc --noEmit` | Passed |
+| `npm run build` | Passed with Vite’s large chunk warning |
+| `npx playwright test -c playwright.company-logos.config.ts --workers=2` | 49 passed, 39 skipped by project |
+| `TEST_TAILWIND_PATH=/path/to/tailwind.js npx playwright test -c playwright.company-logos.config.ts --workers=2 e2e/companyLogoControls.spec.ts` | 5 passed, 1 skipped by project |
+| `npm run test:e2e -- --project=chromium --reporter=list --max-failures=1` | Auth setup stopped because the Supabase test email and password were unavailable |
+
+Coverage includes the owner-only account setting, preference read failures, late results after opt-out, provider call counts, revision conflicts, generated icons on shared and newly linked Job Applications, and restoration of automatic mode with the confirmed website intact. The browser checks cover English and German, light and dark themes, keyboard and emulated touch, and fresh browser contexts for reload and account isolation.
+
+Live Supabase, deployed providers and physical touch devices remain unverified.

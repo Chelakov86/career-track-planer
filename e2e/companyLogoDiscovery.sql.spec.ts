@@ -97,6 +97,9 @@ async function bootstrapDatabase(): Promise<PGlite> {
   // Verify rerunnable idempotency
   await db.exec(readFileSync('migrations/add_company_logo_discovery.sql', 'utf8'));
   await db.exec(readFileSync('migrations/add_company_logo_refresh.sql', 'utf8'));
+  const controls = readFileSync('migrations/add_company_logo_controls.sql', 'utf8');
+  await db.exec(controls);
+  await db.exec(controls);
 
   return db;
 }
@@ -330,6 +333,92 @@ test('Phase 3 discovery SQL (#120): unconfirmed claim surfaces links/hints, prov
       [zalandoPayments.jobId]
     );
     expect(afterEvents.rows).toEqual(beforeEvents.rows);
+  } finally {
+    await db.close();
+  }
+});
+
+test('#122: the account switch expires old work and the Company mode preserves job history', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const { companyId, jobId } = await createJobAndCompany(db, OWNER_A, 'Stripe');
+    const { rows: [confirmed] } = await db.query<{ revision: number }>(
+      "SELECT revision FROM public.update_company_website($1, 'stripe.com', 1)", [companyId]
+    );
+    const artwork = `${OWNER_A}/${companyId}/saved.webp`;
+    await db.query(
+      "UPDATE public.companies SET logo_object_path = $2, logo_provider = 'logo_dev', logo_verified_at = now() - interval '100 days' WHERE id = $1",
+      [companyId, artwork]
+    );
+    const beforeJobs = (await db.query('SELECT * FROM public.jobs')).rows;
+    const beforeEvents = (await db.query('SELECT * FROM public.application_events')).rows;
+    const claim = async (revision: number) => (await db.query<{ outcome: string; claim_token: string }>(
+      'SELECT outcome, claim_token FROM public.claim_company_logo_resolution($1, $2, $3)', [OWNER_A, companyId, revision]
+    )).rows[0];
+    const { claim_token: oldToken } = await claim(confirmed.revision);
+    expect(oldToken).toBeTruthy();
+
+    await db.exec('SET ROLE authenticated');
+    await expect(db.query('SELECT * FROM public.set_company_logo_preference($1, false, 0)', [OWNER_B]))
+      .rejects.toMatchObject({ code: '42501' });
+    const preference = (enabled: boolean, revision: number) => db.query(
+      'SELECT * FROM public.set_company_logo_preference($1, $2, $3)', [OWNER_A, enabled, revision]
+    );
+    expect((await preference(false, 0)).rows).toEqual([{ automatic_lookup_enabled: false, revision: 1 }]);
+    await expect(preference(true, 0)).rejects.toMatchObject({ code: '40001' });
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [OWNER_B]);
+    expect((await db.query('SELECT * FROM public.company_logo_preferences')).rows).toHaveLength(0);
+    await expect(db.query("SELECT public.save_company_logo_mode($1,$2,$3,'generated')",
+      [OWNER_A, companyId, confirmed.revision])).rejects.toMatchObject({ code: '42501' });
+    await db.exec('RESET ROLE');
+    expect((await claim(confirmed.revision)).outcome).toBe('disabled');
+    expect((await db.query<{ logo_object_path: string }>('SELECT logo_object_path FROM public.companies WHERE id = $1', [companyId])).rows[0].logo_object_path)
+      .toBe(artwork);
+
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [OWNER_A]);
+    expect((await preference(true, 1)).rows).toEqual([{ automatic_lookup_enabled: true, revision: 2 }]);
+    const lateCommit = await db.query(
+      "SELECT committed FROM public.commit_company_logo_resolution($1,$2,$3,$4,'stripe.com','logo_dev',NULL,'late',now())",
+      [OWNER_A, companyId, confirmed.revision, oldToken]
+    );
+    expect(lateCommit.rows).toEqual([{ committed: false }]);
+
+    await expect(db.query("SELECT public.save_company_logo_mode($1,$2,$3,'generated')",
+      [OWNER_B, companyId, confirmed.revision])).rejects.toMatchObject({ code: 'P0002' });
+    await expect(db.query("SELECT public.save_company_logo_mode($1,$2,$3,'generated',$4,2)",
+      [OWNER_A, companyId, confirmed.revision, jobId])).rejects.toMatchObject({ code: '40001' });
+    const pending = await claim(confirmed.revision);
+    expect(pending.claim_token).toBeTruthy();
+    const saveMode = (mode: string, revision: number) => db.query<{ revision: number }>(
+      'SELECT logo_mode, website_domain, logo_object_path, revision FROM public.save_company_logo_mode($1,$2,$3,$4,$5,1)',
+      [OWNER_A, companyId, revision, mode, jobId]
+    );
+    const generated = (await saveMode('generated', confirmed.revision)).rows[0];
+    expect(generated).toMatchObject({ logo_mode: 'generated', website_domain: 'stripe.com', logo_object_path: null });
+    expect((await db.query(
+      "SELECT committed FROM public.commit_company_logo_resolution($1,$2,$3,$4,'stripe.com','logo_dev',NULL,'late',now())",
+      [OWNER_A, companyId, confirmed.revision, pending.claim_token]
+    )).rows).toEqual([{ committed: false }]);
+    await expect(saveMode('automatic', confirmed.revision)).rejects.toMatchObject({ code: '40001' });
+    expect((await claim(generated.revision)).outcome).toBe('disabled');
+    expect((await db.query('SELECT object_path FROM public.company_logo_storage_cleanup_queue')).rows)
+      .toContainEqual({ object_path: artwork });
+    expect((await db.query('SELECT * FROM public.jobs')).rows).toEqual(beforeJobs);
+    expect((await db.query('SELECT * FROM public.application_events')).rows).toEqual(beforeEvents);
+
+    const newLink = await createJobAndCompany(db, OWNER_A, 'Stripe');
+    expect(newLink.companyId).toBe(companyId);
+    expect((await claim(newLink.revision)).outcome).toBe('disabled');
+    const { rows: [changedWebsite] } = await db.query<{ revision: number }>(
+      "SELECT logo_mode, revision FROM public.update_company_website($1, 'stripe.de', $2)", [companyId, generated.revision]
+    );
+    expect(changedWebsite).toMatchObject({ logo_mode: 'generated' });
+    const restored = (await saveMode('automatic', changedWebsite.revision)).rows[0];
+    expect(restored).toMatchObject({ logo_mode: 'automatic', website_domain: 'stripe.de' });
+    expect((await claim(restored.revision)).claim_token).toBeTruthy();
+    await db.query("UPDATE public.jobs SET company = 'Different employer' WHERE id = $1", [jobId]);
+    await expect(saveMode('generated', restored.revision)).rejects.toMatchObject({ code: '40001' });
   } finally {
     await db.close();
   }

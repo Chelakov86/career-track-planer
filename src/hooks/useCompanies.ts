@@ -21,6 +21,7 @@ import {
   JobCompanyAssociationSource,
   ResolvedCompanyLogoPatch,
   ResolvedJobCompany,
+  SaveCompanyLogoModeParams,
   UpdateCompanyWebsiteParams,
   User,
 } from '../types';
@@ -174,6 +175,9 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   >({});
   const [logoPreferenceStatus, setLogoPreferenceStatus] = useState<CompanyLogoPreferenceStatus>('loading');
   const [logoPreferenceRevision, setLogoPreferenceRevision] = useState<number | null>(null);
+  const [preferenceSavingOwner, setPreferenceSavingOwner] = useState<string | null>(null);
+  const preferenceWrite = useRef<string | null>(null);
+  const controlsChannel = useRef<BroadcastChannel | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [hasCompleteSnapshot, setHasCompleteSnapshot] = useState(false);
@@ -253,10 +257,10 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
                 return { status: 'enabled', revision: 0 };
               }
 
-              return {
-                status: row.automatic_lookup_enabled ? 'enabled' : 'disabled',
-                revision: typeof row.revision === 'number' ? row.revision : 1,
-              };
+              if (typeof row.automatic_lookup_enabled !== 'boolean' || !Number.isInteger(row.revision)) {
+                return { status: 'unreadable', revision: null };
+              }
+              return { status: row.automatic_lookup_enabled ? 'enabled' : 'disabled', revision: row.revision };
             } catch {
               return { status: 'unreadable', revision: null };
             }
@@ -374,6 +378,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         setLoadFailed(true);
         setHasCompleteSnapshot(false);
         setCompleteSnapshotOwnerId(null);
+        setStateOwnerId(targetUserId);
         setLogoPreferenceStatus('unreadable');
         setLogoPreferenceRevision(null);
       } else {
@@ -458,6 +463,90 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       await fetchCompanies(userId, { force: true, silent: true });
     }
   }, [userId, fetchCompanies]);
+
+  useEffect(() => {
+    if (!userId || typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel('career_track_company_controls');
+    } catch {
+      return;
+    }
+    controlsChannel.current = channel;
+    channel.onmessage = ({ data }) => {
+      if (data?.userId !== userId || activeUserIdRef.current !== userId) return;
+      if (data.type === 'preference') setLogoPreferenceStatus('loading');
+      void refetchCompanies();
+    };
+    return () => {
+      controlsChannel.current = null;
+      channel.close();
+    };
+  }, [refetchCompanies, userId]);
+
+  const setCompanyLogoPreference = async (enabled: boolean) => {
+    if (!userId || stateOwnerId !== userId || logoPreferenceRevision === null ||
+        activeUserIdRef.current !== userId || preferenceWrite.current === userId) return false;
+    preferenceWrite.current = userId;
+    setPreferenceSavingOwner(userId);
+    try {
+      const { error } = await supabase.rpc('set_company_logo_preference', {
+        p_expected_user_id: userId,
+        p_enabled: enabled,
+        p_expected_revision: logoPreferenceRevision,
+      });
+      if (activeUserIdRef.current !== userId) return false;
+      if (!error) {
+        mutationVersion.current += 1;
+        controlsChannel.current?.postMessage({ userId, type: 'preference' });
+      }
+      return !error;
+    } catch {
+      return false;
+    } finally {
+      if (activeUserIdRef.current === userId) {
+        await refetchCompanies();
+      }
+      if (preferenceWrite.current === userId) preferenceWrite.current = null;
+      setPreferenceSavingOwner(owner => owner === userId ? null : owner);
+    }
+  };
+
+  const saveCompanyLogoMode = useCallback(async (params: SaveCompanyLogoModeParams) => {
+    const ownerId = activeUserIdRef.current;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!ownerId || params.expectedOwnerId !== ownerId || session?.user.id !== ownerId ||
+        activeUserIdRef.current !== ownerId) {
+      throw new Error('User is not authenticated');
+    }
+    const { companyId, mode, expectedRevision, jobId, expectedAssociationRevision } = params;
+    const response = await fetch('/api/company-logos/save', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ companyId, mode, expectedRevision, jobId, expectedAssociationRevision }),
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.company?.id !== companyId || payload.company.user_id !== ownerId) {
+      throw new Error(payload.code ?? 'company_logo_mode_save_failed');
+    }
+    if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+      const company = mapDbCompany(payload.company);
+      mutationVersion.current += 1;
+      setCompaniesById(prev => {
+        if (prev[company.id]?.revision > company.revision) return prev;
+        const next = { ...prev, [company.id]: company };
+        companiesByIdRef.current = next;
+        return next;
+      });
+      setCompanyLogoStatesByCompanyId(prev => {
+        const next = { ...prev };
+        delete next[company.id];
+        return next;
+      });
+      controlsChannel.current?.postMessage({ userId: ownerId, type: 'mode' });
+    }
+  }, []);
 
   const runAssociation = useCallback(
     async (
@@ -786,13 +875,13 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         return;
       }
       const currentExisting = companiesByIdRef.current[companyId];
-      if (!currentExisting || patch.revision < currentExisting.revision) {
+      if (!currentExisting || currentExisting.logoMode !== 'automatic' || patch.revision < currentExisting.revision) {
         return;
       }
       mutationVersion.current += 1;
       setCompaniesById((prev) => {
         const existing = prev[companyId];
-        if (!existing) return prev;
+        if (!existing || existing.logoMode !== 'automatic') return prev;
         if (patch.revision < existing.revision) return prev;
         if (
           patch.revision === existing.revision &&
@@ -839,7 +928,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         return;
       }
       const currentExisting = companiesByIdRef.current[companyId];
-      if (!currentExisting) {
+      if (!currentExisting || currentExisting.logoMode !== 'automatic') {
         return;
       }
       if (typeof revision === 'number' && revision < currentExisting.revision) {
@@ -863,7 +952,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       if (state.outcome === 'ambiguous') {
         setCompaniesById((prev) => {
           const existing = prev[companyId];
-          if (!existing) return prev;
+          if (!existing || existing.logoMode !== 'automatic') return prev;
           if (typeof revision === 'number' && revision < existing.revision) return prev;
           if (existing.websiteDomain && isConfirmedDomainProvenance(existing.domainProvenance)) {
             return prev;
@@ -937,8 +1026,11 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     associationsByJobId,
     companyLogoStatesByCompanyId,
     companyUsageCounts,
-    logoPreferenceStatus,
-    logoPreferenceRevision,
+    logoPreferenceStatus: stateOwnerId !== userId || (userId && preferenceSavingOwner === userId)
+      ? 'loading' as const : logoPreferenceStatus,
+    logoPreferenceRevision: stateOwnerId === userId ? logoPreferenceRevision : null,
+    setCompanyLogoPreference,
+    saveCompanyLogoMode,
     loading,
     loadFailed,
     hasCompleteSnapshot,

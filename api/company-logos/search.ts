@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  createCompanyLogoServiceClient,
   createSlidingWindowRateLimiter,
   isSameOriginRequest,
   setNoStoreHeaders,
@@ -42,15 +43,6 @@ export interface SearchCompanyLogosDependencies {
   rateLimiter?: RateLimiter;
   now?: () => Date;
   providerTimeoutMs?: number;
-}
-
-function createServiceClient(env: NodeJS.ProcessEnv): SupabaseClient | null {
-  const url = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) return null;
-  return createClient(url, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
 }
 
 function startOfNextUtcMonth(now: Date): Date {
@@ -96,7 +88,7 @@ export async function handleSearchCompanyLogos(
     return res.status(403).json({ code: 'forbidden_origin', error: 'Cross-origin request rejected' });
   }
 
-  const supabase = deps.supabase ?? createServiceClient(env);
+  const supabase = deps.supabase ?? createCompanyLogoServiceClient(env);
   if (!supabase) {
     console.error('company_logo_search_misconfigured');
     return res.status(500).json({ code: 'server_configuration_error', error: 'Service unavailable' });
@@ -136,26 +128,24 @@ export async function handleSearchCompanyLogos(
   }
 
   // Always check the owner's lookup preference on the server (fail closed on read error).
-  const { data: prefRow, error: prefError } = await supabase
-    .from('company_logo_preferences')
-    .select('automatic_lookup_enabled')
-    .eq('user_id', auth.userId)
-    .maybeSingle();
-
-  if (prefError) {
-    console.error('company_logo_search_preference_read_failed');
-    return res.status(200).json({
-      outcome: 'disabled',
-      candidates: [],
-    });
-  }
-
-  if (prefRow && prefRow.automatic_lookup_enabled === false) {
-    return res.status(200).json({
-      outcome: 'disabled',
-      candidates: [],
-    });
-  }
+  const readEnabledRevision = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('company_logo_preferences')
+        .select('automatic_lookup_enabled, revision')
+        .eq('user_id', auth.userId)
+        .maybeSingle();
+      if (error) return null;
+      if (!data) return 0;
+      return data.automatic_lookup_enabled === true && Number.isInteger(data.revision)
+        ? data.revision as number : null;
+    } catch {
+      return null;
+    }
+  };
+  const disabled = () => res.status(200).json({ outcome: 'disabled', candidates: [] });
+  const preferenceRevision = await readEnabledRevision();
+  if (preferenceRevision === null) return disabled();
 
   const lookupSwitchEnabled = env.COMPANY_LOGOS_LOOKUP_ENABLED === 'true';
   const secretKey = env.LOGO_DEV_SECRET_KEY?.trim() || '';
@@ -211,6 +201,18 @@ export async function handleSearchCompanyLogos(
     }
   };
 
+  let blockedByPreference = false;
+  let providerStarted = false;
+  const guardedFetch: typeof fetch = async (url, init) => {
+    if (await readEnabledRevision() !== preferenceRevision) {
+      blockedByPreference = true;
+      throw new Error('company logo preference changed');
+    }
+    init?.signal?.throwIfAborted();
+    providerStarted = true;
+    return fetchImpl(url, init);
+  };
+
   try {
     const searchResult = await searchBrandsFromLogoDev({
       query: prepared.query,
@@ -218,9 +220,14 @@ export async function handleSearchCompanyLogos(
       limit: MAX_SEARCH_CANDIDATES,
       timeoutMs,
       fixtureOrigin,
-      fetchImpl,
+      fetchImpl: guardedFetch,
       nowMs: nowDate.getTime(),
     });
+
+    if (blockedByPreference) {
+      await finishBudgetCall({ countProviderCall: providerStarted });
+      return disabled();
+    }
 
     if (searchResult.kind === 'rate_limited') {
       const pauseSeconds = searchResult.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_PAUSE_SECONDS;
@@ -265,6 +272,9 @@ export async function handleSearchCompanyLogos(
     const candidates = searchResult.candidates
       .slice(0, MAX_SEARCH_CANDIDATES)
       .map((candidate) => ({ name: candidate.name, domain: candidate.domain }));
+
+    await finishBudgetCall({ countProviderCall: true });
+    if (await readEnabledRevision() !== preferenceRevision) return disabled();
 
     if (candidates.length === 0) {
       return res.status(200).json({
