@@ -124,8 +124,9 @@ Run pending SQL files manually in the Supabase Dashboard SQL Editor. The filenam
 20. [`add_company_logo_refresh.sql`](migrations/add_company_logo_refresh.sql)
 21. [`add_company_logo_controls.sql`](migrations/add_company_logo_controls.sql)
 22. [`add_company_logo_upload.sql`](migrations/add_company_logo_upload.sql)
+23. [`add_company_logo_forget.sql`](migrations/add_company_logo_forget.sql)
 
-Check what has already been applied before running a file: some earlier migrations are not safe to rerun (rerun company migrations 15–22 in order because later files replace earlier functions). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`).
+Check what has already been applied before running a file: some earlier migrations are not safe to rerun (rerun company migrations 15–23 in order because later files replace earlier functions). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`). Migration 23 enables removal of unused Companies from the sidebar logo settings. The existing queue retries failed Storage deletions during subsequent server-side logo operations.
 
 Analytics counts status transitions from the event log, so moving an application back and applying again records another application event. Existing applications receive best-effort backfilled events when the event-log migration runs. Interview counts use Interview Round dates; the timeline still derives milestones from application fields and rounds. See the [event-log decision](docs/adr/0001-application-event-log.md) for details.
 

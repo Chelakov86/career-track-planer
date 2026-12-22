@@ -761,6 +761,17 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
             return;
         }
 
+        if (url.pathname === '/rest/v1/rpc/list_unused_companies' && method === 'POST') {
+            const linkedIds = new Set(state.jobCompanies.filter(link => link.user_id === activeUser.id)
+                .map(link => link.company_id));
+            const unused = state.companies
+                .filter(company => company.user_id === activeUser.id && !linkedIds.has(company.id))
+                .sort((a, b) => a.id.localeCompare(b.id))
+                .map(({ id, display_name, revision }) => ({ id, display_name, revision }));
+            await respond(unused);
+            return;
+        }
+
         if (url.pathname === '/rest/v1/rpc/list_company_logo_states' && method === 'POST') {
             await route.fulfill({
                 contentType: 'application/json',

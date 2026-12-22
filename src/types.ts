@@ -100,6 +100,9 @@ export type JobCompanyAssociationSource = 'automatic' | 'explicit' | 'separated'
 
 export type AssociateJobCompanyMode = 'automatic' | 'select' | 'separate';
 
+export type UnusedCompany = Pick<Company, 'id' | 'displayName' | 'revision'>;
+export type ForgetCompanyResult = 'forgotten' | 'changed' | 'error';
+
 export interface Company {
   id: string;
   displayName: string;
