@@ -253,3 +253,22 @@ Tested the #122 changes on base revision `1f109f19357153dbb362b66693528b5e022710
 Coverage includes the owner-only account setting, preference read failures, late results after opt-out, provider call counts, revision conflicts, generated icons on shared and newly linked Job Applications, and restoration of automatic mode with the confirmed website intact. The browser checks cover English and German, light and dark themes, keyboard and emulated touch, and fresh browser contexts for reload and account isolation.
 
 Live Supabase, deployed providers and physical touch devices remain unverified.
+
+## Ticket #123 verification
+
+Tested the #123 changes on base revision `778425235b941a2e93285b63c334faea51027c0c` using migration 22 (`migrations/add_company_logo_upload.sql`) in PGlite, unit tests against `POST /api/company-logos/save`, and Chromium + Pixel 5 browser checks against mocked Supabase and Storage responses.
+
+| Command | Result |
+| --- | --- |
+| `npx tsc --noEmit` | Passed |
+| `npm run build` | Passed with Vite’s large chunk warning |
+| `npx playwright test -c playwright.company-logos.config.ts --workers=2 --reporter=list` | 57 passed, 43 skipped by project |
+
+Coverage maps to parent scenarios A3, A4, A7, A8, and A9:
+- **A3 & A8 (Upload, paste, validation, sharing, and restore):** Upload (PNG/JPEG/WebP), explicit Paste button, scoped Ctrl/⌘+V paste inside the logo control (with non-logo fields unaffected), clipboard permission denial falling back cleanly to upload, unsaved-changes guard + cancel revoking local `blob:` preview URLs, server-side 413 (> 2 MiB and > 4 MP), 415 (SVG/HTML/GIF/APNG/animated WebP), and 400 (corrupt/empty/multi-file) rejection, metadata stripping, transparency and aspect-ratio preservation into static WebP ≤ 256 × 256, sharing across current and future linked applications, and restoring automatic mode with confirmed website preserved.
+- **A4 (Sequencing & inline logo-only retry):** Saving changed job fields first before uploading against the persisted job ID, preserving both the saved Job Application and the last good image on upload failure, inline logo-only retry without duplicate jobs or creation Application Events, and verifying logo-only edits never touch `public.jobs` or `public.application_events`.
+- **A7 (Races & cleanup):** Stale company and association revision conflicts (409), late automatic refresh rejection after upload, and Storage cleanup queue enqueue + drain for both replaced objects and rejected staged uploads.
+- **A9 (Privacy & isolation):** Uploading with `COMPANY_LOGOS_LOOKUP_ENABLED=false` and `automatic_lookup_enabled=false` with zero external provider calls, cross-device private reads in a fresh browser context, and cross-account denial at both the upload endpoint (404 without Storage writes) and private Storage RLS.
+- UI checked in German and English, light and dark themes, desktop Chromium and Pixel 5 mobile viewports.
+
+Unverified: live Supabase Storage/SQL execution, live Vercel runtime deployment with `SUPABASE_SERVICE_ROLE_KEY`, production Tailwind CDN rendering, and physical-device OS clipboard/touch behavior.

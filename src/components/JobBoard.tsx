@@ -13,6 +13,7 @@ import {
   ResolvedJobCompany,
   SaveCompanyLogoModeParams,
   UpdateCompanyWebsiteParams,
+  UploadCompanyLogoParams,
 } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
@@ -111,6 +112,7 @@ interface JobBoardProps {
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
   onUpdateCompanyWebsite?: (params: UpdateCompanyWebsiteParams) => Promise<Company>;
   onSaveCompanyLogoMode?: (params: SaveCompanyLogoModeParams) => Promise<void>;
+  onUploadCompanyLogo?: (params: UploadCompanyLogoParams) => Promise<Company>;
   onRefetchCompanies?: () => void | Promise<void>;
   onJobDeleted?: (jobId: string) => void;
   language: Language;
@@ -138,6 +140,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   onAssociateJobCompany,
   onUpdateCompanyWebsite,
   onSaveCompanyLogoMode,
+  onUploadCompanyLogo,
   onRefetchCompanies,
   onJobDeleted,
   language,
@@ -631,7 +634,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       let currentCompanyProvenance = currentResolved?.company?.domainProvenance ?? null;
       let assocResult: AssociateJobCompanyResult | null = null;
       const logoChange = identity.logoModeChange;
+      const logoUpload = identity.logoUpload;
       let updatedWebsiteCompany: Company | undefined;
+      let uploadStepReached = false;
 
       try {
         if (logoChange && identity.expectedCompanyRevision !== logoChange.revision) {
@@ -640,7 +645,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         if (needsAssociationCall && onAssociateJobCompany) {
           const shouldGuardSelectCompanyRevision =
             identity.mode === 'select' &&
-            (identity.websiteChanged || Boolean(logoChange) || Boolean(identity.expectedCompanyWasConflict));
+            (identity.websiteChanged ||
+              Boolean(logoChange) ||
+              Boolean(logoUpload) ||
+              Boolean(identity.expectedCompanyWasConflict));
           assocResult = await onAssociateJobCompany({
             jobId: job.id,
             expectedCompanyName: job.company,
@@ -790,7 +798,86 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           }
         }
 
-        if (logoChange && onSaveCompanyLogoMode) {
+        if (logoUpload && onUploadCompanyLogo) {
+          uploadStepReached = true;
+          const completedAssociation = assocResult
+            ? { company: updatedWebsiteCompany ?? assocResult.company, association: assocResult.association }
+            : undefined;
+          const association = assocResult?.association ?? currentResolved?.association ?? null;
+          const liveCompanyId = assocResult
+            ? assocResult.company.id
+            : (currentResolved?.company?.id ?? null);
+
+          if (
+            identity.mode === 'separate' &&
+            assocResult &&
+            (!assocResult.createdCompany ||
+              (previousCompanyId !== null && assocResult.company.id === previousCompanyId))
+          ) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              updatedWebsiteCompany,
+              completedAssociation,
+              logoUploadFailed: false,
+              errorMessage: t.modal.companyIdentity.conflictError,
+            };
+          }
+
+          const returnedNeedsReview = Boolean(
+            assocResult
+              ? assocResult.association.needsReview || assocResult.company.reviewState === 'conflict'
+              : identity.mode !== 'select' &&
+                (currentResolved?.association?.needsReview || currentResolved?.company?.reviewState === 'conflict')
+          );
+
+          if (returnedNeedsReview) {
+            await onRefetchCompanies?.();
+            return {
+              keepOpen: true,
+              savedJob: job,
+              resetStagedRevision: true,
+              updatedWebsiteCompany,
+              completedAssociation,
+              logoUploadFailed: false,
+              errorMessage: t.modal.companyIdentity.reviewRequiredBeforeLogo,
+            };
+          }
+
+          const expectedUploadCompanyId = logoUpload.companyId;
+          const expectedUploadAssocRev = logoUpload.associationRevision;
+          const concurrentUploadConflict = Boolean(
+            !association ||
+            !targetCompanyId ||
+            targetCompanyRevision === null ||
+            association.companyId !== targetCompanyId ||
+            (identity.mode !== 'separate' &&
+              !assocResult &&
+              ((expectedUploadCompanyId && liveCompanyId !== expectedUploadCompanyId) ||
+                (expectedUploadAssocRev != null && association.revision !== expectedUploadAssocRev)))
+          );
+
+          if (concurrentUploadConflict) {
+            throw new Error('association_revision_conflict');
+          }
+
+          const uploadExpectedRevision =
+            !assocResult && !updatedWebsiteCompany && logoUpload.revision != null
+              ? logoUpload.revision
+              : targetCompanyRevision!;
+
+          await onUploadCompanyLogo({
+            companyId: targetCompanyId!,
+            file: logoUpload.file,
+            expectedRevision: uploadExpectedRevision,
+            jobId: job.id,
+            expectedAssociationRevision: association!.revision,
+            expectedOwnerId: ownerId,
+          });
+          if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+        } else if (logoChange && onSaveCompanyLogoMode) {
           const association = assocResult?.association ?? currentResolved?.association;
           if (!association || association.companyId !== logoChange.companyId ||
               targetCompanyId !== logoChange.companyId ||
@@ -814,23 +901,69 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return;
       } catch (error) {
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
+        const ci = t.modal.companyIdentity;
+        const errorCode =
+          typeof (error as { code?: unknown })?.code === 'string'
+            ? ((error as { code: string }).code)
+            : error instanceof Error
+              ? error.message
+              : '';
         const isConflict = isCompanyRevisionConflict(error);
-        if (isConflict) {
+        const isReviewRequired = errorCode === 'company_review_required';
+        if (isConflict || isReviewRequired) {
           await onRefetchCompanies?.();
+        }
+        const isNonRetryableUploadError =
+          isReviewRequired ||
+          errorCode === 'image_too_large' ||
+          errorCode === 'dimensions_exceeded' ||
+          errorCode === 'unsupported_format' ||
+          errorCode === 'animated_image_not_allowed' ||
+          errorCode === 'empty_image' ||
+          errorCode === 'invalid_image';
+        let errorMessage: string;
+        if (isReviewRequired) {
+          errorMessage = ci.reviewRequiredBeforeLogo;
+        } else if (isConflict) {
+          errorMessage = ci.conflictError;
+        } else if (uploadStepReached) {
+          switch (errorCode) {
+            case 'image_too_large':
+              errorMessage = ci.uploadTooLarge;
+              break;
+            case 'dimensions_exceeded':
+              errorMessage = ci.uploadDimensionsExceeded;
+              break;
+            case 'unsupported_format':
+              errorMessage = ci.uploadUnsupportedFormat;
+              break;
+            case 'animated_image_not_allowed':
+              errorMessage = ci.uploadAnimatedNotAllowed;
+              break;
+            case 'empty_image':
+            case 'invalid_image':
+              errorMessage = ci.uploadInvalidImage;
+              break;
+            case 'rate_limited':
+              errorMessage = ci.uploadRateLimited;
+              break;
+            default:
+              errorMessage = isIdentityOnly ? ci.uploadFailed : ci.uploadFailedJobSaved;
+              break;
+          }
+        } else {
+          errorMessage = isIdentityOnly ? ci.saveIdentityOnlyError : ci.saveIdentityError;
         }
         return {
           keepOpen: true,
           savedJob: job,
-          resetStagedRevision: isConflict,
+          resetStagedRevision: isConflict || isReviewRequired,
           updatedWebsiteCompany,
+          logoUploadFailed: Boolean(uploadStepReached && !isNonRetryableUploadError),
           completedAssociation: assocResult
             ? { company: updatedWebsiteCompany ?? assocResult.company, association: assocResult.association }
             : undefined,
-          errorMessage: isConflict
-            ? t.modal.companyIdentity.conflictError
-            : isIdentityOnly
-              ? t.modal.companyIdentity.saveIdentityOnlyError
-              : t.modal.companyIdentity.saveIdentityError,
+          errorMessage,
         };
       }
     },
@@ -839,6 +972,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       onAssociateJobCompany,
       onUpdateCompanyWebsite,
       onSaveCompanyLogoMode,
+      onUploadCompanyLogo,
       onRefetchCompanies,
       clearPendingAssociationRetry,
       t,
@@ -920,8 +1054,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
         const hasExplicitIdentityStep = Boolean(
           identity &&
-            (identity.mode !== 'automatic' ||
+            (identity.companyIdentityDirty ||
+              identity.mode !== 'automatic' ||
               identity.websiteChanged ||
+              Boolean(identity.logoUpload) ||
               Boolean(identity.matchingDomainHint))
         );
         if (hasExplicitIdentityStep && identity) {
@@ -1954,6 +2090,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           onRefreshCompanyLogo={onRefreshCompanyLogo}
           onSearchCompanyLogos={onSearchCompanyLogos}
           allowLogoModeChanges={Boolean(onSaveCompanyLogoMode)}
+          allowLogoUpload={Boolean(onUploadCompanyLogo)}
           resolvedCompany={
             formData.id
               ? resolveCompanyForJob?.(
