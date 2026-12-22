@@ -116,6 +116,17 @@ BEGIN
     RETURN;
   END IF;
 
+  IF v_company.review_state = 'conflict' THEN
+    INSERT INTO public.company_logo_storage_cleanup_queue (
+      bucket_id, object_path, user_id, company_id
+    )
+    VALUES ('company-logos', p_staged_object_path, p_user_id, p_company_id)
+    ON CONFLICT (object_path) DO NOTHING;
+
+    RETURN QUERY SELECT FALSE, 'company_review_required'::TEXT, to_jsonb(v_company);
+    RETURN;
+  END IF;
+
   IF p_job_id IS NOT NULL THEN
     PERFORM 1
     FROM public.job_companies AS jc

@@ -105,7 +105,7 @@ export async function handleSaveCompanyLogo(
     // in Storage. The transactional RPC re-verifies all guards under locks.
     const { data: existingCompany, error: lookupError } = await supabase
       .from('companies')
-      .select('id, revision')
+      .select('id, revision, review_state')
       .eq('id', companyId)
       .eq('user_id', auth.userId)
       .maybeSingle();
@@ -119,6 +119,9 @@ export async function handleSaveCompanyLogo(
     }
     if (existingCompany.revision !== expectedRevision) {
       return res.status(409).json({ code: 'company_revision_conflict' });
+    }
+    if (existingCompany.review_state === 'conflict') {
+      return res.status(409).json({ code: 'company_review_required' });
     }
 
     if (jobId !== null && expectedAssociationRevision !== null) {
@@ -195,7 +198,9 @@ export async function handleSaveCompanyLogo(
       const conflictCode =
         commitRow.error_code === 'association_revision_conflict'
           ? 'association_revision_conflict'
-          : 'company_revision_conflict';
+          : commitRow.error_code === 'company_review_required'
+            ? 'company_review_required'
+            : 'company_revision_conflict';
       return res.status(409).json({ code: conflictCode });
     }
 

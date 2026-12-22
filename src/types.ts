@@ -200,6 +200,7 @@ export type CompanyLogoUploadErrorCode =
   | 'invalid_image'
   | 'company_revision_conflict'
   | 'association_revision_conflict'
+  | 'company_review_required'
   | 'company_not_found'
   | 'rate_limited'
   | 'storage_upload_failed'

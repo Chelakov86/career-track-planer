@@ -228,6 +228,18 @@ test('#123: atomic upload commit, owner/revision/link guards, late-refresh rejec
     expect((await db.query(`SELECT object_path FROM public.company_logo_storage_cleanup_queue`)).rows)
       .toContainEqual({ object_path: staleAssocStaged });
 
+    // 5b. Company in review_state = 'conflict' rejects upload (even without p_job_id) and enqueues staged object.
+    await db.query(`UPDATE public.companies SET review_state = 'conflict' WHERE id = $1`, [first.companyId]);
+    const conflictStateStaged = `${OWNER_A}/${first.companyId}/00000000-0000-4000-8000-000000000105.webp`;
+    const { rows: [conflictStateRes] } = await db.query<{ committed: boolean; error_code: string }>(
+      `SELECT committed, error_code FROM public.save_company_logo_upload($1, $2, $3, $4)`,
+      [OWNER_A, first.companyId, confirmed.revision, conflictStateStaged]
+    );
+    expect(conflictStateRes).toEqual({ committed: false, error_code: 'company_review_required' });
+    expect((await db.query(`SELECT object_path FROM public.company_logo_storage_cleanup_queue`)).rows)
+      .toContainEqual({ object_path: conflictStateStaged });
+    await db.query(`UPDATE public.companies SET review_state = 'none' WHERE id = $1`, [first.companyId]);
+
     // 6. Opt out of external lookups -> upload is STILL allowed and succeeds atomically.
     await db.query(
       `INSERT INTO public.company_logo_preferences (user_id, automatic_lookup_enabled, revision)

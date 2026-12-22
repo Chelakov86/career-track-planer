@@ -51,7 +51,14 @@ async function readBoundedRawBody(
   }
 
   // Support pre-buffered bodies (e.g. unit tests or custom middleware).
-  const rawBody = (req as { body?: unknown }).body;
+  // Under @vercel/node, req.body is a lazy getter that parses Content-Type and
+  // throws TypeError when header parameters are malformed.
+  let rawBody: unknown;
+  try {
+    rawBody = (req as { body?: unknown }).body;
+  } catch {
+    return { ok: false, status: 400, code: 'invalid_request' };
+  }
   if (Buffer.isBuffer(rawBody)) {
     if (rawBody.length > maxBytes) {
       return { ok: false, status: 413, code: 'image_too_large' };
@@ -82,7 +89,7 @@ async function readBoundedRawBody(
       resolve(result);
     };
 
-    const stream = req as unknown as NodeJS.ReadableStream & { destroy?: () => void };
+    const stream = req as unknown as NodeJS.ReadableStream & { pause?: () => void };
 
     stream.on('data', (chunk: Buffer | string | Uint8Array) => {
       if (settled) return;
@@ -93,6 +100,7 @@ async function readBoundedRawBody(
           : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
       totalBytes += buf.length;
       if (totalBytes > maxBytes) {
+        stream.pause?.();
         finish({ ok: false, status: 413, code: 'image_too_large' });
         return;
       }

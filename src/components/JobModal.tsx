@@ -854,7 +854,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     };
 
     const handleRetryLogoUpload = async () => {
-        if (saving || !stagedUpload || !baselineJob.id) return;
+        if (saving || !stagedUpload || !baselineJob.id || jobFieldsDirty || websiteChanged) return;
         const effectiveMode: AssociateJobCompanyMode = separateCompany
             ? 'separate'
             : selectedCompanyId
@@ -1149,13 +1149,13 @@ export const JobModal: React.FC<JobModalProps> = ({
             : null;
 
     const isCompanyAmbiguous = Boolean(
-        effectiveLogoMode !== 'generated' && !separateCompany &&
+        effectiveLogoMode !== 'generated' && effectiveLogoMode !== 'uploaded' && !separateCompany &&
         (effectiveTargetCompany?.reviewState === 'ambiguous' ||
             persistedLogoState?.outcome === 'ambiguous')
     );
 
     const isCompanyMissing = Boolean(
-        effectiveLogoMode !== 'generated' && !separateCompany &&
+        effectiveLogoMode !== 'generated' && effectiveLogoMode !== 'uploaded' && !separateCompany &&
         !isCompanyAmbiguous &&
         persistedLogoState?.outcome === 'missing' &&
         !effectiveTargetCompany?.logoObjectPath
@@ -1856,7 +1856,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <a className="underline" href="https://www.logo.dev/" target="_blank" rel="noreferrer">Logo.dev</a>
                                         {' · '}<a className="underline" href="https://hunter.io/api/logo" target="_blank" rel="noreferrer">Hunter</a>
                                     </span>
-                                    {onRefreshCompanyLogo && isExistingUnchangedLink && !websiteChanged && !logoModeChange && !hasNeedsReview &&
+                                    {onRefreshCompanyLogo && isExistingUnchangedLink && !websiteChanged && !logoModeChange && !stagedUpload && !hasNeedsReview &&
                                         initialCompany?.logoMode === 'automatic' && initialCompany.reviewState === 'none' &&
                                         logoPreferenceStatus === 'enabled' && !isCompanyLogoFresh(initialCompany) && (
                                         <button type="button" disabled={saving || refreshStatus === 'pending'}
@@ -2065,7 +2065,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                 className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300 space-y-2"
                             >
                                 <div>{identitySaveError}</div>
-                                {logoUploadFailed && stagedUpload && baselineJob.id && (
+                                {logoUploadFailed && stagedUpload && baselineJob.id && !jobFieldsDirty && !websiteChanged && (
                                     <button
                                         type="button"
                                         disabled={saving}

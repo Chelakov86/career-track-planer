@@ -295,18 +295,27 @@ test('upload, paste, permission denial, scoped paste, cancel/revoke, invalid/ove
 
   const saveBtn = page.locator('button[type="submit"][form="job-form"]');
 
-  // Simulate server rejecting disguised/animated content with 415 -> preserves last good image.
+  // Simulate server rejecting disguised/animated content with 415 -> preserves last good image
+  // and does NOT offer logo-only retry for deterministic validation errors.
   forceNextSaveStatus = 415;
   forceNextSaveCode = 'animated_image_not_allowed';
   await saveBtn.click();
   await expect(page.getByTestId('company-identity-save-error')).toContainText(ci.uploadAnimatedNotAllowed);
+  await expect(page.getByTestId('company-logo-retry-upload-button')).toHaveCount(0);
   expect(company.logo_object_path).toBe(originalPath);
 
-  // Simulate stale revision (409) -> refreshes company revision, inline retry succeeds.
+  // Simulate stale revision (409) on re-save -> refreshes company revision and offers inline retry.
   company.revision = 2;
-  await page.getByTestId('company-logo-retry-upload-button').click();
+  await saveBtn.click();
   await expect(page.getByTestId('company-identity-save-error')).toContainText(ci.conflictError);
+  await expect(page.getByTestId('company-logo-retry-upload-button')).toBeVisible();
   expect(company.logo_object_path).toBe(originalPath);
+
+  // Editing another job field hides the logo-only retry button so unsaved edits cannot be silently discarded.
+  await notesField.fill('Temporary edit');
+  await expect(page.getByTestId('company-logo-retry-upload-button')).toHaveCount(0);
+  await notesField.fill(originalJobs[0].notes ?? '');
+  await expect(page.getByTestId('company-logo-retry-upload-button')).toBeVisible();
 
   await page.getByTestId('company-logo-retry-upload-button').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -461,4 +470,68 @@ test('new application saves job first, preserves job on upload failure, and inli
   await expect(allStudioLogos).toHaveCount(2);
   await expect(allStudioLogos.nth(0)).toHaveAttribute('data-company-logo-state', 'image');
   await expect(allStudioLogos.nth(1)).toHaveAttribute('data-company-logo-state', 'image');
+});
+
+test('staging a logo hides refresh/missing UI and failed website saves never offer logo-only retry (#123)', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Regression check runs once on desktop');
+  const language: Language = 'en';
+  const t = TRANSLATIONS[language];
+  const ci = t.modal.companyIdentity;
+  const state = await setupMockSupabase(page);
+  await configureView(page, language, 'light');
+
+  const company = state.companies[0];
+  state.companyLogoStates.push({ company_id: company.id, outcome: 'missing', candidates: [] });
+  state.failUpdateWebsiteCount = 1;
+
+  await page.route('**/api/company-logos/resolve', async (route) => {
+    await route.fulfill({ json: { outcome: 'missing', revision: company.revision } });
+  });
+
+  let uploadCalls = 0;
+  await page.route('**/api/company-logos/save', async (route) => {
+    uploadCalls += 1;
+    const objectPath = `${state.userId}/${company.id}/00000000-0000-4000-8000-000000000809.webp`;
+    state.logoStorageObjects[objectPath] = { body: await makeWebpBuffer('#0ea5e9'), contentType: 'image/webp' };
+    Object.assign(company, {
+      logo_mode: 'uploaded',
+      logo_provider: null,
+      logo_object_path: objectPath,
+      logo_verified_at: null,
+      revision: company.revision + 1,
+    });
+    await route.fulfill({ status: 200, json: { company } });
+  });
+
+  await page.goto('/');
+  await openEditor(page, company.id, language);
+
+  // Before staging: missing badge/banner and manual refresh button are visible.
+  await expect(page.getByTestId('company-missing-badge')).toBeVisible();
+  await expect(page.getByTestId('company-missing-banner')).toBeVisible();
+  await expect(page.getByRole('button', { name: ci.refreshLogo })).toBeVisible();
+
+  // Staging a custom logo hides missing badge/banner and manual refresh button.
+  await page.getByTestId('company-logo-file-input').setInputFiles({
+    name: 'custom.png',
+    mimeType: 'image/png',
+    buffer: await makePngBuffer('#0ea5e9', 48),
+  });
+  await expect(page.getByTestId('company-missing-badge')).toHaveCount(0);
+  await expect(page.getByTestId('company-missing-banner')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: ci.refreshLogo })).toHaveCount(0);
+
+  // Edit website too -> website RPC fails before upload -> logo-only retry must NOT appear!
+  await page.getByTestId('company-website-input').fill('acme.com');
+  await page.locator('button[type="submit"][form="job-form"]').click();
+  await expect(page.getByTestId('company-identity-save-error')).toContainText(ci.saveIdentityOnlyError);
+  await expect(page.getByTestId('company-logo-retry-upload-button')).toHaveCount(0);
+  expect(uploadCalls).toBe(0);
+
+  // Saving via the main Save button retries both website and logo upload cleanly.
+  await page.locator('button[type="submit"][form="job-form"]').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(company.website_domain).toBe('acme.com');
+  expect(company.logo_mode).toBe('uploaded');
+  expect(uploadCalls).toBe(1);
 });

@@ -135,7 +135,7 @@ function makeAnimatedWebpFake(): Buffer {
 
 function createFakeUploadSupabase(options: {
   authUserId?: string | null;
-  companyRow?: { id: string; revision: number } | null;
+  companyRow?: { id: string; revision: number; review_state?: string } | null;
   assocRow?: { company_id: string; revision: number; needs_review: boolean } | null;
   uploadError?: { message: string } | null;
   rpcResult?: { data: any; error: any };
@@ -470,6 +470,29 @@ test.describe('POST /api/company-logos/save multipart upload (#123)', () => {
       expect(calls.uploads).toHaveLength(0);
     }
 
+    // Malformed Content-Type whose lazy @vercel/node req.body getter throws TypeError -> 400 (never 500)
+    {
+      const { supabase, calls } = createFakeUploadSupabase();
+      const req: any = {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          origin: 'http://localhost:3000',
+          'sec-fetch-site': 'same-origin',
+          authorization: `Bearer ${VALID_JWT}`,
+          'content-type': 'multipart/form-data; broken',
+        },
+        get body() {
+          throw new TypeError('invalid parameter format');
+        },
+      };
+      const res = createMockResponse();
+      await handleSaveCompanyLogo(req, res, { supabase, env: {}, rateLimiter: createSlidingWindowRateLimiter() });
+      expect(res.result.statusCode).toBe(400);
+      expect(res.result.body.code).toBe('invalid_request');
+      expect(calls.uploads).toHaveLength(0);
+    }
+
     // Multiple files -> 400; empty file -> 400
     {
       const { supabase, calls } = createFakeUploadSupabase();
@@ -550,6 +573,21 @@ test.describe('POST /api/company-logos/save multipart upload (#123)', () => {
       await handleSaveCompanyLogo(req, res, { supabase, env: {}, rateLimiter: createSlidingWindowRateLimiter() });
       expect(res.result.statusCode).toBe(409);
       expect(res.result.body.code).toBe('company_revision_conflict');
+      expect(calls.uploads).toHaveLength(0);
+    }
+
+    // Fast-path review_state = 'conflict' -> 409 company_review_required without staging to Storage
+    {
+      const { supabase, calls } = createFakeUploadSupabase({
+        companyRow: { id: COMPANY_ID, revision: 1, review_state: 'conflict' },
+      });
+      const req = await buildMultipartRequest(baseFields, [
+        { field: 'file', buffer: png, filename: 'logo.png', contentType: 'image/png' },
+      ]);
+      const res = createMockResponse();
+      await handleSaveCompanyLogo(req, res, { supabase, env: {}, rateLimiter: createSlidingWindowRateLimiter() });
+      expect(res.result.statusCode).toBe(409);
+      expect(res.result.body.code).toBe('company_review_required');
       expect(calls.uploads).toHaveLength(0);
     }
 

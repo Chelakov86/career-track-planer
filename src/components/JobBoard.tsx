@@ -821,7 +821,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               resetStagedRevision: true,
               updatedWebsiteCompany,
               completedAssociation,
-              logoUploadFailed: true,
+              logoUploadFailed: false,
               errorMessage: t.modal.companyIdentity.conflictError,
             };
           }
@@ -841,7 +841,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               resetStagedRevision: true,
               updatedWebsiteCompany,
               completedAssociation,
-              logoUploadFailed: true,
+              logoUploadFailed: false,
               errorMessage: t.modal.companyIdentity.reviewRequiredBeforeLogo,
             };
           }
@@ -901,10 +901,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return;
       } catch (error) {
         if (!isMountedRef.current || activeUserIdRef.current !== ownerId) return;
-        const isConflict = isCompanyRevisionConflict(error);
-        if (isConflict) {
-          await onRefetchCompanies?.();
-        }
         const ci = t.modal.companyIdentity;
         const errorCode =
           typeof (error as { code?: unknown })?.code === 'string'
@@ -912,8 +908,23 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             : error instanceof Error
               ? error.message
               : '';
+        const isConflict = isCompanyRevisionConflict(error);
+        const isReviewRequired = errorCode === 'company_review_required';
+        if (isConflict || isReviewRequired) {
+          await onRefetchCompanies?.();
+        }
+        const isNonRetryableUploadError =
+          isReviewRequired ||
+          errorCode === 'image_too_large' ||
+          errorCode === 'dimensions_exceeded' ||
+          errorCode === 'unsupported_format' ||
+          errorCode === 'animated_image_not_allowed' ||
+          errorCode === 'empty_image' ||
+          errorCode === 'invalid_image';
         let errorMessage: string;
-        if (isConflict) {
+        if (isReviewRequired) {
+          errorMessage = ci.reviewRequiredBeforeLogo;
+        } else if (isConflict) {
           errorMessage = ci.conflictError;
         } else if (uploadStepReached) {
           switch (errorCode) {
@@ -946,9 +957,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return {
           keepOpen: true,
           savedJob: job,
-          resetStagedRevision: isConflict,
+          resetStagedRevision: isConflict || isReviewRequired,
           updatedWebsiteCompany,
-          logoUploadFailed: Boolean(logoUpload),
+          logoUploadFailed: Boolean(uploadStepReached && !isNonRetryableUploadError),
           completedAssociation: assocResult
             ? { company: updatedWebsiteCompany ?? assocResult.company, association: assocResult.association }
             : undefined,
