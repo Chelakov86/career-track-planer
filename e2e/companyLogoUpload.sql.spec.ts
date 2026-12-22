@@ -12,12 +12,15 @@ async function bootstrapDatabase(): Promise<PGlite> {
   await db.exec(`
     CREATE ROLE anon;
     CREATE ROLE authenticated;
-    CREATE ROLE service_role;
+    CREATE ROLE service_role BYPASSRLS;
 
     CREATE SCHEMA auth;
     CREATE TABLE auth.users (id UUID PRIMARY KEY);
     CREATE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql AS
       $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::UUID $$;
+    CREATE FUNCTION auth.jwt() RETURNS JSONB LANGUAGE sql AS
+      $$ SELECT NULLIF(current_setting('request.jwt.claims', true), '')::JSONB $$;
+    GRANT USAGE ON SCHEMA auth TO authenticated, service_role;
 
     CREATE SCHEMA storage;
     CREATE TABLE storage.buckets (
@@ -347,6 +350,102 @@ test('#123: atomic upload commit, owner/revision/link guards, late-refresh rejec
     );
     expect(reclaimed.status).toBe('claimed');
     expect(reclaimed.claim_token).toBeTruthy();
+  } finally {
+    await db.close();
+  }
+});
+
+test('#124: retention, transactional forget, late resolution and owner policies', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const migration = readFileSync('migrations/add_company_logo_forget.sql', 'utf8');
+    await db.exec(migration);
+    await db.exec(migration);
+    const retained = await createJobAndCompany(db, OWNER_A, 'Acme GmbH');
+    const foreign = await createJobAndCompany(db, OWNER_B, 'Foreign Corp');
+    await db.query('DELETE FROM public.jobs WHERE id = $1', [retained.jobId]);
+    await db.query('DELETE FROM public.jobs WHERE id = $1', [foreign.jobId]);
+
+    await db.exec('SET ROLE anon');
+    await expect(db.query('SELECT * FROM public.list_unused_companies()')).rejects.toMatchObject({ code: '42501' });
+    await db.exec('SET ROLE authenticated');
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [OWNER_A]);
+    expect((await db.query('SELECT * FROM public.list_unused_companies()')).rows).toEqual([
+      { id: retained.companyId, display_name: 'Acme GmbH', revision: retained.revision },
+    ]);
+    await db.exec(`SELECT set_config('request.jwt.claims', '{"is_anonymous":true}', false)`);
+    expect((await db.query('SELECT * FROM public.list_unused_companies()')).rows).toEqual([]);
+    await db.exec("SELECT set_config('request.jwt.claims', '', false)");
+    const forget = (owner: string, revision = retained.revision) =>
+      db.query('SELECT public.forget_company($1, $2, $3)', [owner, retained.companyId, revision]);
+    await expect(forget(OWNER_A)).rejects.toMatchObject({ code: '42501' });
+    await db.exec('RESET ROLE');
+
+    const relinked = await createJobAndCompany(db, OWNER_A, 'acme gmbh');
+    expect(relinked.companyId).toBe(retained.companyId);
+    await db.exec('SET ROLE service_role');
+    await expect(forget(OWNER_A)).rejects.toMatchObject({ message: 'company_in_use', code: '40001' });
+    await expect(forget(OWNER_B)).rejects.toMatchObject({ code: 'P0002' });
+    await db.exec('RESET ROLE');
+
+    const currentPath = `${OWNER_A}/${retained.companyId}/00000000-0000-4000-8000-000000000101.webp`;
+    const latePath = `${OWNER_A}/${retained.companyId}/00000000-0000-4000-8000-000000000102.webp`;
+    const { rows: [confirmed] } = await db.query<{ revision: number }>(
+      "SELECT revision FROM public.update_company_website($1, 'acme.de', $2)",
+      [retained.companyId, retained.revision]
+    );
+    await db.query(
+      `UPDATE public.companies SET logo_object_path = $2, logo_provider = 'logo_dev',
+        logo_verified_at = now() - interval '100 days' WHERE id = $1`,
+      [retained.companyId, currentPath]
+    );
+    await db.query("INSERT INTO storage.objects (bucket_id, name) VALUES ('company-logos', $1)", [currentPath]);
+    const { rows: [claim] } = await db.query<{ status: string; claim_token: string }>(
+      'SELECT status, claim_token FROM public.claim_company_logo_resolution($1, $2, $3)',
+      [OWNER_A, retained.companyId, confirmed.revision]
+    );
+    expect(claim.status).toBe('claimed');
+    await db.query('DELETE FROM public.jobs WHERE id = $1', [relinked.jobId]);
+    const kept = await createJobAndCompany(db, OWNER_A, 'Separate Employer');
+    await db.exec(`CREATE TABLE public.interview_rounds (
+      job_id UUID REFERENCES public.jobs(id), title TEXT
+    )`);
+    await db.query("INSERT INTO public.interview_rounds VALUES ($1, 'Phone screen')", [kept.jobId]);
+    const savedTables = ['jobs', 'application_events', 'interview_rounds', 'job_companies'];
+    const snapshot = () => Promise.all(savedTables.map(table =>
+      db.query(`SELECT * FROM public.${table}`).then(result => result.rows)
+    ));
+    const before = await snapshot();
+
+    await db.exec('SET ROLE authenticated');
+    expect((await db.query('SELECT id FROM public.list_unused_companies()')).rows).toEqual([{ id: retained.companyId }]);
+    expect((await db.query('SELECT name FROM storage.objects')).rows).toEqual([{ name: currentPath }]);
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [OWNER_B]);
+    expect((await db.query('SELECT id FROM public.list_unused_companies()')).rows).toEqual([{ id: foreign.companyId }]);
+    expect((await db.query('SELECT name FROM storage.objects')).rows).toEqual([]);
+
+    await db.exec('SET ROLE service_role');
+    await expect(forget(OWNER_A)).rejects.toMatchObject({ message: 'company_revision_conflict', code: '40001' });
+    await forget(OWNER_A, confirmed.revision);
+    await expect(forget(OWNER_A, confirmed.revision)).rejects.toMatchObject({ code: 'P0002' });
+    const { rows: [late] } = await db.query(
+      `SELECT committed, outcome FROM public.commit_company_logo_resolution(
+        $1, $2, $3, $4, 'acme.de', 'logo_dev', $5, 'etag-late', now()
+      )`, [OWNER_A, retained.companyId, confirmed.revision, claim.claim_token, latePath]
+    );
+    expect(late).toEqual({ committed: false, outcome: 'not_found' });
+    expect((await db.query('SELECT company_id FROM public.company_logo_resolutions WHERE company_id = $1', [retained.companyId])).rows)
+      .toEqual([]);
+    expect((await db.query('SELECT object_path FROM public.company_logo_storage_cleanup_queue ORDER BY object_path')).rows)
+      .toEqual([{ object_path: currentPath }, { object_path: latePath }]);
+    expect((await db.query('SELECT id FROM public.companies WHERE id = $1', [retained.companyId])).rows).toEqual([]);
+    await db.exec('SET ROLE authenticated');
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [OWNER_A]);
+    expect((await db.query('SELECT id FROM public.list_unused_companies()')).rows).toEqual([]);
+    expect((await db.query('SELECT name FROM storage.objects')).rows).toEqual([]);
+    await db.exec('RESET ROLE');
+    expect(await snapshot()).toEqual(before);
   } finally {
     await db.close();
   }

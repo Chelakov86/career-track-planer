@@ -61,6 +61,9 @@ const AppContent: React.FC = () => {
     companyUsageCounts,
     logoPreferenceStatus,
     logoPreferenceRevision,
+    loadUnusedCompanies,
+    unusedCompaniesVersion,
+    forgetCompany,
     setCompanyLogoPreference,
     saveCompanyLogoMode,
     uploadCompanyLogo,
@@ -143,6 +146,9 @@ const AppContent: React.FC = () => {
                 status: logoPreferenceStatus,
                 onChange: setCompanyLogoPreference,
                 onRetry: refetchCompanies,
+                loadUnusedCompanies,
+                unusedCompaniesVersion,
+                onForgetCompany: forgetCompany,
               }}
             />
           }

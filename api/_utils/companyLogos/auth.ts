@@ -158,7 +158,7 @@ export async function verifySupabaseSessionOwner(
   }
 
   const { data, error } = await supabase.auth.getUser(extracted.token);
-  if (error || !data?.user?.id) {
+  if (error || !data?.user?.id || data.user.is_anonymous) {
     return {
       ok: false,
       status: 401,

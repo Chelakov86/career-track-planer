@@ -16,6 +16,7 @@ import {
   CompanyLogoProvider,
   CompanyLogoResolutionState,
   CompanyReviewState,
+  ForgetCompanyResult,
   JobApplication,
   JobCompanyAssociation,
   JobCompanyAssociationSource,
@@ -23,6 +24,7 @@ import {
   ResolvedJobCompany,
   SaveCompanyLogoModeParams,
   UpdateCompanyWebsiteParams,
+  UnusedCompany,
   UploadCompanyLogoParams,
   User,
 } from '../types';
@@ -186,6 +188,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   const [completeSnapshotOwnerId, setCompleteSnapshotOwnerId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [snapshotGeneration, setSnapshotGeneration] = useState(0);
+  const [unusedCompaniesVersion, setUnusedCompaniesVersion] = useState(0);
 
   const lastUserIdRef = useRef<string | null>(null);
   const activeUserIdRef = useRef<string | null>(userId);
@@ -193,6 +196,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
   const isMountedRef = useRef(true);
   const requestIdRef = useRef(0);
   const mutationVersion = useRef(0);
+  const forgottenCompanyIds = useRef(new Set<string>());
   const repairRunIdRef = useRef(0);
   const perJobRequestSeqRef = useRef<Map<string, number>>(new Map());
   const explicitInFlightJobsRef = useRef<Set<string>>(new Set());
@@ -355,6 +359,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       const { force = false, silent = false } = fetchOptions;
       const requestId = ++requestIdRef.current;
 
+      setUnusedCompaniesVersion(version => version + 1);
       setIsRefreshing(true);
       if (!silent) {
         setLoading(true);
@@ -409,6 +414,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
       repairRunIdRef.current += 1;
       perJobRequestSeqRef.current.clear();
       explicitInFlightJobsRef.current.clear();
+      forgottenCompanyIds.current.clear();
       repairCycleKeyRef.current = '';
       repairAttemptedKeysRef.current.clear();
       companiesByIdRef.current = {};
@@ -465,6 +471,29 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     }
   }, [userId, fetchCompanies]);
 
+  const removeForgottenCompany = useCallback((companyId: string) => {
+    forgottenCompanyIds.current.add(companyId);
+    mutationVersion.current += 1;
+    setUnusedCompaniesVersion(version => version + 1);
+    // Drop the ref immediately so late resolution messages cannot restore metadata.
+    const currentCompanies = { ...companiesByIdRef.current };
+    delete currentCompanies[companyId];
+    companiesByIdRef.current = currentCompanies;
+    setCompaniesById(prev => {
+      const next = { ...prev };
+      delete next[companyId];
+      return next;
+    });
+    setCompanyLogoStatesByCompanyId(prev => {
+      const next = { ...prev };
+      delete next[companyId];
+      return next;
+    });
+    setAssociationsByJobId(prev => Object.fromEntries(
+      Object.entries<JobCompanyAssociation>(prev).filter(([, association]) => association.companyId !== companyId)
+    ));
+  }, []);
+
   useEffect(() => {
     if (!userId || typeof BroadcastChannel === 'undefined') return;
     let channel: BroadcastChannel;
@@ -477,13 +506,55 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     channel.onmessage = ({ data }) => {
       if (data?.userId !== userId || activeUserIdRef.current !== userId) return;
       if (data.type === 'preference') setLogoPreferenceStatus('loading');
+      if (data.type === 'forget' && typeof data.companyId === 'string') {
+        removeForgottenCompany(data.companyId);
+      }
       void refetchCompanies();
     };
     return () => {
       controlsChannel.current = null;
       channel.close();
     };
-  }, [refetchCompanies, userId]);
+  }, [refetchCompanies, removeForgottenCompany, userId]);
+
+  const loadUnusedCompanies = useCallback(async (): Promise<UnusedCompany[]> => {
+    if (!userId || activeUserIdRef.current !== userId) throw new Error('User is not authenticated');
+    const rows = await fetchAllRows<Pick<DbCompanyRow, 'id' | 'display_name' | 'revision'>>((from, to) =>
+      supabase.rpc('list_unused_companies', {}, { count: 'exact' }).order('id').range(from, to)
+    );
+    if (activeUserIdRef.current !== userId) throw new Error('Account changed');
+    return rows.filter(row => !forgottenCompanyIds.current.has(row.id))
+      .map(row => ({ id: row.id, displayName: row.display_name, revision: row.revision }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.id.localeCompare(b.id));
+  }, [userId]);
+
+  const forgetCompany = useCallback(async (company: UnusedCompany): Promise<ForgetCompanyResult> => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!userId || session?.user.id !== userId || activeUserIdRef.current !== userId) return 'error';
+      const response = await fetch('/api/company-logos/forget', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ companyId: company.id, expectedRevision: company.revision }),
+      });
+      const missing = response.status === 404 &&
+        (await response.json().catch(() => null))?.code === 'company_not_found';
+      if (!isMountedRef.current || activeUserIdRef.current !== userId) return 'error';
+      if (response.status === 204 || missing) {
+        removeForgottenCompany(company.id);
+        controlsChannel.current?.postMessage({ userId, type: 'forget', companyId: company.id });
+      }
+      if (response.status === 204) return 'forgotten';
+      if (missing || response.status === 409) {
+        void refetchCompanies();
+        return 'changed';
+      }
+    } catch {
+      return 'error';
+    }
+    return 'error';
+  }, [refetchCompanies, removeForgottenCompany, userId]);
 
   const setCompanyLogoPreference = async (enabled: boolean) => {
     if (!userId || stateOwnerId !== userId || logoPreferenceRevision === null ||
@@ -531,7 +602,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     if (!response.ok || payload.company?.id !== companyId || payload.company.user_id !== ownerId) {
       throw new Error(payload.code ?? 'company_logo_mode_save_failed');
     }
-    if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+    if (isMountedRef.current && activeUserIdRef.current === ownerId &&
+        !forgottenCompanyIds.current.has(companyId)) {
       const company = mapDbCompany(payload.company);
       mutationVersion.current += 1;
       setCompaniesById(prev => {
@@ -593,7 +665,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     }
 
     const company = mapDbCompany(payload.company as DbCompanyRow);
-    if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+    if (isMountedRef.current && activeUserIdRef.current === ownerId &&
+        !forgottenCompanyIds.current.has(company.id)) {
       mutationVersion.current += 1;
       setCompaniesById(prev => {
         if (prev[company.id]?.revision > company.revision) return prev;
@@ -695,8 +768,13 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
           }
         }
 
-        if (isCurrentAccount && isLatestJobRequest && matchesCurrentJob) {
+        if (isCurrentAccount && isLatestJobRequest && matchesCurrentJob &&
+            !forgottenCompanyIds.current.has(company.id)) {
           mutationVersion.current += 1;
+          if (associationsByJobIdRef.current[association.jobId]?.companyId !== association.companyId) {
+            setUnusedCompaniesVersion(version => version + 1);
+            controlsChannel.current?.postMessage({ userId: ownerId, type: 'association' });
+          }
           setStateOwnerId(ownerId);
           setCompaniesById((prev) => {
             const existing = prev[company.id];
@@ -787,7 +865,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         updatedAt: row.updated_at,
       };
 
-      if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+      if (isMountedRef.current && activeUserIdRef.current === ownerId &&
+          !forgottenCompanyIds.current.has(updated.id)) {
         mutationVersion.current += 1;
         setStateOwnerId(ownerId);
         setCompaniesById((prev) => {
@@ -1039,6 +1118,8 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
 
   const removeAssociationForJob = useCallback((jobId: string) => {
     mutationVersion.current += 1;
+    setUnusedCompaniesVersion(version => version + 1);
+    controlsChannel.current?.postMessage({ userId: activeUserIdRef.current, type: 'association' });
     perJobRequestSeqRef.current.set(jobId, (perJobRequestSeqRef.current.get(jobId) ?? 0) + 1);
     setAssociationsByJobId((prev) => {
       if (!(jobId in prev)) return prev;
@@ -1093,6 +1174,9 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     logoPreferenceStatus: stateOwnerId !== userId || (userId && preferenceSavingOwner === userId)
       ? 'loading' as const : logoPreferenceStatus,
     logoPreferenceRevision: stateOwnerId === userId ? logoPreferenceRevision : null,
+    loadUnusedCompanies,
+    unusedCompaniesVersion,
+    forgetCompany,
     setCompanyLogoPreference,
     saveCompanyLogoMode,
     uploadCompanyLogo,

@@ -61,7 +61,8 @@ export async function drainCompanyLogoCleanupQueue(
     .order('id', { ascending: true })
     .limit(CLEANUP_BATCH_LIMIT);
 
-  if (error || !data || data.length === 0) {
+  if (error) throw new Error('company_logo_cleanup_queue_read_failed');
+  if (!data || data.length === 0) {
     return { deletedCount: 0, retriedCount: 0 };
   }
 
@@ -95,9 +96,7 @@ export async function drainCompanyLogoCleanupQueue(
           .in('logo_object_path', paths)
       : await refQuery.in('logo_object_path', paths);
 
-    if (refError) {
-      continue;
-    }
+    if (refError) throw new Error('company_logo_cleanup_reference_read_failed');
 
     const referencedSet = new Set<string>(
       (referencedRows ?? [])
@@ -116,10 +115,11 @@ export async function drainCompanyLogoCleanupQueue(
     }
 
     if (stillReferencedIds.length > 0) {
-      await supabase
+      const { error: discardError } = await supabase
         .from('company_logo_storage_cleanup_queue')
         .delete()
         .in('id', stillReferencedIds);
+      if (discardError) throw new Error('company_logo_cleanup_queue_delete_failed');
     }
 
     if (safeToDelete.length === 0) {
@@ -131,16 +131,17 @@ export async function drainCompanyLogoCleanupQueue(
       .remove(safeToDelete.map((row) => row.object_path));
 
     if (!removeError) {
-      await supabase
+      const { error: deleteError } = await supabase
         .from('company_logo_storage_cleanup_queue')
         .delete()
         .in('id', safeToDelete.map((row) => row.id));
+      if (deleteError) throw new Error('company_logo_cleanup_queue_delete_failed');
       deletedCount += safeToDelete.length;
     } else {
       for (const row of safeToDelete) {
         const nextAttempts = row.attempts + 1;
         const nextAttemptAt = new Date(now.getTime() + nextCleanupBackoffMs(nextAttempts)).toISOString();
-        await supabase
+        const { error: retryError } = await supabase
           .from('company_logo_storage_cleanup_queue')
           .update({
             attempts: nextAttempts,
@@ -148,6 +149,7 @@ export async function drainCompanyLogoCleanupQueue(
             last_error: 'storage_remove_failed',
           })
           .eq('id', row.id);
+        if (retryError) throw new Error('company_logo_cleanup_queue_retry_failed');
         retriedCount += 1;
       }
     }
