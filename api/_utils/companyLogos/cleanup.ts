@@ -61,7 +61,8 @@ export async function drainCompanyLogoCleanupQueue(
     .order('id', { ascending: true })
     .limit(CLEANUP_BATCH_LIMIT);
 
-  if (error || !data || data.length === 0) {
+  if (error) throw new Error('company_logo_cleanup_queue_read_failed');
+  if (!data || data.length === 0) {
     return { deletedCount: 0, retriedCount: 0 };
   }
 

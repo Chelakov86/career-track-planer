@@ -1,13 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { TRANSLATIONS } from '../src/constants';
+import type { Language } from '../src/types';
 import { rangeHeaders, setupMockSupabase } from './mockSupabase';
 
-test('unused company settings support retention, cancel, relinking and removal across reloads', async ({ page, isMobile }) => {
-  const language = isMobile ? 'de' : 'en';
-  const t = TRANSLATIONS[language];
-  const state = await setupMockSupabase(page);
-  const company = state.companies[0];
-  state.companies.push({ ...company, id: 'foreign-company', user_id: 'other-owner', display_name: 'Foreign Corp' });
+async function configureView(page: Page, language: Language, isMobile = false) {
   await page.addInitScript(({ language, isMobile, offline }) => {
     localStorage.setItem('career_track_language', language);
     localStorage.setItem('career_track_theme', isMobile ? 'dark' : 'light');
@@ -27,6 +23,15 @@ test('unused company settings support retention, cancel, relinking and removal a
     });
   }, { language, isMobile, offline: !process.env.TEST_TAILWIND_PATH });
   await page.route('**/api/company-logos/resolve', route => route.fulfill({ json: { outcome: 'disabled' } }));
+}
+
+test('unused company settings support retention, cancel, relinking and removal across reloads', async ({ page, isMobile }) => {
+  const language = isMobile ? 'de' : 'en';
+  const t = TRANSLATIONS[language];
+  const state = await setupMockSupabase(page);
+  const company = state.companies[0];
+  state.companies.push({ ...company, id: 'foreign-company', user_id: 'other-owner', display_name: 'Foreign Corp' });
+  await configureView(page, language, isMobile);
   let requests = 0;
   let relink: Record<string, unknown> | null = null;
   await page.route('**/api/company-logos/forget', async route => {
@@ -132,4 +137,105 @@ test('unused company settings support retention, cancel, relinking and removal a
   await verifySuggestionRemoved();
   await page.reload();
   await verifySuggestionRemoved();
+});
+
+test('an open unused-company list refreshes after same-account tab changes and on tab return', async ({ page, context, isMobile }) => {
+  test.skip(isMobile, 'Two-tab updates run on desktop');
+  const t = TRANSLATIONS.en;
+  const sibling = await context.newPage();
+  const [state, siblingState] = await Promise.all([setupMockSupabase(page), setupMockSupabase(sibling)]);
+  await Promise.all([configureView(page, 'en'), configureView(sibling, 'en')]);
+  const acme = state.companies[0];
+  const beta = {
+    ...acme,
+    id: '00000000-0000-4000-8000-000000000399',
+    display_name: 'Beta Corp',
+    normalized_name: 'beta corp',
+    revision: acme.revision,
+  };
+  state.companies.push(beta);
+  siblingState.companies = state.companies;
+  state.jobs = [];
+  siblingState.jobs = [];
+  state.jobCompanies = [];
+  siblingState.jobCompanies = state.jobCompanies;
+
+  await sibling.route('**/api/company-logos/forget', async route => {
+    expect(route.request().postDataJSON()).toEqual({ companyId: beta.id, expectedRevision: beta.revision });
+    state.companies.splice(state.companies.indexOf(beta), 1);
+    await route.fulfill({ status: 204 });
+  });
+  await Promise.all([page.goto('/'), sibling.goto('/')]);
+  await page.getByRole('button', { name: t.companyLogoSettings.title }).click();
+  const settings = page.getByRole('dialog', { name: t.companyLogoSettings.title });
+  const acmeForget = settings.getByRole('button', { name: t.companyLogoSettings.forgetCompany(acme.display_name) });
+  const betaForget = settings.getByRole('button', { name: t.companyLogoSettings.forgetCompany(beta.display_name) });
+  await expect(acmeForget).toBeVisible();
+  await expect(betaForget).toBeVisible();
+
+  await sibling.getByRole('button', { name: t.board.addJob }).first().click();
+  await sibling.getByRole('textbox', { name: t.board.placeholders.company, exact: true }).fill('Acme');
+  await sibling.getByTestId(`company-suggestion-${acme.id}`).click();
+  await sibling.getByRole('textbox', { name: t.board.placeholders.position, exact: true }).fill('Engineer');
+  await sibling.getByRole('button', { name: t.board.save, exact: true }).click();
+  await expect.poll(() => state.jobCompanies[0]?.company_id).toBe(acme.id);
+  await expect(acmeForget).toHaveCount(0);
+  await expect(betaForget).toBeVisible();
+
+  await sibling.getByRole('button', { name: t.companyLogoSettings.title }).click();
+  const siblingSettings = sibling.getByRole('dialog', { name: t.companyLogoSettings.title });
+  await siblingSettings.getByRole('button', { name: t.companyLogoSettings.forgetCompany(beta.display_name) }).click();
+  await sibling.getByRole('dialog', { name: t.companyLogoSettings.forgetTitle(beta.display_name) })
+    .getByRole('button', { name: t.companyLogoSettings.forget, exact: true }).click();
+  await expect(settings.getByText(t.companyLogoSettings.unusedEmpty)).toBeVisible();
+
+  // Simulate a change on another device with no same-origin broadcast.
+  state.jobCompanies.splice(0, 1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(acmeForget).toBeVisible();
+  await expect(betaForget).toHaveCount(0);
+});
+
+test('only the application not-found response removes a company from local caches', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'HTTP error handling runs once');
+  const t = TRANSLATIONS.en;
+  const state = await setupMockSupabase(page);
+  await configureView(page, 'en');
+  const company = state.companies[0];
+  state.jobs = [];
+  state.jobCompanies = [];
+  let removedElsewhere = false;
+  await page.route('**/api/company-logos/forget', async route => {
+    if (!removedElsewhere) {
+      await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Route not found' });
+      return;
+    }
+    state.companies = [];
+    await route.fulfill({ status: 404, json: { code: 'company_not_found' } });
+  });
+
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: t.companyLogoSettings.title });
+  const settings = page.getByRole('dialog', { name: t.companyLogoSettings.title });
+  const forget = settings.getByRole('button', { name: t.companyLogoSettings.forgetCompany(company.display_name) });
+  const confirm = page.getByRole('dialog', { name: t.companyLogoSettings.forgetTitle(company.display_name) });
+  const attempt = async () => {
+    await forget.click();
+    await confirm.getByRole('button', { name: t.companyLogoSettings.forget, exact: true }).click();
+  };
+  await trigger.click();
+  await attempt();
+  await expect(settings.getByRole('alert')).toHaveText(t.companyLogoSettings.forgetResult.error);
+  await expect(forget).toBeFocused();
+  await settings.getByRole('button', { name: t.companyLogoSettings.close }).click();
+  await trigger.click();
+  await expect(forget).toBeVisible();
+
+  removedElsewhere = true;
+  await attempt();
+  await expect(settings.getByRole('alert')).toHaveText(t.companyLogoSettings.forgetResult.changed);
+  await expect(settings.getByText(t.companyLogoSettings.unusedEmpty)).toBeVisible();
 });

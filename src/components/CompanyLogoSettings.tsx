@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Image, X } from 'lucide-react';
 import { TRANSLATIONS } from '../constants';
 import type { CompanyLogoPreferenceStatus, ForgetCompanyResult, Language, UnusedCompany } from '../types';
@@ -8,10 +8,13 @@ export interface CompanyLogoSettingsProps {
     onChange: (enabled: boolean) => Promise<boolean>;
     onRetry: () => Promise<void>;
     loadUnusedCompanies: () => Promise<UnusedCompany[]>;
+    unusedCompaniesVersion: number;
     onForgetCompany: (company: UnusedCompany) => Promise<ForgetCompanyResult>;
 }
 
-export function CompanyLogoSettings({ language, collapsed, status, onChange, onRetry, loadUnusedCompanies, onForgetCompany }:
+export function CompanyLogoSettings({
+    language, collapsed, status, onChange, onRetry, loadUnusedCompanies, unusedCompaniesVersion, onForgetCompany,
+}:
     CompanyLogoSettingsProps & { language: Language; collapsed: boolean }) {
     const t = TRANSLATIONS[language].companyLogoSettings;
     const dialog = useRef<HTMLDialogElement>(null);
@@ -27,13 +30,14 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
     const confirmDescriptionId = useId();
     const [saving, setSaving] = useState(false);
     const [failed, setFailed] = useState(false);
+    const [isOpen, setIsOpen] = useState(false);
     const [unused, setUnused] = useState<UnusedCompany[]>([]);
     const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'error'>('loading');
     const [selected, setSelected] = useState<UnusedCompany | null>(null);
     const [forgetResult, setForgetResult] = useState<ForgetCompanyResult | null>(null);
     const forgetting = useRef(false);
     const [isForgetting, setIsForgetting] = useState(false);
-    const listRequest = useRef(0);
+    const [listRetry, setListRetry] = useState(0);
     const enabled = status === 'enabled';
     const ready = !saving && (enabled || status === 'disabled');
 
@@ -43,19 +47,19 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
         confirmationCancel.current?.focus();
     }, [selected]);
 
-    async function refreshUnused() {
-        const request = ++listRequest.current;
+    useEffect(() => {
+        if (!isOpen) return;
+        let current = true;
         setListStatus('loading');
-        setUnused([]);
-        try {
-            const companies = await loadUnusedCompanies();
-            if (request !== listRequest.current) return;
+        void loadUnusedCompanies().then(companies => {
+            if (!current) return;
             setUnused(companies);
             setListStatus('ready');
-        } catch {
-            if (request === listRequest.current) setListStatus('error');
-        }
-    }
+        }, () => {
+            if (current) setListStatus('error');
+        });
+        return () => { current = false; };
+    }, [isOpen, listRetry, loadUnusedCompanies, unusedCompaniesVersion]);
 
     async function confirmForget() {
         if (!selected || forgetting.current) return;
@@ -65,10 +69,7 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
         forgetting.current = false;
         setIsForgetting(false);
         setForgetResult(result);
-        if (result !== 'error') {
-            forgetTrigger.current = null;
-            void refreshUnused();
-        }
+        if (result !== 'error') forgetTrigger.current = null;
         confirmation.current?.close();
     }
 
@@ -78,15 +79,19 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
                 onClick={() => {
                     setFailed(false);
                     setForgetResult(null);
+                    setListStatus('loading');
+                    setIsOpen(true);
                     dialog.current?.showModal();
-                    void refreshUnused();
                 }}
                 className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-sm font-medium text-gray-600 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-primary dark:text-gray-300 dark:hover:bg-slate-800 ${collapsed ? 'md:justify-center md:px-0' : ''}`}>
                 <Image aria-hidden="true" className="h-5 w-5 shrink-0" />
                 <span className={collapsed ? 'md:sr-only' : undefined}>{t.title}</span>
             </button>
             <dialog ref={dialog} aria-labelledby={titleId} aria-describedby={descriptionId}
-                onClose={() => trigger.current?.focus()}
+                onClose={() => {
+                    setIsOpen(false);
+                    trigger.current?.focus();
+                }}
                 onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
                 className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-gray-200 bg-white p-4 text-gray-800 shadow-xl backdrop:bg-black/50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
                 <div className="flex items-center justify-between gap-3">
@@ -133,7 +138,7 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
                         <div className="mt-2 text-sm">
                             <p role="alert">{t.unusedError}</p>
                             <button type="button" className="min-h-11 rounded underline focus-visible:ring-2 focus-visible:ring-primary"
-                                onClick={() => void refreshUnused()}>{t.unusedRetry}</button>
+                                onClick={() => setListRetry(retry => retry + 1)}>{t.unusedRetry}</button>
                         </div>
                     )}
                     {listStatus === 'ready' && (unused.length === 0
@@ -157,7 +162,8 @@ export function CompanyLogoSettings({ language, collapsed, status, onChange, onR
             <dialog ref={confirmation} aria-labelledby={confirmTitleId} aria-describedby={confirmDescriptionId}
                 onClose={() => {
                     setSelected(null);
-                    (forgetTrigger.current ?? unusedHeading.current)?.focus();
+                    const button = forgetTrigger.current;
+                    (button?.isConnected ? button : unusedHeading.current)?.focus();
                 }}
                 onCancel={event => { if (forgetting.current) event.preventDefault(); }}
                 onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}

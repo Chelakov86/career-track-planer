@@ -14,6 +14,7 @@ This directory contains Vercel serverless functions for the CareerTrack Planer a
 | `/api/company-logos/search` | `api/company-logos/search.ts` | `POST` | Same-origin Supabase-session endpoint for explicit user-initiated Logo.dev brand search (including unsaved drafts), returning at most 5 name/domain candidates with no third-party images | `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`, `COMPANY_LOGOS_LOOKUP_ENABLED` (defaults `false`), optional `SUPABASE_URL` |
 | `/api/company-logos/save` | `api/company-logos/save.ts` | `POST` | Same-origin Supabase-session endpoint to save a Company's logo mode (`automatic` or `generated` via JSON) or upload a private static PNG/JPEG/WebP logo up to 2 MiB and 4 megapixels (`multipart/form-data`, re-encoded to static WebP ≤ 256 × 256 with metadata stripped; works with lookups disabled) | `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` |
 | `/api/company-logos/forget` | `api/company-logos/forget.ts` | `POST` | Same-origin Supabase-session endpoint that removes an unused Company and queues Storage cleanup. Accepts JSON `{ companyId, expectedRevision }`. Returns 204 on deletion, 404 for inaccessible IDs and 409 for stale revisions or existing links. | `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` |
+| `/api/company-logos/cleanup` | `api/company-logos/cleanup.ts` | `GET` | Vercel Cron endpoint that retries due private Storage deletions in bounded batches. | `CRON_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, optional `SUPABASE_URL` |
 
 > Shared server helpers live under `api/_utils/` (prefixed with `_` so Vercel excludes them from Serverless Function counting).
 
@@ -26,6 +27,10 @@ To run the SPA and `/api/*` serverless functions together locally:
 1. Configure your environment variables in `.env.local` (or pull them with the Vercel CLI). Keep server-side secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `LOGO_DEV_SECRET_KEY`) without any `VITE_` prefix so they are never exposed to the browser.
 2. Run [`vercel dev`](https://vercel.com/docs/cli/dev) from the repository root and use the URL it reports (for example, `http://localhost:3000/api/gemini`).
 3. Set `VITE_SITE_URL` and your Supabase auth redirect URLs to match the URL reported by `vercel dev`.
+
+## Scheduled Company Logo Cleanup
+
+Set a randomly generated, server-only `CRON_SECRET` of at least 16 characters for the Vercel Production environment before deploying. Vercel sends it as a bearer token. The production cron runs daily during the 03:00 UTC hour on Hobby and processes due entries even when company logo lookup is disabled. [Vercel Cron authentication](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs#securing-cron-jobs) · [Scheduling limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing#cron-job-limits-by-plan)
 
 ---
 

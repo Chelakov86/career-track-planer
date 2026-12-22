@@ -1,14 +1,15 @@
 import { createClient } from '@supabase/supabase-js';
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { handleCompanyLogoCleanup } from '../api/company-logos/cleanup';
 import { handleForgetCompany } from '../api/company-logos/forget';
-import { drainCompanyLogoCleanupQueue } from '../api/_utils/companyLogos/cleanup';
 
 const ownerId = '00000000-0000-4000-8000-000000000001';
 const companyId = '00000000-0000-4000-8000-000000000002';
 const objectPath = `${ownerId}/${companyId}/saved.webp`;
 
-test('forget authenticates the owner, maps conflicts and retries failed Storage cleanup', async ({}, testInfo) => {
+test('forget authenticates the owner, maps conflicts and the scheduled endpoint retries Storage cleanup', async ({}, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'API checks run once');
   let anonymous = false;
   let rpcError: { code: string; message: string } | null = null;
@@ -17,6 +18,8 @@ test('forget authenticates the owner, maps conflicts and retries failed Storage 
   let nextAttempt = '';
   let queued = false;
   let storageCalls = 0;
+  let queueReads = 0;
+  let failQueueRead = false;
   const supabase = createClient('https://db.example.test', 'service-role-test', {
     auth: { persistSession: false, autoRefreshToken: false },
     global: {
@@ -42,6 +45,8 @@ test('forget authenticates the owner, maps conflicts and retries failed Storage 
             queued = false;
             return new Response(null, { status: 204 });
           }
+          queueReads += 1;
+          if (failQueueRead) return Response.json({ message: 'Unavailable' }, { status: 503 });
           const dueAt = url.searchParams.get('next_attempt_at')!.slice(4);
           return Response.json(queued && dueAt >= nextAttempt
             ? [{ id: 'queue-id', bucket_id: 'company-logos', object_path: objectPath, user_id: ownerId, attempts }]
@@ -107,8 +112,43 @@ test('forget authenticates the owner, maps conflicts and retries failed Storage 
   expect(queued).toBe(true);
   expect(attempts).toBe(1);
   expect(new Date(nextAttempt).getTime()).toBeGreaterThan(Date.now());
-  expect(await drainCompanyLogoCleanupQueue(supabase)).toEqual({ deletedCount: 0, retriedCount: 0 });
-  expect(await drainCompanyLogoCleanupQueue(supabase, new Date(nextAttempt))).toEqual({ deletedCount: 1, retriedCount: 0 });
+  expect(JSON.parse(readFileSync('vercel.json', 'utf8')).crons).toContainEqual({
+    path: '/api/company-logos/cleanup', schedule: '0 3 * * *',
+  });
+  async function runScheduledCleanup({
+    authorization = 'Bearer test-cron-secret',
+    secret = 'test-cron-secret',
+    method = 'GET',
+    now = new Date(),
+  } = {}) {
+    const request = { method, headers: { authorization } } as VercelRequest;
+    const result = { status: 0, body: undefined as unknown };
+    const response = {
+      setHeader() {},
+      status(status: number) { result.status = status; return this; },
+      json(body: unknown) { result.body = body; return this; },
+    };
+    await handleCompanyLogoCleanup(request, response as unknown as VercelResponse, {
+      env: { CRON_SECRET: secret, COMPANY_LOGOS_LOOKUP_ENABLED: 'false' },
+      supabase,
+      now: () => now,
+    });
+    return result;
+  }
+  const readsAfterForget = queueReads;
+  expect(await runScheduledCleanup({ method: 'POST' })).toMatchObject({ status: 405 });
+  expect(await runScheduledCleanup({ authorization: '' })).toMatchObject({ status: 401 });
+  expect(await runScheduledCleanup({ authorization: 'Bearer session.jwt.test' })).toMatchObject({ status: 401 });
+  expect(await runScheduledCleanup({ secret: '', authorization: 'Bearer undefined' })).toMatchObject({ status: 401 });
+  expect(queueReads).toBe(readsAfterForget);
+  expect(await runScheduledCleanup()).toEqual({ status: 200, body: { deletedCount: 0, retriedCount: 0 } });
+  failQueueRead = true;
+  expect(await runScheduledCleanup({ now: new Date(nextAttempt) })).toMatchObject({ status: 500 });
+  expect(queued).toBe(true);
+  failQueueRead = false;
+  expect(await runScheduledCleanup({ now: new Date(nextAttempt) })).toEqual({
+    status: 200, body: { deletedCount: 1, retriedCount: 0 },
+  });
   expect(storageCalls).toBe(2);
   expect(queued).toBe(false);
 });

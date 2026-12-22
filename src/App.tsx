@@ -62,6 +62,7 @@ const AppContent: React.FC = () => {
     logoPreferenceStatus,
     logoPreferenceRevision,
     loadUnusedCompanies,
+    unusedCompaniesVersion,
     forgetCompany,
     setCompanyLogoPreference,
     saveCompanyLogoMode,
@@ -146,6 +147,7 @@ const AppContent: React.FC = () => {
                 onChange: setCompanyLogoPreference,
                 onRetry: refetchCompanies,
                 loadUnusedCompanies,
+                unusedCompaniesVersion,
                 onForgetCompany: forgetCompany,
               }}
             />
