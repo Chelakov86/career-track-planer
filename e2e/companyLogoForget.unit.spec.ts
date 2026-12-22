@@ -19,7 +19,7 @@ test('forget authenticates the owner, maps conflicts and the scheduled endpoint 
   let queued = false;
   let storageCalls = 0;
   let queueReads = 0;
-  let failQueueRead = false;
+  let dbFailure: 'queue-read' | 'reference-read' | 'queue-delete' | null = null;
   const supabase = createClient('https://db.example.test', 'service-role-test', {
     auth: { persistSession: false, autoRefreshToken: false },
     global: {
@@ -42,11 +42,12 @@ test('forget authenticates the owner, maps conflicts and the scheduled endpoint 
             return new Response(null, { status: 204 });
           }
           if (init?.method === 'DELETE') {
+            if (dbFailure === 'queue-delete') return Response.json({ message: 'Unavailable' }, { status: 503 });
             queued = false;
             return new Response(null, { status: 204 });
           }
           queueReads += 1;
-          if (failQueueRead) return Response.json({ message: 'Unavailable' }, { status: 503 });
+          if (dbFailure === 'queue-read') return Response.json({ message: 'Unavailable' }, { status: 503 });
           const dueAt = url.searchParams.get('next_attempt_at')!.slice(4);
           return Response.json(queued && dueAt >= nextAttempt
             ? [{ id: 'queue-id', bucket_id: 'company-logos', object_path: objectPath, user_id: ownerId, attempts }]
@@ -54,6 +55,7 @@ test('forget authenticates the owner, maps conflicts and the scheduled endpoint 
         }
         if (url.pathname === '/rest/v1/companies') {
           expect(url.searchParams.get('user_id')).toContain(ownerId);
+          if (dbFailure === 'reference-read') return Response.json({ message: 'Unavailable' }, { status: 503 });
           return Response.json([]);
         }
         if (url.pathname === '/storage/v1/object/company-logos') {
@@ -142,13 +144,20 @@ test('forget authenticates the owner, maps conflicts and the scheduled endpoint 
   expect(await runScheduledCleanup({ secret: '', authorization: 'Bearer undefined' })).toMatchObject({ status: 401 });
   expect(queueReads).toBe(readsAfterForget);
   expect(await runScheduledCleanup()).toEqual({ status: 200, body: { deletedCount: 0, retriedCount: 0 } });
-  failQueueRead = true;
+  for (const step of ['queue-read', 'reference-read'] as const) {
+    dbFailure = step;
+    expect(await runScheduledCleanup({ now: new Date(nextAttempt) })).toMatchObject({ status: 500 });
+    expect(queued).toBe(true);
+    expect(storageCalls).toBe(1);
+  }
+  dbFailure = 'queue-delete';
   expect(await runScheduledCleanup({ now: new Date(nextAttempt) })).toMatchObject({ status: 500 });
   expect(queued).toBe(true);
-  failQueueRead = false;
+  expect(storageCalls).toBe(2);
+  dbFailure = null;
   expect(await runScheduledCleanup({ now: new Date(nextAttempt) })).toEqual({
     status: 200, body: { deletedCount: 1, retriedCount: 0 },
   });
-  expect(storageCalls).toBe(2);
+  expect(storageCalls).toBe(3);
   expect(queued).toBe(false);
 });

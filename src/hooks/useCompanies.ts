@@ -771,8 +771,10 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
         if (isCurrentAccount && isLatestJobRequest && matchesCurrentJob &&
             !forgottenCompanyIds.current.has(company.id)) {
           mutationVersion.current += 1;
-          setUnusedCompaniesVersion(version => version + 1);
-          if (!isRepair) controlsChannel.current?.postMessage({ userId: ownerId, type: 'association' });
+          if (associationsByJobIdRef.current[association.jobId]?.companyId !== association.companyId) {
+            setUnusedCompaniesVersion(version => version + 1);
+            controlsChannel.current?.postMessage({ userId: ownerId, type: 'association' });
+          }
           setStateOwnerId(ownerId);
           setCompaniesById((prev) => {
             const existing = prev[company.id];

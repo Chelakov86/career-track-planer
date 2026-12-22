@@ -197,6 +197,11 @@ test('an open unused-company list refreshes after same-account tab changes and o
   });
   await expect(acmeForget).toBeVisible();
   await expect(betaForget).toHaveCount(0);
+
+  // Reloading the sibling triggers automatic repair of its now-missing link.
+  await sibling.reload();
+  await expect.poll(() => state.jobCompanies[0]?.company_id).toBe(acme.id);
+  await expect(settings.getByText(t.companyLogoSettings.unusedEmpty)).toBeVisible();
 });
 
 test('only the application not-found response removes a company from local caches', async ({ page, isMobile }) => {
