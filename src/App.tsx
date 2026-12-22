@@ -63,6 +63,7 @@ const AppContent: React.FC = () => {
     logoPreferenceRevision,
     setCompanyLogoPreference,
     saveCompanyLogoMode,
+    uploadCompanyLogo,
     loadFailed: companiesLoadFailed,
     hasCompleteSnapshot: companiesHasCompleteSnapshot,
     resolveCompanyForJob,
@@ -169,6 +170,7 @@ const AppContent: React.FC = () => {
                 onAssociateJobCompany={associateJobCompany}
                 onUpdateCompanyWebsite={updateCompanyWebsite}
                 onSaveCompanyLogoMode={saveCompanyLogoMode}
+                onUploadCompanyLogo={uploadCompanyLogo}
                 onRefetchCompanies={refetchCompanies}
                 onJobDeleted={removeAssociationForJob}
                 language={language}

@@ -12,6 +12,10 @@ import {
     CheckCircle2,
     Search,
     Info,
+    Upload,
+    Clipboard,
+    Trash2,
+    RefreshCw,
 } from 'lucide-react';
 import {
     JobApplication,
@@ -54,6 +58,7 @@ export interface JobModalSaveResult {
     savedJob?: JobApplication;
     resetStagedRevision?: boolean;
     updatedWebsiteCompany?: Company;
+    logoUploadFailed?: boolean;
     completedAssociation?: {
         company: Company;
         association: JobCompanyAssociation;
@@ -66,6 +71,17 @@ interface StagedWebsiteTarget {
     wasConflict: boolean;
     associationRevision: number | null;
 }
+
+interface StagedLogoUpload {
+    file: Blob;
+    previewUrl: string;
+    companyId: string | null;
+    revision: number | null;
+    associationRevision: number | null;
+}
+
+const MAX_CLIENT_LOGO_BYTES = 2 * 1024 * 1024; // 2 MiB
+const ALLOWED_CLIENT_LOGO_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
 interface JobModalProps {
     initialData: Partial<JobApplication>;
@@ -88,6 +104,7 @@ interface JobModalProps {
     onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
     onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
     allowLogoModeChanges?: boolean;
+    allowLogoUpload?: boolean;
     resolvedCompany?: ResolvedJobCompany | null;
 }
 
@@ -109,6 +126,7 @@ export const JobModal: React.FC<JobModalProps> = ({
     onRefreshCompanyLogo,
     onSearchCompanyLogos,
     allowLogoModeChanges = false,
+    allowLogoUpload = false,
     resolvedCompany = null,
 }) => {
     const { user } = useAuth();
@@ -154,10 +172,28 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [websiteTouchedByUser, setWebsiteTouchedByUser] = useState(false);
     const [stagedWebsiteTarget, setStagedWebsiteTarget] = useState<StagedWebsiteTarget | null>(null);
     const [logoModeChange, setLogoModeChange] = useState<JobCompanyIdentitySubmission['logoModeChange']>();
+    const [stagedUpload, setStagedUpload] = useState<StagedLogoUpload | null>(null);
+    const [uploadFeedbackError, setUploadFeedbackError] = useState<string | null>(null);
+    const [logoUploadFailed, setLogoUploadFailed] = useState(false);
+    const [retryingUpload, setRetryingUpload] = useState(false);
     const [refreshStatus, setRefreshStatus] = useState<'idle' | 'pending' | 'unchanged'>('idle');
     const [searchingLogos, setSearchingLogos] = useState(false);
     const [searchResult, setSearchResult] = useState<CompanyLogoSearchResult | null>(null);
     const searchSeqRef = useRef(0);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
+    // Always revoke local preview object URLs when replaced, discarded, or unmounted.
+    useEffect(() => {
+        const previewUrl = stagedUpload?.previewUrl;
+        if (!previewUrl) return;
+        return () => {
+            try {
+                URL.revokeObjectURL(previewUrl);
+            } catch {
+                // Ignore revoke errors in restricted environments.
+            }
+        };
+    }, [stagedUpload?.previewUrl]);
 
     useEffect(() => {
         if (logoPreferenceStatus === 'enabled') return;
@@ -350,6 +386,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         mode === 'edit' &&
         (companySelectionChanged ||
             Boolean(logoModeChange) ||
+            Boolean(stagedUpload) ||
             websiteChanged ||
             Boolean(suppliedMatchingDomainHint && !isExistingUnchangedLink));
     const dirty = jobFieldsDirty || companyIdentityDirty;
@@ -379,6 +416,9 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     const handleSelectSavedCompany = useCallback((company: Company) => {
         setLogoModeChange(undefined);
+        setStagedUpload(null);
+        setUploadFeedbackError(null);
+        setLogoUploadFailed(false);
         setFormData((prev) => ({ ...prev, company: company.displayName }));
         setSelectedCompanyId(company.id);
         setSeparateCompany(false);
@@ -412,7 +452,12 @@ export const JobModal: React.FC<JobModalProps> = ({
             setSearchResult(null);
 
             const nextNormalized = normalizeCompanyName(nextValue);
-            if (nextNormalized !== normalizedFormCompany) setLogoModeChange(undefined);
+            if (nextNormalized !== normalizedFormCompany) {
+                setLogoModeChange(undefined);
+                setStagedUpload(null);
+                setUploadFeedbackError(null);
+                setLogoUploadFailed(false);
+            }
 
             if (selectedCompanyId) {
                 const chosen = companiesById[selectedCompanyId];
@@ -513,6 +558,9 @@ export const JobModal: React.FC<JobModalProps> = ({
 
     const handleToggleSeparate = useCallback(() => {
         setLogoModeChange(undefined);
+        setStagedUpload(null);
+        setUploadFeedbackError(null);
+        setLogoUploadFailed(false);
         setIdentitySaveError(null);
         setWebsiteError(null);
         searchSeqRef.current += 1;
@@ -682,7 +730,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 ? null
                 : websiteChanged && useCapturedTarget
                     ? stagedWebsiteTarget!.revision
-                    : (logoModeChange?.revision ?? (useCapturedTarget ? stagedWebsiteTarget!.revision : liveTargetCompany?.revision) ?? null);
+                    : (stagedUpload?.revision ?? logoModeChange?.revision ?? (useCapturedTarget ? stagedWebsiteTarget!.revision : liveTargetCompany?.revision) ?? null);
 
         const expectedCompanyWasConflict =
             effectiveMode === 'separate'
@@ -692,6 +740,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                     : liveTargetCompany?.reviewState === 'conflict';
 
         const expectedAssociationRevision =
+            stagedUpload?.associationRevision ??
             logoModeChange?.associationRevision ??
             (useCapturedTarget ? stagedWebsiteTarget!.associationRevision : null) ??
             initialAssociation?.revision ?? null;
@@ -705,6 +754,23 @@ export const JobModal: React.FC<JobModalProps> = ({
             websiteProvenance,
             websiteChanged,
             logoModeChange,
+            logoUpload: stagedUpload
+                ? {
+                      file: stagedUpload.file,
+                      companyId:
+                          effectiveMode === 'separate'
+                              ? null
+                              : (stagedUpload.companyId ?? liveTargetCompany?.id ?? null),
+                      revision:
+                          effectiveMode === 'separate'
+                              ? null
+                              : (stagedUpload.revision ?? liveTargetCompany?.revision ?? null),
+                      associationRevision:
+                          effectiveMode === 'separate'
+                              ? null
+                              : (stagedUpload.associationRevision ?? initialAssociation?.revision ?? null),
+                  }
+                : undefined,
             matchingDomainHint: suppliedMatchingDomainHint,
             expectedWebsiteTargetCompanyId,
             expectedCompanyRevision,
@@ -725,8 +791,8 @@ export const JobModal: React.FC<JobModalProps> = ({
                 }
                 if (result.completedAssociation) {
                     // The link/separation already committed; clear those flags so a
-                    // retry resumes only the failed website update against the
-                    // newly linked Company rather than separating a second time.
+                    // retry resumes only the failed website or logo update against
+                    // the newly linked Company rather than separating a second time.
                     setSeparateCompany(false);
                     setSelectedCompanyId(null);
                     setConfirmCurrentReview(false);
@@ -748,13 +814,33 @@ export const JobModal: React.FC<JobModalProps> = ({
                 }
                 if (result.resetStagedRevision) {
                     setLogoModeChange(undefined);
+                    setStagedUpload((current) =>
+                        current
+                            ? {
+                                  ...current,
+                                  companyId: null,
+                                  revision: null,
+                                  associationRevision: null,
+                              }
+                            : null
+                    );
                 } else if (result.completedAssociation || result.updatedWebsiteCompany) {
                     const completed = result.completedAssociation;
                     const updated = result.updatedWebsiteCompany ?? completed?.company;
                     setLogoModeChange(change => change && updated?.id === change.companyId
                         ? { ...change, revision: updated.revision, associationRevision: completed?.association.revision ?? change.associationRevision }
                         : change);
+                    setStagedUpload((current) => {
+                        if (!current || !updated) return current;
+                        return {
+                            ...current,
+                            companyId: updated.id,
+                            revision: updated.revision,
+                            associationRevision: completed?.association.revision ?? current.associationRevision,
+                        };
+                    });
                 }
+                setLogoUploadFailed(Boolean(result.logoUploadFailed && stagedUpload));
                 if (result.keepOpen) {
                     if (result.errorMessage) {
                         setIdentitySaveError(result.errorMessage);
@@ -763,6 +849,108 @@ export const JobModal: React.FC<JobModalProps> = ({
                 }
             }
         } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleRetryLogoUpload = async () => {
+        if (saving || !stagedUpload || !baselineJob.id) return;
+        const effectiveMode: AssociateJobCompanyMode = separateCompany
+            ? 'separate'
+            : selectedCompanyId
+                ? 'select'
+                : 'automatic';
+        const liveTarget =
+            effectiveMode === 'separate'
+                ? null
+                : effectiveMode === 'select'
+                    ? selectedCompany
+                    : isExistingUnchangedLink
+                        ? initialCompany
+                        : effectiveTargetCompany;
+
+        const targetCompanyId =
+            effectiveMode === 'separate'
+                ? null
+                : (stagedUpload.companyId ?? stagedWebsiteTarget?.companyId ?? liveTarget?.id ?? null);
+        const targetRevision =
+            effectiveMode === 'separate'
+                ? null
+                : (stagedUpload.revision ?? stagedWebsiteTarget?.revision ?? liveTarget?.revision ?? null);
+        const targetAssociationRevision =
+            effectiveMode === 'separate'
+                ? null
+                : (stagedUpload.associationRevision ?? stagedWebsiteTarget?.associationRevision ?? initialAssociation?.revision ?? null);
+
+        setIdentitySaveError(null);
+        setSaving(true);
+        setRetryingUpload(true);
+        try {
+            const result = await onSave(
+                { ...baselineJob },
+                {
+                    jobFieldsDirty: false,
+                    companyIdentityDirty: true,
+                    mode: effectiveMode,
+                    selectedCompanyId: effectiveMode === 'select' ? selectedCompanyId : null,
+                    websiteChanged: false,
+                    logoUpload: {
+                        file: stagedUpload.file,
+                        companyId: targetCompanyId,
+                        revision: targetRevision,
+                        associationRevision: targetAssociationRevision,
+                    },
+                    expectedWebsiteTargetCompanyId: targetCompanyId,
+                    expectedCompanyRevision: targetRevision,
+                    expectedCompanyWasConflict: liveTarget?.reviewState === 'conflict',
+                    expectedAssociationRevision: targetAssociationRevision,
+                }
+            );
+            if (result && typeof result === 'object') {
+                if (result.completedAssociation) {
+                    setSeparateCompany(false);
+                    setSelectedCompanyId(null);
+                    setConfirmCurrentReview(false);
+                    setStagedWebsiteTarget(
+                        result.resetStagedRevision
+                            ? null
+                            : {
+                                  companyId: result.completedAssociation.company.id,
+                                  revision: result.completedAssociation.company.revision,
+                                  wasConflict: result.completedAssociation.company.reviewState === 'conflict',
+                                  associationRevision: result.completedAssociation.association.revision,
+                              }
+                    );
+                } else if (result.resetStagedRevision) {
+                    setStagedWebsiteTarget(null);
+                }
+                if (result.resetStagedRevision) {
+                    setStagedUpload((current) =>
+                        current
+                            ? { ...current, companyId: null, revision: null, associationRevision: null }
+                            : null
+                    );
+                } else if (result.completedAssociation) {
+                    const completed = result.completedAssociation;
+                    setStagedUpload((current) =>
+                        current
+                            ? {
+                                  ...current,
+                                  companyId: completed.company.id,
+                                  revision: completed.company.revision,
+                                  associationRevision: completed.association.revision,
+                              }
+                            : null
+                    );
+                }
+                setLogoUploadFailed(Boolean(result.logoUploadFailed && stagedUpload));
+                if (result.keepOpen && result.errorMessage) {
+                    setIdentitySaveError(result.errorMessage);
+                    setShowCompanyIdentity(true);
+                }
+            }
+        } finally {
+            setRetryingUpload(false);
             setSaving(false);
         }
     };
@@ -793,12 +981,167 @@ export const JobModal: React.FC<JobModalProps> = ({
         ? null
         : selectedCompany?.id ??
           (isExistingUnchangedLink ? initialCompany?.id ?? null : effectiveTargetCompany?.id ?? null);
-    const previewLogoUrl =
-        previewLogoCompanyId && !websiteChanged && !logoModeChange && effectiveTargetCompany?.logoMode !== 'generated'
-            ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null) : null;
-    const effectiveLogoMode = logoModeChange?.mode ?? effectiveTargetCompany?.logoMode;
+    const previewLogoUrl = stagedUpload
+        ? stagedUpload.previewUrl
+        : previewLogoCompanyId &&
+            !logoModeChange &&
+            effectiveTargetCompany?.logoMode !== 'generated' &&
+            (!websiteChanged || effectiveTargetCompany?.logoMode === 'uploaded')
+            ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null)
+            : null;
+    const effectiveLogoMode = stagedUpload
+        ? 'uploaded'
+        : (logoModeChange?.mode ?? effectiveTargetCompany?.logoMode);
     const canChooseLogoMode = allowLogoModeChanges && effectiveTargetCompany &&
         (selectedCompany || (isExistingUnchangedLink && !hasNeedsReview));
+
+    const stageLogoBlob = useCallback(
+        (blob: Blob) => {
+            setUploadFeedbackError(null);
+            setIdentitySaveError(null);
+            setLogoUploadFailed(false);
+
+            if (blob.size === 0) {
+                setUploadFeedbackError(ci.uploadInvalidImage);
+                return;
+            }
+            if (blob.size > MAX_CLIENT_LOGO_BYTES) {
+                setUploadFeedbackError(ci.uploadTooLarge);
+                return;
+            }
+            const mime = (blob.type || '').trim().toLowerCase();
+            if (mime && !ALLOWED_CLIENT_LOGO_MIME_TYPES.has(mime)) {
+                setUploadFeedbackError(ci.uploadUnsupportedFormat);
+                return;
+            }
+
+            const previewUrl = URL.createObjectURL(blob);
+            const capturedCompany = separateCompany
+                ? null
+                : (selectedCompany ?? (isExistingUnchangedLink ? initialCompany : effectiveTargetCompany));
+            setLogoModeChange(undefined);
+            setStagedUpload({
+                file: blob,
+                previewUrl,
+                companyId: capturedCompany?.id ?? null,
+                revision: capturedCompany?.revision ?? null,
+                associationRevision: separateCompany ? null : (initialAssociation?.revision ?? null),
+            });
+        },
+        [
+            ci.uploadInvalidImage,
+            ci.uploadTooLarge,
+            ci.uploadUnsupportedFormat,
+            separateCompany,
+            selectedCompany,
+            isExistingUnchangedLink,
+            initialCompany,
+            effectiveTargetCompany,
+            initialAssociation?.revision,
+        ]
+    );
+
+    const handleFileInputChange = useCallback(
+        (event: React.ChangeEvent<HTMLInputElement>) => {
+            const file = event.target.files?.[0];
+            // Reset value so re-selecting the same filename after discard/fix still fires onChange.
+            event.target.value = '';
+            if (!file) return;
+            stageLogoBlob(file);
+        },
+        [stageLogoBlob]
+    );
+
+    const handleExplicitPasteLogo = useCallback(async () => {
+        if (saving) return;
+        setUploadFeedbackError(null);
+        setIdentitySaveError(null);
+        if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+            setUploadFeedbackError(ci.pasteUnavailable);
+            return;
+        }
+        try {
+            const items = await navigator.clipboard.read();
+            let unsupportedImageSeen = false;
+            for (const item of items) {
+                const matchedType = item.types.find((type) =>
+                    ALLOWED_CLIENT_LOGO_MIME_TYPES.has(type.toLowerCase())
+                );
+                if (matchedType) {
+                    const blob = await item.getType(matchedType);
+                    stageLogoBlob(blob);
+                    return;
+                }
+                if (item.types.some((type) => type.toLowerCase().startsWith('image/'))) {
+                    unsupportedImageSeen = true;
+                }
+            }
+            setUploadFeedbackError(unsupportedImageSeen ? ci.uploadUnsupportedFormat : ci.pasteNoImage);
+        } catch (error: any) {
+            const name = String(error?.name ?? '');
+            const msg = String(error?.message ?? '');
+            if (name === 'NotAllowedError' || name === 'SecurityError' || /denied|permission/i.test(msg)) {
+                setUploadFeedbackError(ci.pastePermissionDenied);
+            } else {
+                setUploadFeedbackError(ci.pasteUnavailable);
+            }
+        }
+    }, [
+        saving,
+        ci.pasteUnavailable,
+        ci.uploadUnsupportedFormat,
+        ci.pasteNoImage,
+        ci.pastePermissionDenied,
+        stageLogoBlob,
+    ]);
+
+    const handleLogoControlPaste = useCallback(
+        (event: React.ClipboardEvent<HTMLDivElement>) => {
+            if (saving) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setUploadFeedbackError(null);
+
+            const clipboardItems = event.clipboardData?.items;
+            if (clipboardItems && clipboardItems.length > 0) {
+                let fallbackImageFile: File | null = null;
+                let nonImageFileSeen = false;
+                for (let i = 0; i < clipboardItems.length; i += 1) {
+                    const item = clipboardItems[i];
+                    if (item.kind !== 'file') continue;
+                    const file = item.getAsFile();
+                    if (!file) continue;
+                    const type = (file.type || item.type || '').toLowerCase();
+                    if (ALLOWED_CLIENT_LOGO_MIME_TYPES.has(type)) {
+                        stageLogoBlob(file);
+                        return;
+                    }
+                    if (type.startsWith('image/') || !type) {
+                        fallbackImageFile = fallbackImageFile ?? file;
+                    } else {
+                        nonImageFileSeen = true;
+                    }
+                }
+                if (fallbackImageFile) {
+                    stageLogoBlob(fallbackImageFile);
+                    return;
+                }
+                if (nonImageFileSeen) {
+                    setUploadFeedbackError(ci.uploadUnsupportedFormat);
+                    return;
+                }
+            }
+
+            const files = event.clipboardData?.files;
+            if (files && files.length > 0) {
+                stageLogoBlob(files[0]);
+                return;
+            }
+
+            setUploadFeedbackError(ci.pasteNoImage);
+        },
+        [saving, stageLogoBlob, ci.uploadUnsupportedFormat, ci.pasteNoImage]
+    );
 
     const persistedLogoState =
         effectiveTargetCompany && !separateCompany
@@ -903,6 +1246,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (hasNeedsReview && !confirmCurrentReview && !selectedCompanyId && !separateCompany) {
             return ci.sourceNeedsReview;
         }
+        if (stagedUpload) return ci.sourceUploadedStaged;
         if (effectiveLogoMode === 'generated') return ci.sourceGenerated;
         if (logoModeChange?.mode === 'automatic') return ci.restoreAutomatic;
         if (effectiveLogoMode === 'uploaded') {
@@ -929,6 +1273,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         confirmCurrentReview,
         selectedCompanyId,
         separateCompany,
+        stagedUpload,
         effectiveLogoMode,
         effectiveTargetCompany?.logoProvider,
         previewLogoUrl,
@@ -989,6 +1334,11 @@ export const JobModal: React.FC<JobModalProps> = ({
                 .replace('{count}', String(effectiveAffectedCount))
                 .replace('{company}', effectiveTargetCompany.displayName);
         }
+        if (stagedUpload && effectiveTargetCompany && effectiveAffectedCount > 1) {
+            return ci.scopeSharedLogo
+                .replace('{count}', String(effectiveAffectedCount))
+                .replace('{company}', effectiveTargetCompany.displayName);
+        }
         if (
             baselineJob.id &&
             initialCompany &&
@@ -1007,6 +1357,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         selectedCompany,
         linkedCompanyId,
         websiteChanged,
+        stagedUpload,
         effectiveAffectedCount,
         isExistingUnchangedLink,
         parsedWebsite,
@@ -1374,12 +1725,113 @@ export const JobModal: React.FC<JobModalProps> = ({
                             )}
                         </div>
 
+                        {allowLogoUpload && (
+                            <div
+                                role="group"
+                                tabIndex={0}
+                                aria-label={ci.uploadSectionLabel}
+                                data-testid="company-logo-upload-control"
+                                onPaste={handleLogoControlPaste}
+                                className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 p-2.5 space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                            >
+                                <div className="flex items-center gap-3">
+                                    <div data-testid="company-logo-upload-preview">
+                                        <CompanyLogo name={previewName} logoUrl={previewLogoUrl} size="lg" />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">
+                                            {ci.uploadSectionLabel}
+                                        </div>
+                                        <div
+                                            data-testid="company-logo-upload-meta"
+                                            className="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5"
+                                        >
+                                            {currentSourceLabel} · {affectedSummaryLabel}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/webp"
+                                    disabled={saving}
+                                    data-testid="company-logo-file-input"
+                                    aria-label={ci.uploadAction}
+                                    className="sr-only"
+                                    onChange={handleFileInputChange}
+                                />
+
+                                <div className="flex flex-wrap gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        data-testid="company-logo-upload-button"
+                                        onClick={() => {
+                                            setUploadFeedbackError(null);
+                                            fileInputRef.current?.click();
+                                        }}
+                                        className="inline-flex items-center gap-1.5 min-h-11 rounded-lg border border-gray-200 dark:border-slate-600 bg-gray-50 dark:bg-slate-800 px-3 text-xs font-medium text-gray-800 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{ci.uploadAction}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        data-testid="company-logo-paste-button"
+                                        onClick={() => {
+                                            void handleExplicitPasteLogo();
+                                        }}
+                                        className="inline-flex items-center gap-1.5 min-h-11 rounded-lg border border-gray-200 dark:border-slate-600 bg-gray-50 dark:bg-slate-800 px-3 text-xs font-medium text-gray-800 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    >
+                                        <Clipboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{ci.pasteAction}</span>
+                                    </button>
+                                    {stagedUpload && (
+                                        <button
+                                            type="button"
+                                            disabled={saving}
+                                            data-testid="company-logo-discard-upload-button"
+                                            onClick={() => {
+                                                setStagedUpload(null);
+                                                setUploadFeedbackError(null);
+                                                setIdentitySaveError(null);
+                                                setLogoUploadFailed(false);
+                                            }}
+                                            className="inline-flex items-center gap-1.5 min-h-11 rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                        >
+                                            <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                            <span>{ci.discardStagedUpload}</span>
+                                        </button>
+                                    )}
+                                </div>
+
+                                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                                    {ci.pasteHint}
+                                </p>
+
+                                {uploadFeedbackError && (
+                                    <p
+                                        role="alert"
+                                        data-testid="company-logo-upload-feedback"
+                                        className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-2 text-xs text-amber-900 dark:text-amber-200"
+                                    >
+                                        {uploadFeedbackError}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
                         {canChooseLogoMode && effectiveTargetCompany && (
                             <div role="group" aria-label={ci.logoModeLabel} className="flex flex-wrap gap-2">
                                 {(['generated', 'automatic'] as const).filter(mode => mode !== effectiveTargetCompany.logoMode || logoModeChange?.mode === mode).map(mode => (
                                     <button key={mode} type="button" disabled={saving} aria-pressed={logoModeChange?.mode === mode}
                                         onClick={() => {
                                             setIdentitySaveError(null);
+                                            setUploadFeedbackError(null);
+                                            setLogoUploadFailed(false);
+                                            setStagedUpload(null);
                                             setLogoModeChange(logoModeChange?.mode === mode ? undefined : {
                                                 mode,
                                                 companyId: effectiveTargetCompany.id,
@@ -1605,14 +2057,28 @@ export const JobModal: React.FC<JobModalProps> = ({
                             </div>
                         )}
 
-                        {/* Inline save/conflict error */}
+                        {/* Inline save/conflict error with logo-only retry */}
                         {identitySaveError && (
                             <div
                                 role="alert"
                                 data-testid="company-identity-save-error"
-                                className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+                                className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300 space-y-2"
                             >
-                                {identitySaveError}
+                                <div>{identitySaveError}</div>
+                                {logoUploadFailed && stagedUpload && baselineJob.id && (
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        data-testid="company-logo-retry-upload-button"
+                                        onClick={() => {
+                                            void handleRetryLogoUpload();
+                                        }}
+                                        className="inline-flex items-center gap-1.5 min-h-9 rounded-md border border-red-300 dark:border-red-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-red-800 dark:text-red-200 hover:bg-red-100/70 dark:hover:bg-red-900/40 disabled:opacity-50 transition-colors"
+                                    >
+                                        <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${retryingUpload ? 'animate-spin' : ''}`} aria-hidden="true" />
+                                        <span>{retryingUpload ? ci.retryingUploadAction : ci.retryUploadAction}</span>
+                                    </button>
+                                )}
                             </div>
                         )}
                     </div>
@@ -1734,7 +2200,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                         <div className="p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 flex items-center gap-3 min-w-0">
                                             <CompanyLogo
                                                 name={initialCompany?.displayName || formData.company}
-                                                imageUrl={
+                                                logoUrl={
                                                     initialCompany?.id
                                                         ? (logoUrlsByCompanyId[initialCompany.id] ?? null)
                                                         : null

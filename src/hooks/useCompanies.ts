@@ -23,6 +23,7 @@ import {
   ResolvedJobCompany,
   SaveCompanyLogoModeParams,
   UpdateCompanyWebsiteParams,
+  UploadCompanyLogoParams,
   User,
 } from '../types';
 
@@ -548,6 +549,69 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     }
   }, []);
 
+  const uploadCompanyLogo = useCallback(async (params: UploadCompanyLogoParams): Promise<Company> => {
+    const ownerId = activeUserIdRef.current;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!ownerId || params.expectedOwnerId !== ownerId || session?.user.id !== ownerId ||
+        activeUserIdRef.current !== ownerId) {
+      throw new Error('User is not authenticated');
+    }
+    const { companyId, file, expectedRevision, jobId, expectedAssociationRevision } = params;
+    const formData = new FormData();
+    formData.append('mode', 'uploaded');
+    formData.append('companyId', companyId);
+    formData.append('expectedRevision', String(expectedRevision));
+    formData.append('jobId', jobId);
+    formData.append('expectedAssociationRevision', String(expectedAssociationRevision));
+    const filename = file instanceof File && file.name ? file.name : 'logo';
+    formData.append('file', file, filename);
+
+    const response = await fetch('/api/company-logos/save', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      body: formData,
+    });
+    const payload = await response.json().catch(() => ({} as Record<string, any>));
+    if (!response.ok || payload.company?.id !== companyId || payload.company.user_id !== ownerId) {
+      const code =
+        typeof payload.code === 'string' && payload.code
+          ? payload.code
+          : response.status === 413
+            ? 'image_too_large'
+            : response.status === 415
+              ? 'unsupported_format'
+              : response.status === 429
+                ? 'rate_limited'
+                : response.status === 409
+                  ? 'company_revision_conflict'
+                  : 'upload_failed';
+      const err = new Error(code) as Error & { code?: string; status?: number };
+      err.code = code;
+      err.status = response.status;
+      throw err;
+    }
+
+    const company = mapDbCompany(payload.company as DbCompanyRow);
+    if (isMountedRef.current && activeUserIdRef.current === ownerId) {
+      mutationVersion.current += 1;
+      setCompaniesById(prev => {
+        if (prev[company.id]?.revision > company.revision) return prev;
+        const next = { ...prev, [company.id]: company };
+        companiesByIdRef.current = next;
+        return next;
+      });
+      setCompanyLogoStatesByCompanyId(prev => {
+        if (!(company.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[company.id];
+        return next;
+      });
+      controlsChannel.current?.postMessage({ userId: ownerId, type: 'upload' });
+    }
+    return company;
+  }, []);
+
   const runAssociation = useCallback(
     async (
       params: AssociateJobCompanyParams,
@@ -1031,6 +1095,7 @@ export const useCompanies = (user: User | null, options: UseCompaniesOptions = {
     logoPreferenceRevision: stateOwnerId === userId ? logoPreferenceRevision : null,
     setCompanyLogoPreference,
     saveCompanyLogoMode,
+    uploadCompanyLogo,
     loading,
     loadFailed,
     hasCompleteSnapshot,

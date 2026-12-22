@@ -182,6 +182,30 @@ export interface SaveCompanyLogoModeParams {
   expectedOwnerId?: string;
 }
 
+export interface UploadCompanyLogoParams {
+  companyId: string;
+  file: Blob;
+  expectedRevision: number;
+  jobId: string;
+  expectedAssociationRevision: number;
+  expectedOwnerId?: string;
+}
+
+export type CompanyLogoUploadErrorCode =
+  | 'image_too_large'
+  | 'dimensions_exceeded'
+  | 'unsupported_format'
+  | 'animated_image_not_allowed'
+  | 'empty_image'
+  | 'invalid_image'
+  | 'company_revision_conflict'
+  | 'association_revision_conflict'
+  | 'company_not_found'
+  | 'rate_limited'
+  | 'storage_upload_failed'
+  | 'internal_error'
+  | 'upload_failed';
+
 export interface JobCompanyIdentitySubmission {
   jobFieldsDirty: boolean;
   companyIdentityDirty: boolean;
@@ -195,6 +219,12 @@ export interface JobCompanyIdentitySubmission {
     revision: number;
     associationRevision: number | null;
     mode: SaveCompanyLogoModeParams['mode'];
+  };
+  logoUpload?: {
+    file: Blob;
+    companyId: string | null;
+    revision: number | null;
+    associationRevision: number | null;
   };
   matchingDomainHint?: string | null;
   expectedWebsiteTargetCompanyId?: string | null;
