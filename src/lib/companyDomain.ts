@@ -1,5 +1,5 @@
 import { parse as parseDomain } from 'tldts';
-import { normalizeCompanyName } from './companyMonogram';
+import { normalizeCompanyName } from './companyMonogram.js';
 import type { Company } from '../types';
 
 export const MAX_COMPANY_WEBSITE_LENGTH = 2048;

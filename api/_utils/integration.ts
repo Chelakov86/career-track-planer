@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_COMPANY_WEBSITE_LENGTH, normalizeCompanyWebsite } from '../../src/lib/companyDomain.js';
 
 // Pure helpers for the /api/integration/jobs endpoint: token handling,
 // request validation, deduplication, and snake_case -> camelCase mapping.
@@ -142,6 +143,7 @@ export interface CreateJobInput {
   notes: string;
   salary?: string;
   link?: string;
+  companyDomainHint?: string;
   dateAdded?: string;
 }
 
@@ -161,6 +163,10 @@ export const validateCreateJob = (body: unknown): CreateJobInput | ValidationErr
   if (isValidationError(salary)) return salary;
   const link = optionalLink(body);
   if (isValidationError(link)) return link;
+  const companyWebsite = optionalString(body, 'companyWebsite', MAX_COMPANY_WEBSITE_LENGTH);
+  if (isValidationError(companyWebsite)) return companyWebsite;
+  const website = normalizeCompanyWebsite(companyWebsite);
+  if (!website.ok) return fail('companyWebsite must be a public employer domain or HTTP(S) URL');
   const dateAdded = optionalDate(body, 'dateAdded');
   if (isValidationError(dateAdded)) return dateAdded;
 
@@ -172,6 +178,7 @@ export const validateCreateJob = (body: unknown): CreateJobInput | ValidationErr
     notes: notes ?? '',
     ...(salary !== undefined ? { salary } : {}),
     ...(link !== undefined ? { link } : {}),
+    ...(website.domain !== null ? { companyDomainHint: website.domain } : {}),
     ...(dateAdded !== undefined ? { dateAdded } : {})
   };
 };

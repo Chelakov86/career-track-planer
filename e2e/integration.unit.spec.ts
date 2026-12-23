@@ -354,6 +354,9 @@ class FakeQuery {
 class FakeDb {
   tables: Record<string, Row[]>;
   onJobRead?: (job: Row) => void;
+  onAssociate = async (_args: Row): Promise<{ error: { code: string } | null }> =>
+    ({ error: null });
+  associations: Row[] = [];
   /** Every eq/is filter the handler sent; PostgREST puts these in the URL. */
   filterLog: { table: string; operation: string; column: string; value: unknown }[] = [];
 
@@ -410,7 +413,17 @@ class FakeDb {
   }
 
   client() {
-    return { from: (table: string) => new FakeQuery(this, table) };
+    return {
+      from: (table: string) => new FakeQuery(this, table),
+      rpc: async (name: string, args: Row) => {
+        expect(name).toBe('associate_integration_job_company');
+        expect(this.tables.jobs).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: args.p_job_id, user_id: args.p_user_id })
+        ]));
+        this.associations.push(args);
+        return this.onAssociate(args);
+      }
+    };
   }
 }
 
@@ -477,6 +490,7 @@ test.describe('integration jobs handler scope boundary', () => {
     expect(status).toBe(201);
     expect(body.deduplicated).toBe(false);
     expect(Object.keys(body.job)).toEqual(['id']);
+    expect(db.associations).toEqual([]);
     expect(db.audit.map(entry => entry.action)).toEqual(['job.created']);
   });
 
@@ -506,6 +520,107 @@ test.describe('integration jobs handler scope boundary', () => {
     expect(body.job.interviewRounds).toHaveLength(1);
     expect(body.job.interviewRounds[0].roundName).toBe('Intro');
   });
+});
+
+test.describe('integration company website hints', () => {
+  const listing = 'https://www.linkedin.com/jobs/view/123';
+  const application = { company: 'Acme GmbH', position: 'Developer', link: listing };
+
+  test('validates public websites under the editor rules', () => {
+    for (const companyWebsite of [undefined, null, '', ' \t ']) {
+      expect(validateCreateJob({ ...application, companyWebsite })).not.toHaveProperty('companyDomainHint');
+    }
+    for (const companyWebsite of ['münchen.de', 'http://www.münchen.de./jobs?ref=private#apply']) {
+      expect(validateCreateJob({ ...application, companyWebsite })).toMatchObject({
+        companyDomainHint: 'xn--mnchen-3ya.de', link: listing
+      });
+    }
+    const prefix = 'https://acme.de/';
+    expect(validateCreateJob({ ...application, companyWebsite: prefix.padEnd(2048, 'a') }))
+      .toHaveProperty('companyDomainHint', 'acme.de');
+    expect(validateCreateJob({ ...application, companyWebsite: prefix.padEnd(2049, 'a') }))
+      .toHaveProperty('code', 'invalid_request');
+  });
+
+  test('rejects hostile or non-public explicit websites before creation', async () => {
+    const db = new FakeDb(['jobs:create']);
+    for (const companyWebsite of [
+      42, {}, 'file:///etc/hosts', 'https://user:pass@acme.de', 'http://127.0.0.1',
+      'https://[::1]', 'router.home.arpa', 'co.uk', 'acme.de:8080', 'boards.greenhouse.io'
+    ]) {
+      expect(await callHandler(db, 'POST', { ...application, companyWebsite })).toMatchObject({
+        status: 400, body: { code: 'invalid_request' }
+      });
+    }
+    expect(db.tables.jobs).toHaveLength(1);
+    expect(db.associations).toEqual([]);
+    expect(db.audit).toEqual([]);
+  });
+
+  test('checks exact scope, expiry and revocation before accepting a hint', async () => {
+    for (const [scopes, token, status, code] of [
+      [['jobs:read', 'interviews:read'], {}, 403, 'insufficient_scope'],
+      [['jobs:create'], { expires_at: '2000-01-01T00:00:00Z' }, 401, 'token_expired'],
+      [['jobs:create'], { revoked_at: '2026-01-01T00:00:00Z' }, 401, 'unauthorized']
+    ] as const) {
+      const db = new FakeDb([...scopes]);
+      Object.assign(db.tables.integration_tokens[0], token);
+      expect(await callHandler(db, 'POST', { ...application, companyWebsite: 'acme.de' }))
+        .toMatchObject({ status, body: { code } });
+      expect(db.tables.jobs).toHaveLength(1);
+      expect(db.associations).toEqual([]);
+      expect(db.audit).toEqual([]);
+    }
+  });
+
+  test('uses the persisted job and token owner, redacts the hint and deduplicates before association', async () => {
+    const db = new FakeDb(['jobs:create', 'jobs:read'], { user_id: 'user-2', ...application });
+    const result = await callHandler(db, 'POST', {
+      ...application, companyWebsite: 'https://www.acme.de/path?secret=private#fragment',
+      user_id: 'user-2', id: JOB_ID
+    });
+    expect(result.status).toBe(201);
+    const newJob = db.tables.jobs[1];
+    expect(result.body).toEqual({ job: mapJob(newJob), deduplicated: false });
+    expect(newJob).toMatchObject({ user_id: USER_ID, link: listing });
+    expect(newJob).not.toHaveProperty('company_website');
+    expect(db.associations).toEqual([{
+      p_user_id: USER_ID, p_job_id: newJob.id,
+      p_expected_company_name: application.company, p_domain_hint: 'acme.de'
+    }]);
+    expect(db.audit[0]).toMatchObject({ user_id: USER_ID, job_id: newJob.id, action: 'job.created' });
+    expect(db.audit[0].details).toEqual({
+      company: application.company, position: application.position, status: 'RESEARCH'
+    });
+
+    for (const duplicate of [{ ...application, position: 'Other' }, { ...application, link: '' }]) {
+      expect(await callHandler(db, 'POST', { ...duplicate, companyWebsite: 'other.de' }))
+        .toEqual({ status: 200, body: { job: mapJob(newJob), deduplicated: true } });
+    }
+    expect(db.associations).toHaveLength(1);
+    expect(db.tables.jobs).toHaveLength(2);
+    expect(await callHandler(db, 'GET')).toEqual({ status: 200, body: { jobs: [mapJob(newJob)] } });
+    expect(db.audit.map(row => row.action)).toEqual(['job.created', 'job.deduplicated', 'job.deduplicated']);
+  });
+
+  for (const failure of ['RPC error', 'thrown error']) {
+    test(`acknowledges the created job if association fails with a ${failure}`, async () => {
+      const db = new FakeDb(['jobs:create', 'interviews:read']);
+      db.onAssociate = async () => {
+        if (failure === 'thrown error') throw new Error('RPC unavailable');
+        return { error: { code: 'P0001' } };
+      };
+      const payload = { ...application, companyWebsite: 'acme.de' };
+      const result = await callHandler(db, 'POST', payload);
+      const id = db.tables.jobs[1].id;
+      expect(result).toEqual({ status: 201, body: { job: { id }, deduplicated: false } });
+      expect(await callHandler(db, 'POST', payload))
+        .toEqual({ status: 200, body: { job: { id }, deduplicated: true } });
+      expect(db.associations).toHaveLength(1);
+      expect(db.tables.jobs).toHaveLength(2);
+      expect(db.audit.map(row => row.action)).toEqual(['job.created', 'job.deduplicated']);
+    });
+  }
 });
 
 test.describe('integration jobs handler audit log', () => {

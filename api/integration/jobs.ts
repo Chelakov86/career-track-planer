@@ -308,6 +308,23 @@ export async function handleIntegrationJobs(
         .select()
         .single();
       if (error) throw new Error(error.message);
+      if (input.companyDomainHint) {
+        // A failed association leaves the saved job available for repair in
+        // the app. A retry of POST still takes the existing deduplication path.
+        try {
+          const { error: associationError } = await supabase.rpc('associate_integration_job_company', {
+            p_user_id: userId,
+            p_job_id: data.id,
+            p_expected_company_name: data.company,
+            p_domain_hint: input.companyDomainHint
+          });
+          if (associationError) {
+            console.error('Integration company association failed:', associationError.code);
+          }
+        } catch {
+          console.error('Integration company association request failed');
+        }
+      }
       await writeAudit(supabase, token, 'job.created', data, { status: data.status });
       return res.status(201).json({
         job: canReadJobs ? mapJob(data) : { id: data.id },

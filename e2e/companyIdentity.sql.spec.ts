@@ -904,7 +904,72 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       ])
     ).rejects.toThrow(/company_not_found/);
 
-    // 8. Owner A's initial public.jobs (and all public.application_events) are 100% untouched.
+    // Integration POST uses the service-only matcher once the job is saved.
+    const agentJob = (await db.query<{ id: string }>(
+      `INSERT INTO public.jobs (user_id, company, position) VALUES ($1, 'Google GmbH', 'Agent Role') RETURNING id`,
+      [ownerA]
+    )).rows[0];
+    const integrationMigration = readFileSync('migrations/add_integration_company_website.sql', 'utf8');
+    await db.exec(integrationMigration);
+    await db.exec(integrationMigration);
+    await db.exec('ALTER ROLE service_role BYPASSRLS');
+
+    const versionQuery = 'SELECT updated_at FROM public.jobs WHERE id = $1 AND user_id = $2';
+    const versionBeforeHint = (await db.query(versionQuery, [agentJob.id, ownerA])).rows;
+    const associateAgentJob = `SELECT public.associate_integration_job_company(
+      p_user_id => $1, p_job_id => $2, p_expected_company_name => 'Google GmbH', p_domain_hint => $3
+    )`;
+    // Simulate the app repairing the missing association before POST can
+    // attach its hint.
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerA]);
+    await db.exec('SET ROLE authenticated');
+    const repaired = (await db.query(
+      'SELECT company_id, domain_hint, association_revision FROM public.associate_job_company($1, $2)',
+      [agentJob.id, 'Google GmbH']
+    )).rows[0];
+    expect(repaired).toEqual({
+      company_id: googleGmbhAssoc.company_id, domain_hint: null, association_revision: 1
+    });
+    await expect(db.query(associateAgentJob, [ownerA, agentJob.id, 'google.com']))
+      .rejects.toThrow(/permission denied/);
+    await db.exec('RESET ROLE');
+
+    await db.exec('SET ROLE service_role');
+    await expect(db.query(associateAgentJob, [ownerB, agentJob.id, 'google.com']))
+      .rejects.toThrow(/job_not_found/);
+    await db.query(associateAgentJob, [ownerB, ownerBJob.id, 'google.com']);
+    await db.query(associateAgentJob, [ownerA, agentJob.id, 'google.com']);
+    await db.query(associateAgentJob, [ownerA, agentJob.id, 'different.com']);
+    await db.exec('RESET ROLE');
+
+    await db.exec('SET ROLE authenticated');
+    const appAssociations = (await db.query(`
+      SELECT jc.job_id, jc.company_id, jc.domain_hint, jc.revision, c.website_domain,
+             c.domain_provenance, c.logo_mode, c.logo_object_path
+      FROM public.job_companies jc
+      JOIN public.companies c ON c.id = jc.company_id
+      WHERE jc.job_id = ANY($1::uuid[])
+    `, [[agentJob.id, ownerBJob.id]])).rows;
+    expect(appAssociations).toEqual([{
+      job_id: agentJob.id,
+      company_id: googleGmbhAssoc.company_id,
+      domain_hint: 'google.com',
+      revision: 2,
+      website_domain: 'google.com',
+      domain_provenance: 'user_confirmed',
+      logo_mode: 'uploaded',
+      logo_object_path: 'u/c/upload.png',
+    }]);
+    await db.exec('RESET ROLE');
+    const ownerBAssociation = (await db.query(
+      'SELECT user_id, company_id, domain_hint FROM public.job_companies WHERE job_id = $1',
+      [ownerBJob.id]
+    )).rows[0];
+    expect(ownerBAssociation).toMatchObject({ user_id: ownerB, domain_hint: 'google.com' });
+    expect(ownerBAssociation.company_id).not.toBe(googleGmbhAssoc.company_id);
+    expect((await db.query(versionQuery, [agentJob.id, ownerA])).rows).toEqual(versionBeforeHint);
+
+    // 8. Owner A's initial jobs and the Event Log remain unchanged.
     const ownerAJobsAfter = (await db.query(
       `SELECT * FROM public.jobs WHERE id = ANY($1::uuid[]) ORDER BY id`,
       [seededJobs.map((j) => j.id)]

@@ -125,8 +125,9 @@ Run pending SQL files manually in the Supabase Dashboard SQL Editor. The filenam
 21. [`add_company_logo_controls.sql`](migrations/add_company_logo_controls.sql)
 22. [`add_company_logo_upload.sql`](migrations/add_company_logo_upload.sql)
 23. [`add_company_logo_forget.sql`](migrations/add_company_logo_forget.sql)
+24. [`add_integration_company_website.sql`](migrations/add_integration_company_website.sql)
 
-Check what has already been applied before running a file: some earlier migrations are not safe to rerun (rerun company migrations 15–23 in order because later files replace earlier functions). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`). Migration 23 enables removal of unused Companies from the sidebar logo settings. Due Storage deletions retry during subsequent server-side logo operations and at the daily [Vercel cleanup run](api/README.md#scheduled-company-logo-cleanup).
+Check what has already been applied before running a file: some earlier migrations are not safe to rerun (rerun company migrations 15–24 in order because later files replace earlier functions). npm scripts do not apply migrations. Deleting a Job Application cascades to its Interview Rounds, Application Events, and `job_companies` link (while retaining the saved `Company`). Migration 23 enables removal of unused Companies from the sidebar logo settings. Due Storage deletions retry during subsequent server-side logo operations and at the daily [Vercel cleanup run](api/README.md#scheduled-company-logo-cleanup).
 
 Analytics counts status transitions from the event log, so moving an application back and applying again records another application event. Existing applications receive best-effort backfilled events when the event-log migration runs. Interview counts use Interview Round dates; the timeline still derives milestones from application fields and rounds. See the [event-log decision](docs/adr/0001-application-event-log.md) for details.
 
@@ -257,7 +258,9 @@ server API writes them.
 2. Set the server-side environment variables in Vercel (never with a `VITE_`
    prefix): `SUPABASE_SERVICE_ROLE_KEY`, and optionally `SUPABASE_URL`
    (falls back to `VITE_SUPABASE_URL`).
-3. Deploy, sign in, open **Integration** in the sidebar, and create a token
+3. Apply the Company migrations through [`add_integration_company_website.sql`](migrations/add_integration_company_website.sql)
+   before deploying support for `companyWebsite`.
+4. Deploy, sign in, open **Integration** in the sidebar, and create a token
    per agent. Copy it immediately — it cannot be shown again. Revoke it
    there at any time to cut off that agent.
 
@@ -277,7 +280,7 @@ curl "$CAREERTRACK_URL/api/integration/jobs" \
 curl -X POST "$CAREERTRACK_URL/api/integration/jobs" \
   -H "Authorization: Bearer $CAREERTRACK_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"company":"Acme","position":"Scrum Master","location":"Munich","link":"https://example.com/job/1"}'
+  -d '{"company":"Acme","position":"Scrum Master","location":"Munich","link":"https://example.com/job/1","companyWebsite":"https://acme.com/careers"}'
 
 # Update status (jobs:update-status) and/or notes (jobs:update-notes).
 # timezoneOffsetMinutes follows Date.getTimezoneOffset() so the
@@ -287,6 +290,19 @@ curl -X PATCH "$CAREERTRACK_URL/api/integration/jobs" \
   -H 'Content-Type: application/json' \
   -d '{"id":"<job-uuid>","status":"APPLIED","timezoneOffsetMinutes":-60}'
 ```
+
+POST accepts an optional `companyWebsite` of up to 2,048 characters. Supply a
+bare public employer domain or an HTTP(S) URL. Omitted, blank, and `null`
+values are treated as absent. The same rules as the application editor apply.
+Credentials, nonstandard ports, IP addresses, private hosts, public suffixes,
+and shared hiring platforms are rejected with `400 invalid_request`. Use
+`link` for the job listing.
+
+A new application returns `201` with `deduplicated: false`. Its Company
+association can store the normalized hostname as a hint. The application
+remains saved if association fails, and you can repair the link in the app.
+A duplicate returns `200` with `deduplicated: true` and keeps its existing
+Company association. Company hints are private to the app.
 
 Responses are camelCase JSON (`{ "jobs": [...] }` / `{ "job": {...} }`);
 errors are `{ "code": "...", "error": "..." }` with matching HTTP status.
