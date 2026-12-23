@@ -13,7 +13,7 @@ This run covers [#127](https://github.com/Chelakov86/career-track-planer/issues/
 | Playwright Chromium with only `e2e/*.{unit,sql}.spec.ts` selected and no auth or web server | 186 passed. Handler dependencies are stubbed. SQL migrations run in local PGlite with two owner identities and Storage policy fixtures. |
 | Fixture-backed Playwright browser selection | Chromium desktop 57 passed and 1 skipped. Emulated tablet 50 passed and 8 skipped. Emulated Pixel 5 48 passed and 10 skipped. Skips are profile-specific. The strengthened Chromium outage case also passed in a focused rerun. |
 | `vercel dev --local --listen 127.0.0.1:3137` with loopback-only fake Supabase settings and both providers off | `POST` to resolve, search, save and forget and `GET` to cleanup and Integration jobs each returned 401 without a credential. Authenticated route behavior was exercised with handler fixtures. |
-| Physical clipboard and touch | Gap. No hand-held devices were available. Browser-emulated permission, clipboard and touch checks do not cover the OS prompts, native clipboard or physical gestures. |
+| Physical clipboard and touch | Open. No hand-held device was available for OS permission prompts, a native clipboard image or a finger-driven drag. |
 
 For the isolated browser run, use the Chromium, 768 × 1024 tablet and Pixel 5 profiles from [Playwright config](../playwright.config.ts). Start Vite with loopback-only dummy Supabase credentials, use an empty storage state, omit the auth setup dependency and set `TEST_TAILWIND_PATH` to a local copy of the Tailwind script loaded by the app. Select `company(Identity|Logo(Controls|Discovery|Forget|Presentation|Resolution|Upload))\.spec\.ts|job-table-view\.spec\.ts|network-fetches\.spec\.ts`. For the full suite, follow the [test account setup](../README.md#testing) with credentials belonging to the isolated project.
 
@@ -34,22 +34,34 @@ The app's migrations assume an existing owner-scoped `jobs` table. The follow-up
 | Opt-out, upload and removal | Passed. Opt-out stopped search and resolve with zero fixture calls, preserved the cached image and rejected an older preference revision. Manual upload remained available. A linked Company returned 409 on forget. Deleting its last job retained the Company. Forgetting it when unused removed the Company and the private Storage object. |
 | Association and retention races | Passed. Two concurrent authenticated associations reused one Company. A foreign job update matched zero rows. Forget and saved-Company selection raced in real Postgres and recovery left a valid link. |
 
+## Browser and device follow-up
+
+The browser follow-up started from `f1dc09e1990360b9abc2dfae6c885abea1efa966` and included the geometry and drag-preview assertions in this PR. It ran the presentation, resolution and upload Playwright suites with the app's Tailwind script. Chromium desktop passed 10 cases, the emulated 768 × 1024 tablet passed 5, and emulated Pixel 5 passed 7. The 14 profile-specific skips were expected.
+
+| Follow-up check | Result |
+| --- | --- |
+| Delayed image geometry | Passed. Kanban logo, title, edit and details bounds stayed identical through image decode. Table and mobile-list logo, title, Details and Move bounds stayed identical in German/light and English/dark across the desktop, tablet and Pixel 5 profiles. |
+| Touch drag preview | Passed on emulated Pixel 5. The preview remained visible while the original row was hidden and its cooldown expired. No additional resolver request was made until the original row was visible again. |
+| Cooldown during scroll and reload | Against isolated Supabase and local Vercel, one fixture provider call recorded a miss and a future retry time. Scrolling the row out of view and back made zero additional resolver or provider calls. Reload made one additional first-party resolver call. It returned the same persisted retry time and made zero additional provider calls. Zero first-party calls on reload remains an open A5 gap. |
+| Browser clipboard and touch input | Passed in Chromium using the Pixel 5 profile. A real Chromium `ClipboardItem` write and the editor's Paste button staged a PNG and saved a private WebP through Vercel and Supabase. An emulated long press, move and drop advanced the application to To Apply, and Supabase stored the new status. |
+| Physical clipboard and touch | Pending device access. On an isolated account, copy a test PNG using the device's clipboard, paste and save it from the Company editor, and check the permission-denied path and file-upload fallback. Long-press an application, drag it to the next stage, release and reload to verify the status. Record the device, OS, browser and results. |
+
 ## Acceptance evidence
 
 | Scenario | Result and remaining evidence |
 | --- | --- |
-| A1 · First paint and failure | Browser fixture distinguishes Amazon, Apple and Adobe, retains the tile dimensions through delayed decode, handles failed private images and exercises create, edit, move and delete after observing a 503 from the resolver. Real Supabase and local Vercel also passed Chromium CRUD with both provider switches off. Title and control coordinates were not measured. |
+| A1 · First paint and failure | Browser fixtures distinguish Amazon, Apple and Adobe, handle failed private images and preserve title and action geometry through delayed decode. Real Supabase and local Vercel passed Chromium CRUD with both provider switches off. |
 | A2 · Existing data | PGlite passes two-owner backfill and conflict checks. The isolated native Supabase run passes the 1,001-job rerun and preserves exact job, round and event snapshots. |
 | A3 · Identity and correction | SQL and browser fixtures exercise matching, separation, shared edits, conflict and stale-write handling. The browser checks persistence after reload and byte-for-byte unchanged desktop CSV for a website-only correction. Real concurrent associations reused one Company. |
 | A4 · Creation and editing | Browser fixtures exercise saved suggestions, free text, cancellation, staged edits and upload retry after creation without a duplicate job or event. Physical touch is pending. |
-| A5 · Visible work only | Browser fixtures exercise duplicates, two tabs, hidden and collapsed rows. SQL fixtures exercise claims, the concurrency cap and cooldown. Drag-preview request counts, reload during cooldown and concurrent Vercel functions against one isolated Supabase database remain pending. |
+| A5 · Visible work only | Browser fixtures cover duplicates, two tabs, collapsed rows and zero requests from the isolated drag preview. The isolated backend prevented repeat provider work after scroll and reload. The browser made one first-party recheck after reload. Concurrent automatic claims across two real Vercel sessions remain fixture coverage. |
 | A6 · Provider outcomes | Handler fixtures pass image validation, ambiguity, indexing, timeout, misses, quota, 429 and fallback. Live Hunter fails the format gate in this run. Live Logo.dev and real provider credit accounting remain pending. |
 | A7 · Freshness and races | SQL and handler fixtures pass exact 90-day eligibility, ETag reuse, stale-image retention, manual precedence and late-result rejection. A real refresh against a loopback provider updated the Company while preserving the job version and events during PATCH. Further stale upload and refresh interleavings remain fixture coverage. |
-| A8 · Customization | Browser and handler fixtures cover upload, emulated paste and permission denial, image rejection, preview cleanup, retry and switching modes. An authenticated upload and private read passed on real Storage. Physical clipboard and device-to-device persistence remain pending. |
+| A8 · Customization | Browser and handler fixtures cover upload, emulated permission denial, image rejection, preview cleanup, retry and switching modes. Chromium's Clipboard API, paste preview, authenticated upload and private read passed against isolated Storage. Physical clipboard and device-to-device persistence remain pending. |
 | A9 · Privacy and isolation | Browser, handler and SQL fixtures cover failed preference reads, sign-out and account switching. The native run passed two real sessions, foreign row and object access denial, opt-out and stale preference checks. Captured requests went to the loopback fixture. Live application egress remains pending. |
 | A10 · Retention | Browser and SQL fixtures cover retained Company reuse and cleanup retry. Real Vercel and Storage passed linked forget rejection, retention after job deletion, concurrent relink recovery, removal of an unused Company and object cleanup. |
 | A11 · Integration | Handler and SQL fixtures cover legacy and hinted POST. Isolated HTTP passed hinted POST, deduplication, scope gating, expiry, revocation, redaction and audit. A logo-only change allowed the interleaved PATCH. A real job edit returned 409 without a write audit. |
-| A12 · Consistent presentation | Browser fixtures exercise both board modes, details, editor, Timeline, Schedule and Analytics across German, English, light and dark. CSV and keyboard coverage run separately. Physical touch and drag-preview coverage are pending. |
+| A12 · Consistent presentation | Browser fixtures exercise both board modes, details, editor, Timeline, Schedule and Analytics across German, English, light and dark. The emulated Pixel 5 demonstrated drag-preview rendering and persisted the stage change after a touch drop. Physical touch remains pending. |
 
 ## Sanitized provider traffic
 

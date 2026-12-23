@@ -53,7 +53,7 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
   test('A1: first paint renders distinctive monograms, delayed private image decodes without layout shift in light/dark themes, and failures never block job CRUD', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Runs once in Chromium');
     const logoBytes = await makeWebpLogo(30, 120, 240);
-    await installOfflineLayoutStyles(page);
+    if (!process.env.TEST_TAILWIND_PATH) await installOfflineLayoutStyles(page);
     const state = await setupMockSupabase(page, { userId: OWNER_A, seedInitialCompany: false });
 
     const jobAmazonId = '00000000-0000-4000-8000-000000001001';
@@ -117,14 +117,24 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     await expect(appleLogo).toHaveAttribute('data-company-monogram', 'AP');
     await expect(adobeLogo).toHaveAttribute('data-company-monogram', 'AD');
 
-    let beforeBounds: { width: number; height: number } | null;
+    const measureCard = async () => {
+      const bounds = await Promise.all([
+        amazonLogo.boundingBox(),
+        amazonCard.getByText('SDE', { exact: true }).boundingBox(),
+        amazonCard.getByRole('button', { name: TRANSLATIONS.de.board.editJob }).boundingBox(),
+        amazonCard.getByRole('button', { name: TRANSLATIONS.de.board.viewDetails }).boundingBox(),
+      ]);
+      for (const box of bounds) expect(box).not.toBeNull();
+      return bounds;
+    };
+    let beforeBounds;
     try {
       await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'monogram');
-      beforeBounds = await amazonLogo.boundingBox();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      beforeBounds = await measureCard();
     } finally {
       releaseImage();
     }
-    expect(beforeBounds).toBeTruthy();
 
     // Delayed private image loads for Amazon; Apple & Adobe gracefully keep monograms
     await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'image', { timeout: 5000 });
@@ -132,9 +142,7 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     await expect(adobeLogo).toHaveAttribute('data-company-logo-state', 'monogram');
     await expect.poll(() => failedResolutions.has(companyAdobeId)).toBe(true);
 
-    const afterBounds = await amazonLogo.boundingBox();
-    expect(afterBounds?.width).toBe(beforeBounds?.width);
-    expect(afterBounds?.height).toBe(beforeBounds?.height);
+    expect(await measureCard()).toEqual(beforeBounds);
 
     // Verify decorative image semantics in dark mode
     await page.evaluate(() => document.documentElement.classList.add('dark'));
@@ -345,6 +353,56 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
 
     await page1.close();
     await page2.close();
+  });
+
+  test('A5 mobile: an isolated touch drag preview does not restart an eligible logo lookup', async ({ page, context, isMobile }) => {
+    test.skip(!isMobile, 'Uses the Pixel 5 touch profile.');
+    test.skip(!process.env.TEST_TAILWIND_PATH, 'Requires the app layout CSS.');
+    await page.clock.install();
+    const state = await setupMockSupabase(page);
+    const companyId = state.companies[0].id;
+    const retryDelay = 60_000;
+    const requests: string[] = [];
+    await page.route('**/api/company-logos/resolve', async route => {
+      requests.push(route.request().postDataJSON().companyId);
+      const json = requests.length === 1
+        ? { outcome: 'missing', revision: 1, retryAt: new Date(Date.now() + retryDelay).toISOString() }
+        : { outcome: 'disabled', revision: 1 };
+      await route.fulfill({ json });
+    });
+
+    await page.goto('/');
+    const card = page.getByTestId('job-board').locator('.job-card').filter({ hasText: state.jobs[0].position });
+    await card.scrollIntoViewIfNeeded();
+    await expect.poll(() => requests).toEqual([companyId]);
+
+    const touch = await context.newCDPSession(page);
+    const box = await card.boundingBox();
+    if (!box) throw new Error('Expected the persisted job card to be visible');
+    const touchPoint = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint] });
+    const preview = page.getByTestId('job-card-drag-preview');
+    try {
+      await expect(preview).toBeVisible();
+      await expect(preview.getByTestId('company-logo')).toHaveAttribute('data-company-monogram', 'AC');
+
+      // Remove the source from intersection testing while keeping the preview
+      // mounted, so the two instances cannot mask an extra lookup by coalescing.
+      await card.evaluate(element => { element.style.display = 'none'; });
+      await expect(card).toBeHidden();
+      await page.clock.runFor(250);
+      await page.clock.fastForward(retryDelay);
+      await expect(preview).toBeVisible();
+      expect(requests).toEqual([companyId]);
+      expect(state.logoStorageGetPaths).toEqual([]);
+    } finally {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+
+    await expect(preview).toBeHidden();
+    await card.evaluate(element => { element.style.removeProperty('display'); });
+    await card.scrollIntoViewIfNeeded();
+    await expect.poll(() => requests).toEqual([companyId, companyId]);
   });
 
   test('A5 mobile: collapsed status accordion skips resolution until expanded', async ({ page }, testInfo) => {
