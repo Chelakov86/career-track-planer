@@ -961,7 +961,7 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       logo_object_path: 'u/c/upload.png',
     }]);
     await db.exec('RESET ROLE');
-    const ownerBAssociation = (await db.query(
+    const ownerBAssociation = (await db.query<{ user_id: string; company_id: string; domain_hint: string }>(
       'SELECT user_id, company_id, domain_hint FROM public.job_companies WHERE job_id = $1',
       [ownerBJob.id]
     )).rows[0];
