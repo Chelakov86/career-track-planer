@@ -1190,7 +1190,7 @@ test.describe('Company pagination, error isolation and link repair (#117)', () =
 });
 
 test.describe('Company selection, website corrections, separation and review resolution (#118)', () => {
-  test('shared website correction updates all linked applications, persists across reload, and bypasses job edits without changing history', async ({ page }) => {
+  test('shared website correction updates all linked applications, persists across reload, and bypasses job edits without changing history', async ({ page, isMobile }) => {
     const state = await setupMockSupabase(page);
     const today = state.jobs[0].date_added;
     const acmeCompanyId = state.companies[0].id;
@@ -1225,6 +1225,10 @@ test.describe('Company selection, website corrections, separation and review res
     });
 
     await page.goto('/');
+    if (isMobile) {
+      const accordion = page.locator('[data-column-id="APPLIED"] .column-accordion-button');
+      if (await accordion.getAttribute('aria-expanded') === 'false') await accordion.click();
+    }
     await expect(page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Backend Engineer' }).first()).toBeVisible({ timeout: 10000 });
 
     const job1UpdatedBefore = state.jobs[0].updated_at;
