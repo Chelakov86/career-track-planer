@@ -1,3 +1,4 @@
+import { JobCompanyLogo } from './JobCompanyLogo';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ApplicationStatus, JobApplication, Language, ScheduleBlock } from '../types';
 import { generateTaskAdvice } from '../services/geminiService';
@@ -583,8 +584,9 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
             </div>
 
             <div id={titleId} className="min-w-0">
-              <p className="text-sm font-bold text-gray-900 dark:text-white [overflow-wrap:anywhere]">
-                {job.company}
+              <p className="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-white">
+                <JobCompanyLogo job={job} />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{job.company}</span>
               </p>
               <p className="text-sm text-gray-600 dark:text-slate-300 [overflow-wrap:anywhere]">
                 {job.position}
@@ -1115,7 +1117,10 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           {overlappingInterviews.map(item => (
                             <div key={item.round.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                               <span className="font-semibold tabular-nums shrink-0">{item.formattedTime}</span>
-                              <span className="font-medium [overflow-wrap:anywhere]">{item.job.company}</span>
+                              <span className="flex items-center gap-2 min-w-0 font-medium">
+                                <JobCompanyLogo job={item.job} />
+                                <span className="min-w-0 [overflow-wrap:anywhere]">{item.job.company}</span>
+                              </span>
                               <span className="text-purple-700/80 dark:text-purple-300/90 [overflow-wrap:anywhere]">
                                 — {item.job.position}
                               </span>

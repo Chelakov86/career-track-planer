@@ -142,8 +142,8 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
   const activeUserIdRef = useRef<string | null>(userId);
   activeUserIdRef.current = userId;
 
-  // Visible instances: instanceKey (e.g. persisted jobId) -> companyId
-  const visibleInstancesRef = useRef<Map<string, string>>(new Map());
+  // Multiple visible instances can refer to the same persisted job.
+  const visibleInstancesRef = useRef(new Map<string, { jobId: string; companyId: string }>());
 
   // Authenticated Storage object URL cache (revoked on replacement / sign-out / unmount)
   const objectUrlByPathRef = useRef<Map<string, string>>(new Map());
@@ -274,7 +274,7 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
       clearAllSessionState();
       // Only clear visible instances on sign-out or switching between two
       // authenticated accounts; transitioning null -> userId happens in the
-      // same commit where JobCard mounts and registers its visibility.
+      // same commit where the first visible views mount.
       if (previousUserId !== null || userId === null) {
         visibleInstancesRef.current.clear();
       }
@@ -358,16 +358,16 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
   }, []);
 
   const reportCompanyVisibility = useCallback(
-    (instanceKey: string, companyId: string | null, isVisible: boolean) => {
+    (instanceId: string, jobId: string, companyId: string | null) => {
       const map = visibleInstancesRef.current;
-      const prev = map.get(instanceKey);
-      if (isVisible && companyId) {
-        if (prev === companyId) return;
-        map.set(instanceKey, companyId);
+      const prev = map.get(instanceId);
+      if (companyId) {
+        if (prev?.jobId === jobId && prev.companyId === companyId) return;
+        map.set(instanceId, { jobId, companyId });
         setVisibilityVersion((v) => v + 1);
       } else {
         if (prev === undefined) return;
-        map.delete(instanceKey);
+        map.delete(instanceId);
         setVisibilityVersion((v) => v + 1);
       }
     },
@@ -385,10 +385,10 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     const visibleCompanyIds = new Set<string>();
     const validLinkByCompanyId = new Map<string, { association: JobCompanyAssociation; isStale: boolean }>();
 
-    const instances = manual ? new Map([[manual.jobId, manual.companyId]]) : visibleInstancesRef.current;
-    for (const [instanceKey, reportedCompanyId] of instances) {
-      if (!isPersistedUuid(instanceKey)) continue;
-      const job = jobsById.get(instanceKey);
+    const instances = manual ? [manual] : visibleInstancesRef.current.values();
+    for (const { jobId, companyId: reportedCompanyId } of instances) {
+      if (!isPersistedUuid(jobId)) continue;
+      const job = jobsById.get(jobId);
       if (!job) continue;
 
       const association = state.associationsByJobId[job.id];
@@ -637,18 +637,13 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
       const controller = new AbortController();
       inFlightCompaniesRef.current.set(companyId, controller);
 
-      broadcastMessage({
-        type: 'claim_started',
-        userId: ownerId,
-        companyId,
-        revision: expectedRevision,
-        preferenceRevision: prefRevision,
-        expiresAt: nowMs + LOCAL_CLAIM_TTL_MS,
-      });
-
       const request = (async () => {
         try {
           const { data: sessionData } = await supabase.auth.getSession();
+          if (epoch !== sessionEpochRef.current || !isCurrentLookup(ownerId, prefRevision) || controller.signal.aborted) {
+            return;
+          }
+
           const accessToken = sessionData?.session?.access_token;
           if (!accessToken) {
             cooldownsRef.current.set(companyId, {
@@ -658,9 +653,36 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
             return;
           }
 
-          if (epoch !== sessionEpochRef.current || !isCurrentLookup(ownerId, prefRevision) || controller.signal.aborted) {
-            return;
+          // The last visible row may have disappeared while waiting for auth.
+          if (!manual) {
+            const current = latestStateRef.current;
+            const currentCompany = current.companiesById[companyId];
+            const currentLink = getVisibleCompaniesSnapshot().validLinkByCompanyId.get(companyId);
+            if (
+              document.visibilityState !== 'visible' ||
+              currentCompany?.revision !== expectedRevision ||
+              !currentLink ||
+              !canAutomaticallyResolveCompanyLogo({
+                company: currentCompany,
+                association: currentLink.association,
+                isStale: currentLink.isStale,
+                preferenceStatus: current.logoPreferenceStatus,
+                snapshotHealthy: current.hasCompleteSnapshot && !current.loadFailed,
+                nowMs: Date.now(),
+              })
+            ) {
+              return;
+            }
           }
+
+          broadcastMessage({
+            type: 'claim_started',
+            userId: ownerId,
+            companyId,
+            revision: expectedRevision,
+            preferenceRevision: prefRevision,
+            expiresAt: Date.now() + LOCAL_CLAIM_TTL_MS,
+          });
 
           const response = await fetch('/api/company-logos/resolve', {
             method: 'POST',

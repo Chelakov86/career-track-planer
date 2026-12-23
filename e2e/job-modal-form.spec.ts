@@ -42,7 +42,9 @@ for (const language of ['de', 'en'] as const) {
         await expect(company).toBeFocused();
         await expect(company).toHaveAttribute('placeholder', board.placeholders.companyExample);
         await expect(position).toHaveAttribute('placeholder', board.placeholders.positionExample);
-        await expect(page.getByLabel(board.labels.salary)).toHaveCSS('width', await company.evaluate(el => getComputedStyle(el).width));
+        const companyRow = company.locator('..');
+        await expect(companyRow.getByTestId('company-logo')).toHaveCSS('width', '36px');
+        await expect(page.getByLabel(board.labels.salary)).toHaveCSS('width', await companyRow.evaluate(el => getComputedStyle(el).width));
         await company.fill('   ');
         await position.fill(' Engineer ');
         await expect(page.getByRole('button', { name: board.save })).toBeDisabled();
@@ -269,7 +271,8 @@ for (const language of ['de', 'en'] as const) {
         await expect(toggle).toHaveAttribute('aria-expanded', 'false');
         await expect(toggle).toContainText('zalando.de');
         await expect(toggle).toContainText(ci.affectedShared.replace('{count}', '3'));
-        await expect(toggle.getByTestId('company-logo')).toBeVisible();
+        const company = page.getByRole('textbox', { name: board.placeholders.company, exact: true });
+        await expect(company.locator('..').getByTestId('company-logo')).toBeVisible();
 
         // Expand section and check invalid shared hiring host rejection while listing link stays LinkedIn.
         await toggle.click();

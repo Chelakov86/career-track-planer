@@ -7,6 +7,7 @@ import { TimelineView } from './components/TimelineView';
 import { IntegrationView } from './components/IntegrationView';
 import { LoginPage } from './components/LoginPage';
 import { Layout } from './components/Layout';
+import { CompanyArtworkContext } from './contexts/CompanyArtworkContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { FocusTimerProvider } from './contexts/FocusTimerContext';
@@ -100,6 +101,18 @@ const AppContent: React.FC = () => {
     error: applicationEventsError,
   } = useApplicationEvents(user, jobsRevision, { enabled: needsApplicationEvents });
 
+  const companyArtwork = useMemo(() => {
+    const jobsById = new Map(jobs.map(job => [job.id, job]));
+    return {
+      getJobCompany(jobId: string) {
+        const job = jobsById.get(jobId);
+        return job ? { job, identity: resolveCompanyForJob(job) } : null;
+      },
+      logoUrlsByCompanyId,
+      reportCompanyVisibility,
+    };
+  }, [jobs, resolveCompanyForJob, logoUrlsByCompanyId, reportCompanyVisibility]);
+
   const currentSchedule = getSchedule(language);
   const focusBlockKey = currentSchedule
     .filter(block => block.category !== 'Break')
@@ -139,18 +152,20 @@ const AppContent: React.FC = () => {
       <Routes>
         <Route
           element={
-            <Layout
-              language={language}
-              setLanguage={setLanguage}
-              companyLogoSettings={{
-                status: logoPreferenceStatus,
-                onChange: setCompanyLogoPreference,
-                onRetry: refetchCompanies,
-                loadUnusedCompanies,
-                unusedCompaniesVersion,
-                onForgetCompany: forgetCompany,
-              }}
-            />
+            <CompanyArtworkContext.Provider value={companyArtwork}>
+              <Layout
+                language={language}
+                setLanguage={setLanguage}
+                companyLogoSettings={{
+                  status: logoPreferenceStatus,
+                  onChange: setCompanyLogoPreference,
+                  onRetry: refetchCompanies,
+                  loadUnusedCompanies,
+                  unusedCompaniesVersion,
+                  onForgetCompany: forgetCompany,
+                }}
+              />
+            </CompanyArtworkContext.Provider>
           }
         >
           <Route
@@ -170,7 +185,6 @@ const AppContent: React.FC = () => {
                 logoUrlsByCompanyId={logoUrlsByCompanyId}
                 companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
                 logoPreferenceStatus={logoPreferenceStatus}
-                onCompanyVisibilityChange={reportCompanyVisibility}
                 onRefreshCompanyLogo={refreshCompanyLogo}
                 onSearchCompanyLogos={searchCompanyLogos}
                 onAssociateJobCompany={associateJobCompany}

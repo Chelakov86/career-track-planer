@@ -40,6 +40,8 @@ import { InterviewRoundItem } from './InterviewRoundItem';
 import { useAuth } from '../contexts/AuthContext';
 import { GoogleCalendarImportPicker } from './GoogleCalendarImportPicker';
 import { CompanyLogo } from './CompanyLogo';
+import { JobCompanyLogo } from './JobCompanyLogo';
+import { useCompanyArtwork, useCompanyLogoVisibility } from '../contexts/CompanyArtworkContext';
 import { formatLocalDate, formatLocalizedDateOnly, formatUpdatedAt } from '../lib/date';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import {
@@ -98,7 +100,6 @@ interface JobModalProps {
     initialOpenCalendarImport?: boolean;
     companies?: Company[];
     companyUsageCounts?: Record<string, number>;
-    logoUrlsByCompanyId?: Record<string, string>;
     companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
     logoPreferenceStatus?: CompanyLogoPreferenceStatus;
     onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
@@ -120,7 +121,6 @@ export const JobModal: React.FC<JobModalProps> = ({
     initialOpenCalendarImport = false,
     companies = [],
     companyUsageCounts = {},
-    logoUrlsByCompanyId = {},
     companyLogoStatesByCompanyId = {},
     logoPreferenceStatus = 'enabled',
     onRefreshCompanyLogo,
@@ -145,7 +145,13 @@ export const JobModal: React.FC<JobModalProps> = ({
     const [baselineJob, setBaselineJob] = useState<Partial<JobApplication>>(initialData);
     const [formData, setFormData] = useState<Partial<JobApplication>>(initialData);
 
-    const initialCompany = resolvedCompany?.company ?? null;
+    const artwork = useCompanyArtwork();
+    const logoUrlsByCompanyId = artwork?.logoUrlsByCompanyId;
+    const currentJobCompany = mode === 'view' && baselineJob.id ? artwork?.getJobCompany(baselineJob.id) : null;
+    const displayedCompanyName = currentJobCompany?.job.company ?? formData.company;
+    const initialCompany = mode === 'view'
+        ? currentJobCompany?.identity.company ?? null
+        : resolvedCompany?.company ?? null;
     const initialAssociation = resolvedCompany?.association ?? null;
     const initialCompanyId = initialCompany?.id ?? null;
     const linkedCompanyId = initialCompanyId ?? initialAssociation?.companyId ?? null;
@@ -987,8 +993,16 @@ export const JobModal: React.FC<JobModalProps> = ({
             !logoModeChange &&
             effectiveTargetCompany?.logoMode !== 'generated' &&
             (!websiteChanged || effectiveTargetCompany?.logoMode === 'uploaded')
-            ? (logoUrlsByCompanyId[previewLogoCompanyId] ?? null)
+            ? (logoUrlsByCompanyId?.[previewLogoCompanyId] ?? null)
             : null;
+    const editorLogoRef = useRef<HTMLSpanElement>(null);
+    useCompanyLogoVisibility(
+        editorLogoRef,
+        baselineJob.id,
+        mode === 'edit' && isExistingUnchangedLink && !websiteChanged && !logoModeChange && !stagedUpload
+            ? initialCompany?.id
+            : undefined,
+    );
     const effectiveLogoMode = stagedUpload
         ? 'uploaded'
         : (logoModeChange?.mode ?? effectiveTargetCompany?.logoMode);
@@ -1394,33 +1408,38 @@ export const JobModal: React.FC<JobModalProps> = ({
                 <label htmlFor="job-company" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">
                     {label}<span aria-hidden="true">*</span>
                 </label>
-                <input
-                    id="job-company"
-                    ref={companyRef}
-                    readOnly={saving}
-                    required
-                    autoComplete="off"
-                    aria-autocomplete="list"
-                    aria-controls={suggestionsOpen && suggestions.length > 0 ? listboxId : undefined}
-                    aria-activedescendant={activeOptionId}
-                    placeholder={example}
-                    className="w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
-                    value={formData.company || ''}
-                    onChange={(e) => handleCompanyInputChange(e.target.value)}
-                    onKeyDown={handleCompanyKeyDown}
-                    onBlur={(e) => {
-                        if (companyFieldWrapperRef.current?.contains(e.relatedTarget as Node | null)) {
-                            return;
-                        }
-                        setSuggestionsOpen(false);
-                        setActiveSuggestionIndex(-1);
-                    }}
-                    onClick={() => {
-                        if (!saving && companies.length > 0) {
-                            setSuggestionsOpen(true);
-                        }
-                    }}
-                />
+                <div className="flex items-center gap-2">
+                    <span ref={editorLogoRef} className="inline-flex shrink-0">
+                        <CompanyLogo key={previewLogoCompanyId} name={previewName} logoUrl={previewLogoUrl} size="md" />
+                    </span>
+                    <input
+                        id="job-company"
+                        ref={companyRef}
+                        readOnly={saving}
+                        required
+                        autoComplete="off"
+                        aria-autocomplete="list"
+                        aria-controls={suggestionsOpen && suggestions.length > 0 ? listboxId : undefined}
+                        aria-activedescendant={activeOptionId}
+                        placeholder={example}
+                        className="min-w-0 w-full p-2 border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 dark:text-white rounded-lg text-sm focus:ring-2 focus:ring-primary/50 focus:border-transparent outline-none transition-all"
+                        value={formData.company || ''}
+                        onChange={(e) => handleCompanyInputChange(e.target.value)}
+                        onKeyDown={handleCompanyKeyDown}
+                        onBlur={(e) => {
+                            if (companyFieldWrapperRef.current?.contains(e.relatedTarget as Node | null)) {
+                                return;
+                            }
+                            setSuggestionsOpen(false);
+                            setActiveSuggestionIndex(-1);
+                        }}
+                        onClick={() => {
+                            if (!saving && companies.length > 0) {
+                                setSuggestionsOpen(true);
+                            }
+                        }}
+                    />
+                </div>
 
                 {suggestionsOpen && suggestions.length > 0 && !saving && (
                     <div
@@ -1456,7 +1475,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                             : 'hover:bg-gray-50 dark:hover:bg-slate-700/70 text-gray-800 dark:text-gray-100'
                                     }`}
                                 >
-                                    <CompanyLogo name={item.company.displayName} size="sm" />
+                                    <CompanyLogo name={item.company.displayName} logoUrl={logoUrlsByCompanyId?.[item.company.id]} size="sm" />
                                     <div className="min-w-0 flex-1">
                                         <div className="text-sm font-medium truncate">
                                             {item.company.displayName}
@@ -1499,7 +1518,6 @@ export const JobModal: React.FC<JobModalProps> = ({
                     onClick={() => setShowCompanyIdentity((prev) => !prev)}
                     className="w-full flex items-center gap-3 p-2.5 text-left hover:bg-gray-100/70 dark:hover:bg-slate-700/50 rounded-lg transition-colors min-h-[48px]"
                 >
-                    <CompanyLogo name={previewName} logoUrl={previewLogoUrl} size={showCompanyIdentity ? 'lg' : 'md'} />
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-gray-200">
                             <span className="truncate">{ci.sectionTitle}</span>
@@ -1579,7 +1597,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                                 onClick={() => handleSelectSavedCompany(candidate)}
                                                 className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-gray-800 dark:text-gray-100 hover:border-primary dark:hover:border-blue-400 transition-colors min-h-[36px] max-w-full"
                                             >
-                                                <CompanyLogo name={candidate.displayName} size="sm" />
+                                                <CompanyLogo name={candidate.displayName} logoUrl={logoUrlsByCompanyId?.[candidate.id]} size="sm" />
                                                 <span className="truncate">{candidate.displayName}</span>
                                                 {candidate.websiteDomain && (
                                                     <span className="text-gray-500 dark:text-gray-400 truncate">
@@ -2018,7 +2036,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                                             onClick={() => handleSelectSavedCompany(related)}
                                             className="inline-flex items-center gap-1.5 shrink-0 rounded-md border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 dark:hover:bg-blue-900/40 transition-colors min-h-[36px]"
                                         >
-                                            <CompanyLogo name={related.displayName} size="sm" />
+                                            <CompanyLogo name={related.displayName} logoUrl={logoUrlsByCompanyId?.[related.id]} size="sm" />
                                             <span>{ci.useRelatedCompany.replace('{company}', related.displayName)}</span>
                                         </button>
                                     </div>
@@ -2196,20 +2214,15 @@ export const JobModal: React.FC<JobModalProps> = ({
                                     <div className="block text-xs font-semibold text-gray-500 dark:text-gray-400 mb-1">
                                         {t.board.placeholders.company}
                                     </div>
-                                    {formData.company?.trim() ? (
+                                    {displayedCompanyName?.trim() ? (
                                         <div className="p-2 rounded-lg bg-gray-50 dark:bg-slate-700/50 flex items-center gap-3 min-w-0">
-                                            <CompanyLogo
-                                                name={initialCompany?.displayName || formData.company}
-                                                logoUrl={
-                                                    initialCompany?.id
-                                                        ? (logoUrlsByCompanyId[initialCompany.id] ?? null)
-                                                        : null
-                                                }
+                                            <JobCompanyLogo
+                                                job={{ id: baselineJob.id ?? '', company: displayedCompanyName }}
                                                 size="md"
                                             />
                                             <div className="min-w-0 flex-1">
                                                 <div className="text-sm text-gray-800 dark:text-gray-200 break-words font-medium">
-                                                    {formData.company}
+                                                    {displayedCompanyName}
                                                 </div>
                                                 {initialCompany?.websiteDomain &&
                                                     isConfirmedDomainProvenance(initialCompany.domainProvenance) && (

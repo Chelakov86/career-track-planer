@@ -5,6 +5,10 @@ import { setupMockSupabase } from './mockSupabase';
 test.use({ storageState: { cookies: [], origins: [] } });
 const de = TRANSLATIONS.de.timeline;
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/company-logos/resolve', route => route.fulfill({ json: { outcome: 'disabled' } }));
+});
+
 test('direct Timeline shows real transitions, appointment status, filters and view-only details', async ({ page }) => {
   const state = await setupMockSupabase(page);
   const added = state.events[0];

@@ -1,3 +1,4 @@
+import { JobCompanyLogo } from './JobCompanyLogo';
 import React from 'react';
 import { JobActivity } from '../lib/analytics';
 import { ApplicationStatus, JobApplication, Language } from '../types';
@@ -76,8 +77,9 @@ export const AnalyticsJobList: React.FC<AnalyticsJobListProps> = ({
                 <p className="text-sm font-medium text-gray-800 dark:text-white truncate">
                   {item.job.position}
                 </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                  {item.job.company}
+                <p className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                  <JobCompanyLogo job={item.job} />
+                  <span className="truncate">{item.job.company}</span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1 justify-end">
