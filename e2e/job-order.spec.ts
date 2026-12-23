@@ -120,7 +120,9 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
         const request = route.request();
         const url = new URL(request.url());
         if (url.hostname === 'ordering.supabase.co') {
-            if (!['GET', 'OPTIONS'].includes(request.method())) {
+            const readsLogoStates = request.method() === 'POST'
+                && url.pathname === '/rest/v1/rpc/list_company_logo_states';
+            if (!readsLogoStates && !['GET', 'OPTIONS'].includes(request.method())) {
                 state.writes.push(`${request.method()} ${url.pathname}`);
             }
             let body: unknown = [];

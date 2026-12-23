@@ -73,6 +73,7 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         jobCompanyOffsets: [] as number[],
         failAt: -1,
         failJobs: false,
+        delayJobsMs: 0,
         failAddJob: false,
         failRounds: false,
         failCompanies: false,
@@ -208,6 +209,9 @@ export async function setupMockSupabase(page: Page, options: MockSupabaseOptions
         if (url.pathname === '/rest/v1/jobs') {
             if (method === 'GET') {
                 state.getCounts.jobs++;
+                if (state.delayJobsMs > 0) {
+                    await new Promise(resolve => setTimeout(resolve, state.delayJobsMs));
+                }
                 if (state.failJobs) {
                     await route.fulfill({ status: 500, json: { message: 'Jobs fetch failed' } });
                     return;
