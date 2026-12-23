@@ -1393,6 +1393,10 @@ test.describe('Schedule View - Persistent Focus Timer', () => {
         const state = await setupMockSupabase(page, { nowMs: now.getTime() });
         const timerKey = getFocusTimerStorageKey(state.userId);
 
+        await page.route('**/api/company-logos/resolve', route => route.fulfill({
+            json: { outcome: 'disabled' },
+        }));
+
         // 1. Corrupt JSON in storage falls back cleanly
         await page.addInitScript(key => {
             localStorage.setItem(key, '{not-json');

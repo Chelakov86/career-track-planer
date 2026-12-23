@@ -1,36 +1,10 @@
 import { test, expect, Page } from '@playwright/test';
-import { rangeHeaders } from './mockSupabase';
+import { setupMockSupabase } from './mockSupabase';
 import { DE, navigateTo, openSettings, closeSettings, selectLanguage } from './helpers';
 
-interface MockJobRow {
-  id: string;
-  company: string;
-  position: string;
-  location: string | null;
-  status: 'RESEARCH' | 'TO_APPLY' | 'APPLIED' | 'INTERVIEW' | 'OFFER' | 'REJECTED';
-  date_added: string;
-  last_updated: string;
-  updated_at?: string | null;
-  notes?: string | null;
-  salary?: string | null;
-  link?: string | null;
-}
+type JobStatus = 'RESEARCH' | 'TO_APPLY' | 'APPLIED' | 'INTERVIEW' | 'OFFER' | 'REJECTED';
 
-interface MockRoundRow {
-  id: string;
-  job_id: string;
-  round_name: string;
-  interview_date: string;
-  start_time?: string | null;
-  end_time?: string | null;
-  status: 'scheduled' | 'completed' | 'awaiting_feedback';
-  notes?: string | null;
-  meeting_link?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-const STATUSES: MockJobRow['status'][] = [
+const STATUSES: JobStatus[] = [
   'RESEARCH',
   'TO_APPLY',
   'APPLIED',
@@ -41,86 +15,36 @@ const STATUSES: MockJobRow['status'][] = [
 
 async function mockBoardBackend(
   page: Page,
-  initialJobs: MockJobRow[],
-  initialRounds: MockRoundRow[] = [],
-  options: { failJobs?: boolean; delayJobsMs?: number } = {}
+  { jobs, rounds }: ReturnType<typeof buildLargeDataset>,
+  { failJobs = false, delayJobsMs = 0 } = {}
 ) {
-  const state = {
-    jobs: [...initialJobs],
-    rounds: [...initialRounds],
-    failJobs: Boolean(options.failJobs),
-    delayJobsMs: options.delayJobsMs ?? 0,
-  };
+  const state = await setupMockSupabase(page, { seedInitialCompany: false });
+  state.jobs = jobs.map(job => ({ ...job, user_id: state.userId }));
+  state.rounds = rounds.map(round => ({ ...round, user_id: state.userId }));
+  state.events = [];
+  state.failJobs = failJobs;
+  state.delayJobsMs = delayJobsMs;
 
-  await page.route('**/rest/v1/jobs?*', async (route) => {
-    const req = route.request();
-    const method = req.method();
-    const url = new URL(req.url());
-
-    if (method === 'GET') {
-      if (state.delayJobsMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, state.delayJobsMs));
-      }
-      if (state.failJobs) {
-        return route.fulfill({ status: 500, json: { message: 'Mock jobs load error' } });
-      }
-      const offset = Number(url.searchParams.get('offset') || 0);
-      const limit = Number(url.searchParams.get('limit') || 1000);
-      const slice = state.jobs.slice(offset, offset + limit);
-      return route.fulfill({
-        headers: rangeHeaders(state.jobs.length, offset, slice.length),
-        json: slice,
-      });
-    }
-
-    if (method === 'PATCH') {
-      const id = url.searchParams.get('id')?.replace(/^eq\./, '');
-      const payload = req.postDataJSON() as Partial<MockJobRow>;
-      const updatedAt = new Date().toISOString();
-      state.jobs = state.jobs.map((job) =>
-        job.id === id ? { ...job, ...payload, updated_at: updatedAt } : job
-      );
-      return route.fulfill({ json: { updated_at: updatedAt } });
-    }
-
-    if (method === 'DELETE') {
-      const id = url.searchParams.get('id')?.replace(/^eq\./, '');
-      state.jobs = state.jobs.filter((job) => job.id !== id);
-      return route.fulfill({ status: 204 });
-    }
-
-    return route.continue();
-  });
-
-  await page.route('**/rest/v1/interview_rounds?*', async (route) => {
-    if (route.request().method() === 'GET') {
-      const url = new URL(route.request().url());
-      const jobIdFilter = url.searchParams.get('job_id')?.replace(/^eq\./, '');
-      const rows = jobIdFilter
-        ? state.rounds.filter((r) => r.job_id === jobIdFilter)
-        : state.rounds;
-      return route.fulfill({
-        headers: rangeHeaders(rows.length, 0, rows.length),
-        json: rows,
-      });
-    }
-    return route.continue();
-  });
+  // Board visibility can request a logo. Local Vite only serves the SPA.
+  await page.route('**/api/company-logos/resolve', route => route.fulfill({ json: { outcome: 'disabled' } }));
+  if (!process.env.TEST_TAILWIND_PATH) {
+    await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
+  }
 
   return state;
 }
 
-function buildLargeDataset(count: number): { jobs: MockJobRow[]; rounds: MockRoundRow[] } {
+function buildLargeDataset(count: number) {
   const salaries = ['95k–110k + Equity', '80.000 €', 'Negotiable', '120k USD', null, ''];
   const locations = ['Berlin (Hybrid)', 'Remote', 'München', null, ''];
 
-  const jobs: MockJobRow[] = Array.from({ length: count }, (_, idx) => {
+  const jobs = Array.from({ length: count }, (_, idx) => {
     const num = idx + 1;
     const day = String(((idx % 28) + 1)).padStart(2, '0');
     const month = String(((Math.floor(idx / 28) % 9) + 1)).padStart(2, '0');
     const dateStr = `2026-${month}-${day}`;
     return {
-      id: `job-${String(num).padStart(4, '0')}`,
+      id: `00000000-0000-4000-8000-${String(num).padStart(12, '0')}`,
       company:
         num === 1
           ? 'Alpha Supercalifragilistic Technologies GmbH & Co. KG'
@@ -136,13 +60,14 @@ function buildLargeDataset(count: number): { jobs: MockJobRow[]; rounds: MockRou
       updated_at: `${dateStr}T11:30:00.000Z`,
       notes: `Notes for job ${num}`,
       salary: num === 2 ? null : salaries[idx % salaries.length],
+      link: null,
     };
   });
 
-  const rounds: MockRoundRow[] = [
+  const rounds = jobs.length ? [
     {
       id: 'round-completed',
-      job_id: 'job-0001',
+      job_id: jobs[0].id,
       round_name: 'Recruiter Screen',
       interview_date: '2028-06-01',
       start_time: '09:00',
@@ -152,7 +77,7 @@ function buildLargeDataset(count: number): { jobs: MockJobRow[]; rounds: MockRou
     },
     {
       id: 'round-upcoming',
-      job_id: 'job-0001',
+      job_id: jobs[0].id,
       round_name: 'Technical Deep Dive',
       interview_date: '2028-06-15',
       start_time: '14:30',
@@ -160,7 +85,7 @@ function buildLargeDataset(count: number): { jobs: MockJobRow[]; rounds: MockRou
       created_at: '2026-05-01T10:00:00.000Z',
       updated_at: '2026-05-01T10:00:00.000Z',
     },
-  ];
+  ] : [];
 
   return { jobs, rounds };
 }
@@ -168,7 +93,7 @@ function buildLargeDataset(count: number): { jobs: MockJobRow[]; rounds: MockRou
 test.describe('Job Board Table & Mobile List views (#92)', () => {
   test('defaults to Board, switches to Table/List, persists per user, and tolerates storage errors', async ({ page, isMobile }) => {
     const { jobs, rounds } = buildLargeDataset(6);
-    await mockBoardBackend(page, jobs, rounds);
+    await mockBoardBackend(page, { jobs, rounds });
 
     // Clear any saved view preference once before initial navigation
     await page.addInitScript(() => {
@@ -260,7 +185,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     });
 
     const { jobs, rounds } = buildLargeDataset(120);
-    await mockBoardBackend(page, jobs, rounds);
+    await mockBoardBackend(page, { jobs, rounds });
 
     await navigateTo(page, '/');
     await expect(page.getByText(/Zeige 120 von 120 Bewerbungen/)).toBeVisible();
@@ -346,7 +271,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     const { jobs } = buildLargeDataset(26);
     // Put all 26 jobs in RESEARCH so filtering to RESEARCH has 26 items (2 pages: 25 + 1)
     const allResearch = jobs.map((job) => ({ ...job, status: 'RESEARCH' as const }));
-    await mockBoardBackend(page, allResearch);
+    await mockBoardBackend(page, { jobs: allResearch, rounds: [] });
 
     await navigateTo(page, '/');
     await page.getByTestId('view-toggle-table').click();
@@ -412,7 +337,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
 
   test('supports keyboard-only Details modal and Move dialog with focus restoration', async ({ page, isMobile }) => {
     const { jobs, rounds } = buildLargeDataset(5);
-    await mockBoardBackend(page, jobs, rounds);
+    await mockBoardBackend(page, { jobs, rounds });
 
     await navigateTo(page, '/');
     await page.getByTestId('view-toggle-table').click();
@@ -450,7 +375,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
 
   test('distinguishes loading, failure with retry, empty dataset, and filtered-empty states', async ({ page }) => {
     // 1. Loading state followed by failure state with Retry -> recovers into Empty dataset state
-    const backend = await mockBoardBackend(page, [], [], { failJobs: true, delayJobsMs: 400 });
+    const backend = await mockBoardBackend(page, buildLargeDataset(0), { failJobs: true, delayJobsMs: 400 });
     await page.goto('/');
     await expect(page.getByTestId('job-board-loading')).toBeVisible({ timeout: 5000 });
 
@@ -468,7 +393,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(page.getByText('Noch keine Bewerbungen')).toBeVisible();
 
     // 2. Filtered empty state (distinct from true empty dataset)
-    backend.jobs = buildLargeDataset(3).jobs;
+    backend.jobs = buildLargeDataset(3).jobs.map(job => ({ ...job, user_id: backend.userId }));
     await page.reload();
     await expect(page.getByTestId('job-table-empty')).toHaveCount(0);
 
@@ -485,7 +410,7 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     });
 
     const { jobs, rounds } = buildLargeDataset(30);
-    await mockBoardBackend(page, jobs, rounds);
+    await mockBoardBackend(page, { jobs, rounds });
 
     await navigateTo(page, '/');
     await page.getByTestId('view-toggle-table').click();

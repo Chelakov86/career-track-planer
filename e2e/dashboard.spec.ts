@@ -562,24 +562,42 @@ test.describe('Dashboard redesigned analytics (deterministic)', () => {
         // No adjacent-status percentage conversion badges in Pipeline Distribution
         await expect(funnel).not.toContainText('%');
 
-        // Expanding the activity drill-down renders outside the equal-height chart row
+        // Expanding the activity drill-down renders outside the chart grid.
         await page.getByTestId('analytics-total-applied').click();
         await expect(page.getByTestId('analytics-jobs')).toBeVisible();
         const isInsidePrimaryRow = await page.getByTestId('analytics-primary-row').getByTestId('analytics-jobs').count();
         expect(isInsidePrimaryRow).toBe(0);
 
         if (!isMobile) {
-            const kpiHeights = await page.getByTestId('kpi-strip').locator('> button').evaluateAll(
-                elements => elements.map(el => Math.round(el.getBoundingClientRect().height))
+            const desktopLayout = await page.evaluate(() => matchMedia('(min-width: 1024px)').matches);
+            const kpis = await page.getByTestId('kpi-strip').locator('> button').evaluateAll(
+                elements => elements.map(el => {
+                    const { top, height } = el.getBoundingClientRect();
+                    return { top: Math.round(top), height: Math.round(height) };
+                })
             );
-            expect(kpiHeights).toHaveLength(4);
-            expect(Math.max(...kpiHeights) - Math.min(...kpiHeights)).toBeLessThanOrEqual(2);
+            expect(kpis).toHaveLength(4);
+            const kpiRows = [...new Set(kpis.map(kpi => kpi.top))];
+            expect(kpiRows).toHaveLength(desktopLayout ? 1 : 2);
+            for (const top of kpiRows) {
+                const heights = kpis.filter(kpi => kpi.top === top).map(kpi => kpi.height);
+                expect(heights).toHaveLength(desktopLayout ? 4 : 2);
+                expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
+            }
 
-            const heights = await page.getByTestId('analytics-primary-row').locator('> section').evaluateAll(
-                elements => elements.map(el => Math.round(el.getBoundingClientRect().height))
+            const charts = await page.getByTestId('analytics-primary-row').locator('> section').evaluateAll(
+                elements => elements.map(el => {
+                    const { top, bottom, height } = el.getBoundingClientRect();
+                    return { top: Math.round(top), bottom: Math.round(bottom), height: Math.round(height) };
+                })
             );
-            expect(heights).toHaveLength(2);
-            expect(Math.abs(heights[0] - heights[1])).toBeLessThanOrEqual(2);
+            expect(charts).toHaveLength(2);
+            if (desktopLayout) {
+                expect(charts[0].top).toBe(charts[1].top);
+                expect(Math.abs(charts[0].height - charts[1].height)).toBeLessThanOrEqual(2);
+            } else {
+                expect(charts[1].top).toBeGreaterThanOrEqual(charts[0].bottom);
+            }
         }
     });
 
