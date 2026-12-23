@@ -354,9 +354,7 @@ class FakeQuery {
 class FakeDb {
   tables: Record<string, Row[]>;
   onJobRead?: (job: Row) => void;
-  onAssociate = async (_args: Row): Promise<{ error: { code: string } | null }> =>
-    ({ error: null });
-  associations: Row[] = [];
+  hintedCreates: Row[] = [];
   /** Every eq/is filter the handler sent; PostgREST puts these in the URL. */
   filterLog: { table: string; operation: string; column: string; value: unknown }[] = [];
 
@@ -415,13 +413,10 @@ class FakeDb {
   client() {
     return {
       from: (table: string) => new FakeQuery(this, table),
-      rpc: async (name: string, args: Row) => {
-        expect(name).toBe('associate_integration_job_company');
-        expect(this.tables.jobs).toEqual(expect.arrayContaining([
-          expect.objectContaining({ id: args.p_job_id, user_id: args.p_user_id })
-        ]));
-        this.associations.push(args);
-        return this.onAssociate(args);
+      rpc: (name: string, args: Row) => {
+        expect(name).toBe('create_integration_job_with_company_hint');
+        this.hintedCreates.push(args);
+        return new FakeQuery(this, 'jobs').insert({ ...args.p_job, user_id: args.p_user_id });
       }
     };
   }
@@ -490,7 +485,7 @@ test.describe('integration jobs handler scope boundary', () => {
     expect(status).toBe(201);
     expect(body.deduplicated).toBe(false);
     expect(Object.keys(body.job)).toEqual(['id']);
-    expect(db.associations).toEqual([]);
+    expect(db.hintedCreates).toEqual([]);
     expect(db.audit.map(entry => entry.action)).toEqual(['job.created']);
   });
 
@@ -553,7 +548,7 @@ test.describe('integration company website hints', () => {
       });
     }
     expect(db.tables.jobs).toHaveLength(1);
-    expect(db.associations).toEqual([]);
+    expect(db.hintedCreates).toEqual([]);
     expect(db.audit).toEqual([]);
   });
 
@@ -568,7 +563,7 @@ test.describe('integration company website hints', () => {
       expect(await callHandler(db, 'POST', { ...application, companyWebsite: 'acme.de' }))
         .toMatchObject({ status, body: { code } });
       expect(db.tables.jobs).toHaveLength(1);
-      expect(db.associations).toEqual([]);
+      expect(db.hintedCreates).toEqual([]);
       expect(db.audit).toEqual([]);
     }
   });
@@ -584,9 +579,13 @@ test.describe('integration company website hints', () => {
     expect(result.body).toEqual({ job: mapJob(newJob), deduplicated: false });
     expect(newJob).toMatchObject({ user_id: USER_ID, link: listing });
     expect(newJob).not.toHaveProperty('company_website');
-    expect(db.associations).toEqual([{
-      p_user_id: USER_ID, p_job_id: newJob.id,
-      p_expected_company_name: application.company, p_domain_hint: 'acme.de'
+    expect(db.hintedCreates).toEqual([{
+      p_user_id: USER_ID,
+      p_job: {
+        ...application, location: '', status: 'RESEARCH', notes: '', salary: null,
+        date_added: newJob.date_added, last_updated: newJob.date_added
+      },
+      p_domain_hint: 'acme.de'
     }]);
     expect(db.audit[0]).toMatchObject({ user_id: USER_ID, job_id: newJob.id, action: 'job.created' });
     expect(db.audit[0].details).toEqual({
@@ -597,30 +596,20 @@ test.describe('integration company website hints', () => {
       expect(await callHandler(db, 'POST', { ...duplicate, companyWebsite: 'other.de' }))
         .toEqual({ status: 200, body: { job: mapJob(newJob), deduplicated: true } });
     }
-    expect(db.associations).toHaveLength(1);
+    expect(db.hintedCreates).toHaveLength(1);
     expect(db.tables.jobs).toHaveLength(2);
     expect(await callHandler(db, 'GET')).toEqual({ status: 200, body: { jobs: [mapJob(newJob)] } });
     expect(db.audit.map(row => row.action)).toEqual(['job.created', 'job.deduplicated', 'job.deduplicated']);
   });
 
-  for (const failure of ['RPC error', 'thrown error']) {
-    test(`acknowledges the created job if association fails with a ${failure}`, async () => {
-      const db = new FakeDb(['jobs:create', 'interviews:read']);
-      db.onAssociate = async () => {
-        if (failure === 'thrown error') throw new Error('RPC unavailable');
-        return { error: { code: 'P0001' } };
-      };
-      const payload = { ...application, companyWebsite: 'acme.de' };
-      const result = await callHandler(db, 'POST', payload);
-      const id = db.tables.jobs[1].id;
-      expect(result).toEqual({ status: 201, body: { job: { id }, deduplicated: false } });
-      expect(await callHandler(db, 'POST', payload))
-        .toEqual({ status: 200, body: { job: { id }, deduplicated: true } });
-      expect(db.associations).toHaveLength(1);
-      expect(db.tables.jobs).toHaveLength(2);
-      expect(db.audit.map(row => row.action)).toEqual(['job.created', 'job.deduplicated']);
-    });
-  }
+  test('returns only the ID for a hinted create without jobs:read', async () => {
+    const db = new FakeDb(['jobs:create', 'interviews:read']);
+    const result = await callHandler(db, 'POST', { ...application, companyWebsite: 'acme.de' });
+    const id = db.tables.jobs[1].id;
+    expect(result).toEqual({ status: 201, body: { job: { id }, deduplicated: false } });
+    expect(db.hintedCreates).toHaveLength(1);
+    expect(db.audit.map(row => row.action)).toEqual(['job.created']);
+  });
 });
 
 test.describe('integration jobs handler audit log', () => {
