@@ -1,3 +1,4 @@
+import { JobCompanyLogo } from './JobCompanyLogo';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Calendar, Info, X } from 'lucide-react';
@@ -746,8 +747,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
                           {job.position}
                         </p>
-                        <p className="text-xs text-gray-600 dark:text-slate-400 truncate">
-                          {job.company}
+                        <p className="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-400">
+                          <JobCompanyLogo job={job} />
+                          <span className="truncate">{job.company}</span>
                         </p>
                       </div>
                       <span
@@ -1070,8 +1072,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
                                 {item.job.position}
                               </p>
-                              <p className="text-xs text-gray-600 dark:text-slate-400 truncate">
-                                {item.job.company}
+                              <p className="flex items-center gap-2 text-xs text-gray-600 dark:text-slate-400">
+                                <JobCompanyLogo job={item.job} />
+                                <span className="truncate">{item.job.company}</span>
                               </p>
                             </div>
                             <span className="text-xs tabular-nums text-gray-600 dark:text-slate-400 shrink-0">
@@ -1150,8 +1153,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             />
                           )}
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
-                              {job.company}
+                            <p className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+                              <JobCompanyLogo job={job} />
+                              <span className="truncate">{job.company}</span>
                             </p>
                             <p className="text-xs text-gray-600 dark:text-slate-400 truncate">
                               {job.position}

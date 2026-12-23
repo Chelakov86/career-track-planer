@@ -1,3 +1,4 @@
+import { JobCompanyLogo } from './JobCompanyLogo';
 import React, { useRef } from 'react';
 import {
   ArrowDown,
@@ -221,8 +222,9 @@ export const JobTableView: React.FC<JobTableViewProps> = ({
                       <h2 className="text-sm font-bold text-slate-900 dark:text-white break-words leading-snug">
                         {job.position}
                       </h2>
-                      <p className="text-xs font-medium text-gray-600 dark:text-slate-300 break-words mt-0.5">
-                        {job.company}
+                      <p className="flex items-center gap-2 text-xs font-medium text-gray-600 dark:text-slate-300 mt-0.5">
+                        <JobCompanyLogo job={job} />
+                        <span className="min-w-0 break-words">{job.company}</span>
                       </p>
                     </div>
                     <span
@@ -428,10 +430,11 @@ export const JobTableView: React.FC<JobTableViewProps> = ({
                 >
                   <td className="px-3 py-2.5 align-middle">
                     <div
-                      className="text-sm font-semibold text-slate-900 dark:text-white truncate max-w-[150px] xl:max-w-[190px]"
+                      className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 max-w-[150px] xl:max-w-[190px]"
                       title={job.company}
                     >
-                      {job.company}
+                      <JobCompanyLogo job={job} />
+                      <span className="truncate">{job.company}</span>
                     </div>
                   </td>
                   <td className="px-3 py-2.5 align-middle">

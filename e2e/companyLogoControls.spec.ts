@@ -181,7 +181,7 @@ test('stages and cancels generated icons, refreshes conflicts, and restores auto
   await expect(toggle).toContainText(t.modal.companyIdentity.affectedShared.replace('{count}', '2'));
   if (isMobile) await generated.tap();
   else await generated.press('Enter');
-  await expect(toggle.getByTestId('company-logo')).toHaveAttribute('data-company-logo-state', 'monogram');
+  await expect(page.getByRole('dialog').getByTestId('company-logo').first()).toHaveAttribute('data-company-logo-state', 'monogram');
   await page.getByRole('button', { name: t.board.cancel }).click();
   await page.getByRole('button', { name: t.modal.discard }).click();
   expect(modeRequests).toEqual([]);

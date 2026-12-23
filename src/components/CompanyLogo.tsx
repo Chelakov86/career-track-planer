@@ -234,7 +234,7 @@ function CompanyLogoTile({
   const sizing = SIZE_CONFIG[size];
 
   return (
-    <div
+    <span
       data-testid="company-logo"
       data-company-logo-state={activeState}
       data-company-monogram={visual.monogram ?? ''}
@@ -272,7 +272,7 @@ function CompanyLogoTile({
       )}
 
       {previousLoadedUrl && (
-        <div
+        <span
           key={previousLoadedUrl}
           className={`w-full h-full flex items-center justify-center bg-white ${sizing.imagePadding}`}
         >
@@ -288,11 +288,11 @@ function CompanyLogoTile({
               setLoadedUrl((curr) => (curr === previousLoadedUrl ? null : curr));
             }}
           />
-        </div>
+        </span>
       )}
 
       {normalizedUrl && (isCandidateLoaded || !isFailed) && (
-        <div
+        <span
           key={normalizedUrl}
           className={
             isCandidateLoaded
@@ -321,8 +321,8 @@ function CompanyLogoTile({
               }
             }}
           />
-        </div>
+        </span>
       )}
-    </div>
+    </span>
   );
 }

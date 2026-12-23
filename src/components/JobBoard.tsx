@@ -106,7 +106,6 @@ interface JobBoardProps {
   logoUrlsByCompanyId?: Record<string, string>;
   companyLogoStatesByCompanyId?: Record<string, CompanyLogoResolutionState>;
   logoPreferenceStatus?: CompanyLogoPreferenceStatus;
-  onCompanyVisibilityChange?: (instanceKey: string, companyId: string | null, isVisible: boolean) => void;
   onRefreshCompanyLogo?: (jobId: string, companyId: string) => Promise<boolean>;
   onSearchCompanyLogos?: (query: string) => Promise<CompanyLogoSearchResult>;
   onAssociateJobCompany?: (params: AssociateJobCompanyParams) => Promise<AssociateJobCompanyResult>;
@@ -134,7 +133,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   logoUrlsByCompanyId = {},
   companyLogoStatesByCompanyId = {},
   logoPreferenceStatus = 'enabled',
-  onCompanyVisibilityChange,
   onRefreshCompanyLogo,
   onSearchCompanyLogos,
   onAssociateJobCompany,
@@ -2084,7 +2082,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           initialOpenCalendarImport={resumeCalendarImport}
           companies={companies}
           companyUsageCounts={companyUsageCounts}
-          logoUrlsByCompanyId={logoUrlsByCompanyId}
           companyLogoStatesByCompanyId={companyLogoStatesByCompanyId}
           logoPreferenceStatus={logoPreferenceStatus}
           onRefreshCompanyLogo={onRefreshCompanyLogo}
@@ -2592,7 +2589,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                           companyDiscoveryEligible={resolved?.discoveryEligible ?? false}
                           logoUrl={resolved?.company ? logoUrlsByCompanyId[resolved.company.id] ?? null : null}
                           isContainerVisible={!isMobile || isOpen}
-                          onCompanyVisibilityChange={onCompanyVisibilityChange}
                           currentTime={currentTime}
                           draggedItemId={draggedItemId}
                           onView={openViewModal}

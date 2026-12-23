@@ -1,3 +1,4 @@
+import { JobCompanyLogo } from './JobCompanyLogo';
 import { useState } from 'react';
 import { Calendar, ChevronDown, Search } from 'lucide-react';
 import { ApplicationEvent, ApplicationStatus, JobApplication, Language, TimelineEventType } from '../types';
@@ -44,7 +45,10 @@ function ActivityRow({ item, language, open }: {
             open(job);
           }}>
           <span className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-            <span className="font-bold">{job.company}</span>
+            <span className="flex items-center gap-2 min-w-0 font-bold">
+              <JobCompanyLogo job={job} />
+              <span className="min-w-0">{job.company}</span>
+            </span>
             <time dateTime={date} className="text-xs tabular-nums text-gray-600 dark:text-slate-400">
               {event?.backfilled && <span className="mr-2">{t.timeline.approximate}</span>}
               {formatLocalizedDateOnly(date, language)} {round?.startTime?.slice(0, 5)}
