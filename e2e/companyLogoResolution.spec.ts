@@ -81,13 +81,22 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
       { job_id: jobAdobeId, user_id: OWNER_A, company_id: companyAdobeId, normalized_company_name_snapshot: 'adobe', association_source: 'automatic', needs_review: false, domain_hint: null, revision: 1, created_at: `${TODAY}T10:00:00Z`, updated_at: `${TODAY}T10:00:00Z` },
     ];
     state.logoStorageObjects[amazonPath] = { body: logoBytes, contentType: 'image/webp' };
-    state.logoStorageDelayMs = 250;
     state.failLogoStoragePaths.add(appleBrokenPath);
 
-    // Block /api/company-logos/resolve (simulates outage for Adobe)
-    await page.route('**/api/company-logos/resolve', (route) =>
-      route.fulfill({ status: 503, json: { error: 'Provider unavailable' } })
-    );
+    let releaseImage!: () => void;
+    const imageReady = new Promise<void>(resolve => { releaseImage = resolve; });
+    await page.route('**/storage/v1/object/company-logos/**/v1.webp', async route => {
+      await imageReady;
+      await route.fallback();
+    });
+
+    const failedResolutions = new Set<string>();
+    await page.route('**/api/company-logos/{resolve,search}', async route => {
+      await route.fulfill({ status: 503, json: { error: 'Provider unavailable' } });
+      if (new URL(route.request().url()).pathname === '/api/company-logos/resolve') {
+        failedResolutions.add(route.request().postDataJSON().companyId);
+      }
+    });
 
     await page.goto('/');
 
@@ -108,13 +117,20 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     await expect(appleLogo).toHaveAttribute('data-company-monogram', 'AP');
     await expect(adobeLogo).toHaveAttribute('data-company-monogram', 'AD');
 
-    const beforeBounds = await amazonLogo.boundingBox();
+    let beforeBounds: { width: number; height: number } | null;
+    try {
+      await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'monogram');
+      beforeBounds = await amazonLogo.boundingBox();
+    } finally {
+      releaseImage();
+    }
     expect(beforeBounds).toBeTruthy();
 
     // Delayed private image loads for Amazon; Apple & Adobe gracefully keep monograms
     await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'image', { timeout: 5000 });
     await expect(appleLogo).toHaveAttribute('data-company-logo-state', 'monogram');
     await expect(adobeLogo).toHaveAttribute('data-company-logo-state', 'monogram');
+    await expect.poll(() => failedResolutions.has(companyAdobeId)).toBe(true);
 
     const afterBounds = await amazonLogo.boundingBox();
     expect(afterBounds?.width).toBe(beforeBounds?.width);
@@ -133,7 +149,28 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     ).fill('Stripe');
     await page.getByRole('textbox', { name: TRANSLATIONS.de.board.placeholders.position, exact: true }).fill('Staff Engineer');
     await page.locator('button[type="submit"][form="job-form"]').click();
-    await expect(page.getByText('Staff Engineer')).toBeVisible();
+    const board = page.getByTestId('job-board');
+    const stripeCard = board.locator('.job-card').filter({ hasText: 'Stripe' });
+    await expect(stripeCard).toContainText('Staff Engineer');
+
+    await stripeCard.getByRole('button', { name: TRANSLATIONS.de.board.editJob }).click();
+    await page.getByRole('textbox', { name: TRANSLATIONS.de.board.placeholders.position, exact: true })
+      .fill('Principal Engineer');
+    await page.getByRole('button', { name: TRANSLATIONS.de.board.save, exact: true }).click();
+    await expect(stripeCard).toContainText('Principal Engineer');
+
+    await page.getByTestId('view-toggle-table').click();
+    const stripeRow = page.getByRole('row').filter({ hasText: 'Principal Engineer' });
+    await stripeRow.getByRole('button', { name: /Verschieben/ }).click();
+    await page.getByRole('dialog', { name: /Verschieben nach/ })
+      .getByRole('button', { name: 'Beworben', exact: true }).click();
+    await expect.poll(() => state.jobs.find(job => job.company === 'Stripe')?.status).toBe('APPLIED');
+
+    await page.getByTestId('view-toggle-board').click();
+    await stripeCard.getByRole('button', { name: TRANSLATIONS.de.board.deleteJob }).click();
+    await page.getByRole('dialog').getByRole('button', { name: TRANSLATIONS.de.board.confirmDelete }).click();
+    await expect(stripeCard).toHaveCount(0);
+    await expect.poll(() => state.jobs.some(job => job.company === 'Stripe')).toBe(false);
   });
 
   async function setupStripeTabs(context: BrowserContext) {

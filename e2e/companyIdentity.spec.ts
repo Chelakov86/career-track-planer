@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { rangeHeaders, setupMockSupabase } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 
@@ -1190,7 +1191,7 @@ test.describe('Company pagination, error isolation and link repair (#117)', () =
 });
 
 test.describe('Company selection, website corrections, separation and review resolution (#118)', () => {
-  test('shared website correction updates all linked applications, persists across reload, and bypasses job edits without changing history', async ({ page, isMobile }) => {
+  test('shared website correction updates linked applications and preserves job history and CSV', async ({ page, isMobile }) => {
     const state = await setupMockSupabase(page);
     const today = state.jobs[0].date_added;
     const acmeCompanyId = state.companies[0].id;
@@ -1234,6 +1235,12 @@ test.describe('Company selection, website corrections, separation and review res
     const job1UpdatedBefore = state.jobs[0].updated_at;
     const job2UpdatedBefore = state.jobs[1].updated_at;
     const eventsBefore = state.events.length;
+    const exportCsv = async () => {
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: DE.board.exportCSV, exact: true }).click();
+      return readFile(await (await download).path(), 'utf8');
+    };
+    const csvBefore = isMobile ? null : await exportCsv();
 
     // Open Edit modal for the second Acme application and update only the employer website.
     const card2 = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Backend Engineer' }).first();
@@ -1256,8 +1263,12 @@ test.describe('Company selection, website corrections, separation and review res
     expect(state.companies[0].website_domain).toBe('acme.de');
     expect(state.companies[0].domain_provenance).toBe('user_confirmed');
     expect(state.companies[0].revision).toBe(2);
+    if (csvBefore !== null) {
+      expect(csvBefore).toContain('Backend Engineer');
+      expect(await exportCsv()).toBe(csvBefore);
+    }
 
-    // Reload the page and verify BOTH linked applications show the shared website.
+    // Reopen the other linked application after reload to verify the shared website.
     await page.reload();
     const card1AfterReload = page.locator('[data-testid="job-board"] .job-card').filter({ hasText: 'Frontend Engineer' }).first();
     await expect(card1AfterReload).toBeVisible({ timeout: 10000 });
