@@ -487,7 +487,8 @@ test('Company identity controls migration (#118) guards shared domains by owner/
         status TEXT NOT NULL DEFAULT 'RESEARCH',
         date_added DATE NOT NULL DEFAULT CURRENT_DATE,
         last_updated DATE NOT NULL DEFAULT CURRENT_DATE,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00'
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMESTAMPTZ '2026-06-01 10:00:00+00',
+        location TEXT, notes TEXT, salary TEXT, link TEXT
       );
 
       CREATE TABLE public.application_events (
@@ -904,12 +905,97 @@ test('Company identity controls migration (#118) guards shared domains by owner/
       ])
     ).rejects.toThrow(/company_not_found/);
 
-    // 8. Owner A's initial public.jobs (and all public.application_events) are 100% untouched.
+    // Integration POST writes the job and the optional hint in one RPC.
+    await db.exec(`
+      CREATE FUNCTION public.record_integration_test_event() RETURNS TRIGGER LANGUAGE plpgsql
+      SECURITY DEFINER SET search_path = '' AS $$
+      BEGIN
+        INSERT INTO public.application_events (job_id, user_id, to_status, occurred_on)
+        VALUES (NEW.id, NEW.user_id, NEW.status, NEW.date_added);
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER integration_test_event AFTER INSERT ON public.jobs
+        FOR EACH ROW EXECUTE FUNCTION public.record_integration_test_event();
+      ALTER ROLE service_role BYPASSRLS;
+      GRANT INSERT, SELECT ON public.jobs TO service_role;
+    `);
+    const integrationMigration = readFileSync('migrations/add_integration_company_website.sql', 'utf8');
+    await db.exec(integrationMigration);
+    await db.exec(integrationMigration);
+
+    const createAgentJob = `SELECT * FROM public.create_integration_job_with_company_hint($1, $2::jsonb, $3)`;
+    const agentPayload = {
+      company: 'Mercury', position: 'Agent Role', location: 'Munich',
+      status: 'RESEARCH', date_added: '2026-12-22', last_updated: '2026-12-22',
+      notes: 'Private', salary: null, link: 'https://linkedin.com/jobs/view/125',
+      id: mercuryJob1.id, user_id: ownerB
+    };
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [ownerA]);
+    await db.exec('SET ROLE authenticated');
+    await expect(db.query(createAgentJob, [ownerA, agentPayload, 'mercury.com']))
+      .rejects.toThrow(/permission denied/);
+    await db.exec('RESET ROLE');
+
+    await db.exec('SET ROLE service_role');
+    const agentJob = (await db.query<{ id: string; updated_at: Date }>(
+      createAgentJob, [ownerA, agentPayload, 'mercury.com']
+    )).rows[0];
+    const ownerBAgentJob = (await db.query<{ id: string }>(
+      createAgentJob, [ownerB, agentPayload, 'mercury.com']
+    )).rows[0];
+    const repairableJob = (await db.query<{ id: string }>(
+      createAgentJob, [ownerA, { ...agentPayload, position: 'Repairable' }, 'home.arpa']
+    )).rows[0];
+    await db.exec('RESET ROLE');
+    expect(agentJob).toMatchObject({ user_id: ownerA, link: agentPayload.link, notes: agentPayload.notes });
+    expect(agentJob.id).not.toBe(mercuryJob1.id);
+
+    await db.exec('SET ROLE authenticated');
+    const appAssociations = (await db.query(`
+      SELECT jc.job_id, jc.company_id, jc.domain_hint, jc.needs_review,
+             c.website_domain, c.domain_provenance
+      FROM public.job_companies jc
+      JOIN public.companies c ON c.id = jc.company_id
+      WHERE jc.job_id = ANY($1::uuid[])
+    `, [[agentJob.id, ownerBAgentJob.id, repairableJob.id]])).rows;
+    expect(appAssociations).toEqual([{
+      job_id: agentJob.id, company_id: m1.company_id, domain_hint: 'mercury.com',
+      needs_review: false, website_domain: 'mercury.com', domain_provenance: 'user_confirmed',
+    }]);
+    // App repair sees the resolved link immediately and leaves it in place.
+    const repaired = (await db.query(
+      'SELECT company_id, domain_hint, created_company FROM public.associate_job_company($1, $2)',
+      [agentJob.id, agentPayload.company]
+    )).rows[0];
+    expect(repaired).toEqual({ company_id: m1.company_id, domain_hint: 'mercury.com', created_company: false });
+    await db.exec('RESET ROLE');
+
+    const agentEvents = (await db.query(`
+      SELECT job_id, to_status, occurred_on FROM public.application_events ORDER BY job_id
+    `)).rows;
+    expect(agentEvents).toHaveLength(3);
+    expect(agentEvents).toEqual(expect.arrayContaining(
+      [agentJob.id, ownerBAgentJob.id, repairableJob.id].map(job_id =>
+        expect.objectContaining({ job_id, to_status: 'RESEARCH', occurred_on: new Date('2026-12-22') }))
+    ));
+    const ownerBAssociation = (await db.query<{ user_id: string; company_id: string }>(
+      'SELECT user_id, company_id FROM public.job_companies WHERE job_id = $1', [ownerBAgentJob.id]
+    )).rows[0];
+    expect(ownerBAssociation.user_id).toBe(ownerB);
+    expect(ownerBAssociation.company_id).not.toBe(m1.company_id);
+    expect((await db.query('SELECT updated_at FROM public.jobs WHERE id = $1', [agentJob.id])).rows)
+      .toEqual([{ updated_at: agentJob.updated_at }]);
+
+    // 8. Owner A's initial jobs and the Event Log remain unchanged.
     const ownerAJobsAfter = (await db.query(
       `SELECT * FROM public.jobs WHERE id = ANY($1::uuid[]) ORDER BY id`,
       [seededJobs.map((j) => j.id)]
     )).rows;
-    const eventsAfter = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+    const eventsAfter = (await db.query(
+      'SELECT * FROM public.application_events WHERE NOT (job_id = ANY($1::uuid[])) ORDER BY id',
+      [[agentJob.id, ownerBAgentJob.id, repairableJob.id]]
+    )).rows;
     expect(ownerAJobsAfter).toEqual(jobsSnapshotBefore);
     expect(eventsAfter).toEqual(eventsSnapshotBefore);
   } finally {

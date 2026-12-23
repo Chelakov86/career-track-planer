@@ -291,22 +291,24 @@ export async function handleIntegrationJobs(
       const dateAdded = input.dateAdded ?? today;
       // The insert trigger records the creation Application Event with
       // occurred_on = date_added, mirroring addJob in the UI.
-      const { data, error } = await supabase
-        .from('jobs')
-        .insert({
-          user_id: userId,
-          company: input.company,
-          position: input.position,
-          location: input.location,
-          status: input.status,
-          date_added: dateAdded,
-          last_updated: dateAdded,
-          notes: input.notes,
-          salary: input.salary ?? null,
-          link: input.link ?? null
-        })
-        .select()
-        .single();
+      const job = {
+        company: input.company,
+        position: input.position,
+        location: input.location,
+        status: input.status,
+        date_added: dateAdded,
+        last_updated: dateAdded,
+        notes: input.notes,
+        salary: input.salary ?? null,
+        link: input.link ?? null
+      };
+      const { data, error } = input.companyDomainHint
+        ? await supabase.rpc('create_integration_job_with_company_hint', {
+          p_user_id: userId,
+          p_job: job,
+          p_domain_hint: input.companyDomainHint
+        }).single()
+        : await supabase.from('jobs').insert({ ...job, user_id: userId }).select().single();
       if (error) throw new Error(error.message);
       await writeAudit(supabase, token, 'job.created', data, { status: data.status });
       return res.status(201).json({
