@@ -1,4 +1,4 @@
-import { normalizeCompanyWebsite, type CompanyWebsiteValidationError } from './companyDomain';
+import { isReservedExampleDomain, normalizeCompanyWebsite, type CompanyWebsiteValidationError } from './companyDomain';
 
 export const MAX_COMPANY_SEARCH_NAME_LENGTH = 120;
 export const MAX_COMPANY_SEARCH_WORDS = 8;
@@ -97,6 +97,7 @@ export function sanitizeCompanySearchName(
   if (stripped.length > MAX_COMPANY_SEARCH_NAME_LENGTH) {
     return { ok: false, error: 'too_long' };
   }
+  if (isReservedExampleDomain(stripped)) return { ok: false, error: 'invalid_domain' };
   if (stripped.includes('@') || stripped.includes('://') || containsPhoneNumber(stripped)) {
     return { ok: false, error: 'contact_info' };
   }

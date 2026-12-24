@@ -20,6 +20,7 @@ import {
   fetchLogoFromLogoDev,
   isAllowedPublicLookupDomain,
   type LogoDevFetchResult,
+  countLogoDevFailure,
   parseLocalTestFixtureOrigin,
   PROVIDER_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
@@ -561,7 +562,7 @@ export async function handleResolveCompanyLogo(
     }
 
     if (searchResult.kind === 'transient_error') {
-      const billed = Boolean(searchResult.providerCallBilled);
+      const billed = countLogoDevFailure(searchResult, providerFetch.wasStarted());
       if (useExtraBudget) {
         await settleBudgetCall({ provider: 'logo_dev', separateReservation: true, billed });
       } else {
@@ -776,7 +777,8 @@ export async function handleResolveCompanyLogo(
       }
 
       const billed = provider === 'hunter' || result.kind === 'missing' || result.kind === 'indexing' ||
-        ('providerCallBilled' in result && Boolean(result.providerCallBilled));
+        (result.kind === 'transient_error' && countLogoDevFailure(result, providerFetch.wasStarted())) ||
+        (result.kind === 'rate_limited' && Boolean(result.providerCallBilled));
       const pauseReason = result.kind === 'rate_limited' || result.kind === 'credits_exhausted' ? result.kind : null;
       const delay = 'retryAfterSeconds' in result ? result.retryAfterSeconds : null;
       const failedAt = (deps.now ?? (() => new Date()))();

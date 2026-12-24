@@ -114,10 +114,15 @@ function isLocalOrPrivateHostname(hostname: string): boolean {
   return false;
 }
 
+// RFC 2606 example zones can resolve and even return unrelated provider artwork.
+export function isReservedExampleDomain(hostname: string): boolean {
+  return /(?:^|\.)example\.(?:com|net|org)\.?$/i.test(hostname);
+}
+
 function isReservedNonPublicHostname(hostname: string): boolean {
   const labels = hostname.split('.');
   const lastLabel = labels[labels.length - 1];
-  return RESERVED_NON_PUBLIC_TLDS.has(lastLabel);
+  return RESERVED_NON_PUBLIC_TLDS.has(lastLabel) || isReservedExampleDomain(hostname);
 }
 
 export function isSharedHiringDomain(hostname: string, registrableDomain?: string | null): boolean {

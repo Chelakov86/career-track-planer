@@ -1,3 +1,5 @@
+import { normalizeCompanyWebsite } from '../src/lib/companyDomain';
+import { isAllowedPublicLookupDomain } from '../api/_utils/companyLogos/logoDev';
 import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
@@ -11,6 +13,7 @@ import {
   extractListingRegistrableDomain,
   prepareServerExplicitSearchQuery,
   sanitizeServerCompanySearchName,
+  sanitizeProviderSearchCandidates,
 } from '../api/_utils/companyLogos/search';
 import {
   buildEditorOutgoingSearchPreview,
@@ -631,7 +634,10 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
             }
             if (url === 'https://api.logo.dev/v2/brands/logo?domain=zalando.de') {
               return new Response(
-                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/z1', etag: 'ez1' } }),
+                JSON.stringify({
+                  metadata: { resolution: { type: 'domain', method: 'direct', value: 'zalando.de' } },
+                  data: { status: 'ready', url: 'https://img.logo.dev/assets/z1', etag: 'ez1' },
+                }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } }
               );
             }
@@ -701,7 +707,10 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
             seenUrls.push(url);
             if (url === 'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com') {
               return new Response(
-                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/sp1', etag: 'esp1' } }),
+                JSON.stringify({
+                  metadata: { resolution: { type: 'domain', method: 'direct', value: 'lifeatspotify.com' } },
+                  data: { status: 'ready', url: 'https://img.logo.dev/assets/sp1', etag: 'esp1' },
+                }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } }
               );
             }
@@ -775,7 +784,10 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
             }
             if (url === 'https://api.logo.dev/v2/brands/logo?domain=spotify.com') {
               return new Response(
-                JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/sp2', etag: 'esp2' } }),
+                JSON.stringify({
+                  metadata: { resolution: { type: 'domain', method: 'direct', value: 'spotify.com' } },
+                  data: { status: 'ready', url: 'https://img.logo.dev/assets/sp2', etag: 'esp2' },
+                }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } }
               );
             }
@@ -1087,3 +1099,46 @@ test.describe('#122 company logo API controls', () => {
     expect(requests.every(args => args.p_user_id === USER_A)).toBe(true);
   });
 });
+
+test('reserved example domains cannot become websites, queries, listing hints or search candidates', () => {
+  for (const host of ['example.com', 'example.net', 'example.org', 'rollout-miss-127.example.org']) {
+    expect(normalizeCompanyWebsite('https://WWW.' + host + './careers').ok).toBe(false);
+    expect(isAllowedPublicLookupDomain(host)).toBe(false);
+    expect(prepareExplicitSearchInput(host).ok).toBe(false);
+    expect(prepareServerExplicitSearchQuery(host).ok).toBe(false);
+    expect(extractListingRegistrableDomain('https://' + host + '/jobs')).toBeNull();
+    expect(sanitizeProviderSearchCandidates([{ name: 'Example', domain: host }])).toEqual([]);
+  }
+  expect(isAllowedPublicLookupDomain('myexample.com')).toBe(true);
+});
+
+for (const mode of ['explicit', 'automatic', 'artwork'] as const) {
+  test(mode + ' keeps the budget reservation when a dispatched Logo.dev call times out', async () => {
+    const { supabase, calls } = createFakeSupabase(mode === 'artwork' ? {
+      claimRow: {
+        status: 'claimed', company_revision: 1, claim_token: CLAIM_TOKEN,
+        website_domain: 'zalando.com', domain_provenance: 'user_confirmed',
+      },
+    } : {});
+    const res = createMockResponse();
+    const urls: string[] = [];
+    const deps = {
+      supabase, providerTimeoutMs: 30, rateLimiter: createSlidingWindowRateLimiter(),
+      env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+      fetchImpl: async (url: RequestInfo | URL) => {
+        urls.push(String(url));
+        return new Promise<Response>(() => {});
+      },
+    };
+    if (mode === 'explicit') {
+      await handleSearchCompanyLogos(createMockRequest(), res, deps);
+    } else {
+      await handleResolveCompanyLogo(createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }), res, deps);
+    }
+    expect(urls).toHaveLength(1);
+    expect(new URL(urls[0]).pathname).toBe(mode === 'artwork' ? '/v2/brands/logo' : '/v2/search');
+    const rpc = mode === 'explicit' ? 'finish_company_logo_provider_call' : 'release_company_logo_claim';
+    expect(calls.rpcs.find(c => c.fn === rpc)?.args.p_count_provider_call).toBe(true);
+    expect(calls.uploads).toEqual([]);
+  });
+}

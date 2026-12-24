@@ -287,6 +287,42 @@ export const useCompanyLogos = (user: User | null, options: UseCompanyLogosOptio
     };
   }, [clearAllSessionState]);
 
+  // Carry only finite retry deadlines through a reload in this tab. The queue
+  // still checks both company and preference revisions before using a deadline.
+  useEffect(() => {
+    if (!userId) return;
+    const storageKey = 'company-logo-retries:' + userId;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? '[]');
+      sessionStorage.removeItem(storageKey);
+      if (Array.isArray(saved)) {
+        for (const entry of saved) {
+          if (!Array.isArray(entry)) continue;
+          const [id, key, untilMs] = entry;
+          if (isPersistedUuid(id) && typeof key === 'string' && Number.isFinite(untilMs) && untilMs > Date.now()) {
+            cooldownsRef.current.set(id, { key, untilMs });
+          }
+        }
+      }
+    } catch {
+      // The server enforces cooldowns even when session storage is unavailable.
+    }
+    const saveDeadlines = () => {
+      if (activeUserIdRef.current !== userId) return;
+      const now = Date.now();
+      const deadlines = Array.from(cooldownsRef.current)
+        .filter(([, cooldown]) => cooldown.untilMs !== null && cooldown.untilMs > now)
+        .map(([id, { key, untilMs }]) => [id, key, untilMs]);
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(deadlines));
+      } catch {
+        // Storage is optional.
+      }
+    };
+    window.addEventListener('pagehide', saveDeadlines);
+    return () => window.removeEventListener('pagehide', saveDeadlines);
+  }, [userId]);
+
   // Set up cross-tab BroadcastChannel for coalescing resolutions and sharing outcomes.
   useEffect(() => {
     if (!userId || typeof BroadcastChannel === 'undefined') {

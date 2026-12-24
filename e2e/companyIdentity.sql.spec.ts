@@ -458,6 +458,26 @@ test('Owner-scoped backfill (#117) handles two accounts, conflicts, blank names,
     expect((await db.query('SELECT * FROM public.jobs ORDER BY id')).rows).toEqual(jobsBefore);
     expect((await db.query('SELECT * FROM public.interview_rounds ORDER BY id')).rows).toEqual(roundsBefore);
     expect((await db.query('SELECT * FROM public.application_events ORDER BY id')).rows).toEqual(eventsBefore);
+
+    // Keep the new rows in one Company to check reuse beyond the 1,000-row API page.
+    await db.query(`
+      INSERT INTO public.jobs (user_id, company, position, status, date_added, last_updated)
+      SELECT $1, 'Rerunnable Backfill GmbH', 'bulk-' || n, 'RESEARCH', '2026-06-11', '2026-06-11'
+      FROM generate_series(1, 1001) AS n
+    `, [ownerA]);
+    const bulkJobsBefore = (await db.query('SELECT * FROM public.jobs ORDER BY id')).rows;
+    const bulkEventsBefore = (await db.query('SELECT * FROM public.application_events ORDER BY id')).rows;
+
+    const backfill = 'SELECT * FROM public.backfill_job_companies($1)';
+    expect((await db.query(backfill, [ownerA])).rows).toMatchObject([
+      { total_jobs: 1012, linked_count: 1001, created_companies_count: 1, error_count: 0 },
+    ]);
+    expect((await db.query(backfill, [ownerA])).rows).toMatchObject([
+      { total_jobs: 1012, preserved_count: 1009, linked_count: 0, created_companies_count: 0, error_count: 0 },
+    ]);
+    expect((await db.query('SELECT * FROM public.jobs ORDER BY id')).rows).toEqual(bulkJobsBefore);
+    expect((await db.query('SELECT * FROM public.interview_rounds ORDER BY id')).rows).toEqual(roundsBefore);
+    expect((await db.query('SELECT * FROM public.application_events ORDER BY id')).rows).toEqual(bulkEventsBefore);
   } finally {
     await db.close();
   }

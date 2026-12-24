@@ -53,7 +53,7 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
   test('A1: first paint renders distinctive monograms, delayed private image decodes without layout shift in light/dark themes, and failures never block job CRUD', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Runs once in Chromium');
     const logoBytes = await makeWebpLogo(30, 120, 240);
-    await installOfflineLayoutStyles(page);
+    if (!process.env.TEST_TAILWIND_PATH) await installOfflineLayoutStyles(page);
     const state = await setupMockSupabase(page, { userId: OWNER_A, seedInitialCompany: false });
 
     const jobAmazonId = '00000000-0000-4000-8000-000000001001';
@@ -81,13 +81,22 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
       { job_id: jobAdobeId, user_id: OWNER_A, company_id: companyAdobeId, normalized_company_name_snapshot: 'adobe', association_source: 'automatic', needs_review: false, domain_hint: null, revision: 1, created_at: `${TODAY}T10:00:00Z`, updated_at: `${TODAY}T10:00:00Z` },
     ];
     state.logoStorageObjects[amazonPath] = { body: logoBytes, contentType: 'image/webp' };
-    state.logoStorageDelayMs = 250;
     state.failLogoStoragePaths.add(appleBrokenPath);
 
-    // Block /api/company-logos/resolve (simulates outage for Adobe)
-    await page.route('**/api/company-logos/resolve', (route) =>
-      route.fulfill({ status: 503, json: { error: 'Provider unavailable' } })
-    );
+    let releaseImage!: () => void;
+    const imageReady = new Promise<void>(resolve => { releaseImage = resolve; });
+    await page.route('**/storage/v1/object/company-logos/**/v1.webp', async route => {
+      await imageReady;
+      await route.fallback();
+    });
+
+    const failedResolutions = new Set<string>();
+    await page.route('**/api/company-logos/{resolve,search}', async route => {
+      await route.fulfill({ status: 503, json: { error: 'Provider unavailable' } });
+      if (new URL(route.request().url()).pathname === '/api/company-logos/resolve') {
+        failedResolutions.add(route.request().postDataJSON().companyId);
+      }
+    });
 
     await page.goto('/');
 
@@ -108,17 +117,32 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     await expect(appleLogo).toHaveAttribute('data-company-monogram', 'AP');
     await expect(adobeLogo).toHaveAttribute('data-company-monogram', 'AD');
 
-    const beforeBounds = await amazonLogo.boundingBox();
-    expect(beforeBounds).toBeTruthy();
+    const measureCard = async () => {
+      const bounds = await Promise.all([
+        amazonLogo.boundingBox(),
+        amazonCard.getByText('SDE', { exact: true }).boundingBox(),
+        amazonCard.getByRole('button', { name: TRANSLATIONS.de.board.editJob }).boundingBox(),
+        amazonCard.getByRole('button', { name: TRANSLATIONS.de.board.viewDetails }).boundingBox(),
+      ]);
+      for (const box of bounds) expect(box).not.toBeNull();
+      return bounds;
+    };
+    let beforeBounds;
+    try {
+      await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'monogram');
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      beforeBounds = await measureCard();
+    } finally {
+      releaseImage();
+    }
 
     // Delayed private image loads for Amazon; Apple & Adobe gracefully keep monograms
     await expect(amazonLogo).toHaveAttribute('data-company-logo-state', 'image', { timeout: 5000 });
     await expect(appleLogo).toHaveAttribute('data-company-logo-state', 'monogram');
     await expect(adobeLogo).toHaveAttribute('data-company-logo-state', 'monogram');
+    await expect.poll(() => failedResolutions.has(companyAdobeId)).toBe(true);
 
-    const afterBounds = await amazonLogo.boundingBox();
-    expect(afterBounds?.width).toBe(beforeBounds?.width);
-    expect(afterBounds?.height).toBe(beforeBounds?.height);
+    expect(await measureCard()).toEqual(beforeBounds);
 
     // Verify decorative image semantics in dark mode
     await page.evaluate(() => document.documentElement.classList.add('dark'));
@@ -133,7 +157,28 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     ).fill('Stripe');
     await page.getByRole('textbox', { name: TRANSLATIONS.de.board.placeholders.position, exact: true }).fill('Staff Engineer');
     await page.locator('button[type="submit"][form="job-form"]').click();
-    await expect(page.getByText('Staff Engineer')).toBeVisible();
+    const board = page.getByTestId('job-board');
+    const stripeCard = board.locator('.job-card').filter({ hasText: 'Stripe' });
+    await expect(stripeCard).toContainText('Staff Engineer');
+
+    await stripeCard.getByRole('button', { name: TRANSLATIONS.de.board.editJob }).click();
+    await page.getByRole('textbox', { name: TRANSLATIONS.de.board.placeholders.position, exact: true })
+      .fill('Principal Engineer');
+    await page.getByRole('button', { name: TRANSLATIONS.de.board.save, exact: true }).click();
+    await expect(stripeCard).toContainText('Principal Engineer');
+
+    await page.getByTestId('view-toggle-table').click();
+    const stripeRow = page.getByRole('row').filter({ hasText: 'Principal Engineer' });
+    await stripeRow.getByRole('button', { name: /Verschieben/ }).click();
+    await page.getByRole('dialog', { name: /Verschieben nach/ })
+      .getByRole('button', { name: 'Beworben', exact: true }).click();
+    await expect.poll(() => state.jobs.find(job => job.company === 'Stripe')?.status).toBe('APPLIED');
+
+    await page.getByTestId('view-toggle-board').click();
+    await stripeCard.getByRole('button', { name: TRANSLATIONS.de.board.deleteJob }).click();
+    await page.getByRole('dialog').getByRole('button', { name: TRANSLATIONS.de.board.confirmDelete }).click();
+    await expect(stripeCard).toHaveCount(0);
+    await expect.poll(() => state.jobs.some(job => job.company === 'Stripe')).toBe(false);
   });
 
   async function setupStripeTabs(context: BrowserContext) {
@@ -170,6 +215,28 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
 
     return { page1, page2, state1, state2, resolvedPath, companyStripeId };
   }
+
+  test('A5: reload respects a retry deadline until the company revision changes', async ({ context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Runs once in Chromium');
+    const { page1: page, state1 } = await setupStripeTabs(context);
+    const revisions: number[] = [];
+    await page.route('**/api/company-logos/resolve', async route => {
+      const { expectedRevision } = route.request().postDataJSON();
+      revisions.push(expectedRevision);
+      await route.fulfill({ json: { outcome: 'missing', revision: expectedRevision,
+        retryAt: new Date(Date.now() + 86400_000).toISOString() } });
+    });
+    await page.goto('/');
+    await expect.poll(() => revisions).toEqual([2]);
+    await page.waitForLoadState('networkidle');
+    await page.reload();
+    await expect(page.getByTestId('company-logo').first()).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expect(revisions).toEqual([2]);
+    state1.companies[0].revision = 3;
+    await page.reload();
+    await expect.poll(() => revisions).toEqual([2, 3]);
+  });
 
   test('A7: manual refresh updates both tabs without editing jobs or events', async ({ context }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Multi-tab check runs once in Chromium');
@@ -308,6 +375,56 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
 
     await page1.close();
     await page2.close();
+  });
+
+  test('A5 mobile: an isolated touch drag preview does not restart an eligible logo lookup', async ({ page, context, isMobile }) => {
+    test.skip(!isMobile, 'Uses the Pixel 5 touch profile.');
+    test.skip(!process.env.TEST_TAILWIND_PATH, 'Requires the app layout CSS.');
+    await page.clock.install();
+    const state = await setupMockSupabase(page);
+    const companyId = state.companies[0].id;
+    const retryDelay = 60_000;
+    const requests: string[] = [];
+    await page.route('**/api/company-logos/resolve', async route => {
+      requests.push(route.request().postDataJSON().companyId);
+      const json = requests.length === 1
+        ? { outcome: 'missing', revision: 1, retryAt: new Date(Date.now() + retryDelay).toISOString() }
+        : { outcome: 'disabled', revision: 1 };
+      await route.fulfill({ json });
+    });
+
+    await page.goto('/');
+    const card = page.getByTestId('job-board').locator('.job-card').filter({ hasText: state.jobs[0].position });
+    await card.scrollIntoViewIfNeeded();
+    await expect.poll(() => requests).toEqual([companyId]);
+
+    const touch = await context.newCDPSession(page);
+    const box = await card.boundingBox();
+    if (!box) throw new Error('Expected the persisted job card to be visible');
+    const touchPoint = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touchPoint] });
+    const preview = page.getByTestId('job-card-drag-preview');
+    try {
+      await expect(preview).toBeVisible();
+      await expect(preview.getByTestId('company-logo')).toHaveAttribute('data-company-monogram', 'AC');
+
+      // Remove the source from intersection testing while keeping the preview
+      // mounted, so the two instances cannot mask an extra lookup by coalescing.
+      await card.evaluate(element => { element.style.display = 'none'; });
+      await expect(card).toBeHidden();
+      await page.clock.runFor(250);
+      await page.clock.fastForward(retryDelay);
+      await expect(preview).toBeVisible();
+      expect(requests).toEqual([companyId]);
+      expect(state.logoStorageGetPaths).toEqual([]);
+    } finally {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+
+    await expect(preview).toBeHidden();
+    await card.evaluate(element => { element.style.removeProperty('display'); });
+    await card.scrollIntoViewIfNeeded();
+    await expect.poll(() => requests).toEqual([companyId, companyId]);
   });
 
   test('A5 mobile: collapsed status accordion skips resolution until expanded', async ({ page }, testInfo) => {

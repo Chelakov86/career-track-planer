@@ -133,6 +133,8 @@ Analytics counts status transitions from the event log, so moving an application
 
 ### Company logo providers
 
+See the [rollout verification report](docs/company-logo-rollout.md) for provider readiness, acceptance evidence and deployment order.
+
 Apply migrations 21–22 before deploying the Company logos settings, generated-icon controls, and private logo uploads. The sidebar preference applies to the whole account. An owner can also upload or paste a private logo (PNG, JPEG, or WebP up to 2 MiB and 4 megapixels, re-encoded server-side as static WebP up to 256 × 256 with metadata stripped), choose a generated icon for a saved Company, or explicitly restore automatic lookup in the editor. Configure these server-only variables and redeploy after changes. Keep `COMPANY_LOGOS_LOOKUP_ENABLED=false` during development outside isolated testing. This switch stops external calls while retaining private images and allowing private uploads. The account preference also gates both providers.
 
 * Set `COMPANY_LOGOS_LOGO_DEV_ENABLED=false` to disable [Logo.dev](https://www.logo.dev/) artwork and name search independently. Otherwise supply `LOGO_DEV_SECRET_KEY`. Search and artwork share `COMPANY_LOGOS_MONTHLY_CALL_LIMIT` (default 250 per UTC month). Check [pricing and attribution](https://www.logo.dev/pricing), reduce the cap for other API usage and keep paid overages off in the provider account. A request cap alone cannot guarantee a dollar amount.

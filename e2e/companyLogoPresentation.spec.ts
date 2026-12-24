@@ -83,15 +83,28 @@ for (const { language, theme } of [
     const rows = page.getByTestId(isMobile ? 'job-list-row' : 'job-table-row');
     const row = rows.filter({ hasText: job.position });
     const tile = row.getByTestId('company-logo');
+    const details = row.getByRole('button', { name: new RegExp(t.board.viewDetails) });
+    const measureRow = async () => {
+      const bounds = await Promise.all([
+        tile.boundingBox(),
+        row.getByText(job.position, { exact: true }).boundingBox(),
+        details.boundingBox(),
+        row.getByRole('button', { name: new RegExp(t.board.moveTo) }).boundingBox(),
+      ]);
+      for (const box of bounds) expect(box).not.toBeNull();
+      return bounds;
+    };
     await expectTile(tile, 24, 'monogram');
     await expect(tile).toHaveAttribute('data-company-monogram', 'AC');
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const beforeImage = await measureRow();
     releaseFirstImage();
     await expectTile(tile, 24, 'image');
+    expect(await measureRow()).toEqual(beforeImage);
     const sharedUrl = await tile.locator('img').getAttribute('src');
     await expect(rows.getByTestId('company-logo').locator('img[src="' + sharedUrl + '"]')).toHaveCount(2);
     await expect(row.getByText(job.company, { exact: true })).toBeVisible();
 
-    const details = row.getByRole('button', { name: new RegExp(t.board.viewDetails) });
     await details.click();
     const dialog = page.getByRole('dialog');
     await expectTile(dialog.getByTestId('company-logo'), 36, 'image');

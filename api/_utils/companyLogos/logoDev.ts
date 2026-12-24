@@ -1,3 +1,4 @@
+import { isReservedExampleDomain } from '../../../src/lib/companyDomain.js';
 import { parse as parseDomain } from 'tldts';
 import {
   LogoImageError,
@@ -93,7 +94,7 @@ export function isAllowedPublicLookupDomain(domain: string | null | undefined): 
 
   const labels = normalized.split('.');
   const lastLabel = labels[labels.length - 1];
-  if (NON_PUBLIC_TLDS.has(lastLabel)) return false;
+  if (NON_PUBLIC_TLDS.has(lastLabel) || isReservedExampleDomain(normalized)) return false;
 
   const parsed = parseDomain(normalized, { allowPrivateDomains: false });
   if (parsed.isIp || !parsed.isIcann || !parsed.domain || !parsed.publicSuffix) {
@@ -212,6 +213,16 @@ export type LogoDevFetchResult =
       providerCallBilled?: boolean;
     };
 
+// A lost response does not mean the provider missed the request. Keep the
+// reservation only if the outbound call passed the final privacy guard.
+export function countLogoDevFailure(
+  result: Extract<LogoDevFetchResult, { kind: 'transient_error' }>,
+  dispatched: boolean
+): boolean {
+  return Boolean(result.providerCallBilled) ||
+    (dispatched && (result.errorCode === 'provider_timeout' || result.errorCode === 'provider_network_error'));
+}
+
 export interface FetchLogoDevOptions {
   domain: string;
   secretKey: string;
@@ -318,6 +329,9 @@ async function fetchWithTrustedRedirect(
 }
 
 interface LogoDevApiPayload {
+  metadata?: {
+    resolution?: { type?: string; value?: string; method?: string };
+  };
   data?: {
     status?: string;
     url?: string | null;
@@ -446,8 +460,15 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
   if (status === 'indexing' || status === 'pending' || status === 'processing' || status === 'not_indexed') {
     return { kind: 'indexing', retryAfterSeconds };
   }
-  if (status && status !== 'ready') {
+  if (status !== 'ready') {
     return { kind: 'transient_error', errorCode: 'provider_unknown_status', providerCallBilled: true };
+  }
+
+  // A ready response can silently resolve a subdomain to its parent brand.
+  // Check identity before trusting even a matching ETag on a refresh.
+  const resolution = payload.metadata?.resolution;
+  if (resolution?.type !== 'domain' || resolution.method !== 'direct' || resolution.value !== domain) {
+    return { kind: 'transient_error', errorCode: 'provider_domain_mismatch', providerCallBilled: true };
   }
 
   const etag = typeof data.etag === 'string' && data.etag.trim() ? data.etag.trim() : null;
