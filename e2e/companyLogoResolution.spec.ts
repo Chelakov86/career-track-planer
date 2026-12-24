@@ -216,6 +216,28 @@ test.describe('Company logo resolution & private caching in browser (#119)', () 
     return { page1, page2, state1, state2, resolvedPath, companyStripeId };
   }
 
+  test('A5: reload respects a retry deadline until the company revision changes', async ({ context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Runs once in Chromium');
+    const { page1: page, state1 } = await setupStripeTabs(context);
+    const revisions: number[] = [];
+    await page.route('**/api/company-logos/resolve', async route => {
+      const { expectedRevision } = route.request().postDataJSON();
+      revisions.push(expectedRevision);
+      await route.fulfill({ json: { outcome: 'missing', revision: expectedRevision,
+        retryAt: new Date(Date.now() + 86400_000).toISOString() } });
+    });
+    await page.goto('/');
+    await expect.poll(() => revisions).toEqual([2]);
+    await page.waitForLoadState('networkidle');
+    await page.reload();
+    await expect(page.getByTestId('company-logo').first()).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expect(revisions).toEqual([2]);
+    state1.companies[0].revision = 3;
+    await page.reload();
+    await expect.poll(() => revisions).toEqual([2, 3]);
+  });
+
   test('A7: manual refresh updates both tabs without editing jobs or events', async ({ context }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Multi-tab check runs once in Chromium');
     const { page1, page2, state1, state2, resolvedPath, companyStripeId } = await setupStripeTabs(context);
