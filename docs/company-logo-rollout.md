@@ -2,7 +2,7 @@
 
 This run covers [#127](https://github.com/Chelakov86/career-track-planer/issues/127) and scenarios A1–A12 in the [Company identity specification](plans/2026-12-15-company-identity-and-logos.md). It tested application revision `9c445ad46296aba59a93613c6ca05c4f60c7db2e` with the regression assertions in this PR. The run used synthetic accounts and public employer samples.
 
-**Keep both external providers disabled.** Logo.dev lacks authenticated coverage and measured credit use. The public login page has no attribution link. Hunter returned an unsupported image format for all five employer samples, and the known misses returned 404 text responses.
+**Keep both external providers disabled.** Logo.dev returned unrelated Sendzilla artwork for a reserved example subdomain and the app accepted it. Hunter returned an unsupported image format for all five employer samples, and the known misses returned 404 text responses.
 
 ## Test results
 
@@ -55,7 +55,7 @@ The browser follow-up started from `f1dc09e1990360b9abc2dfae6c885abea1efa966` an
 | A3 · Identity and correction | SQL and browser fixtures exercise matching, separation, shared edits, conflict and stale-write handling. The browser checks persistence after reload and byte-for-byte unchanged desktop CSV for a website-only correction. Real concurrent associations reused one Company. |
 | A4 · Creation and editing | Browser fixtures exercise saved suggestions, free text, cancellation, staged edits and upload retry after creation without a duplicate job or event. Physical touch is pending. |
 | A5 · Visible work only | Browser fixtures cover duplicates, two tabs, collapsed rows and zero requests from the isolated drag preview. The isolated backend prevented repeat provider work after scroll and reload. The browser made one first-party recheck after reload. Concurrent automatic claims across two real Vercel sessions remain fixture coverage. |
-| A6 · Provider outcomes | Handler fixtures pass image validation, ambiguity, indexing, timeout, misses, quota, 429 and fallback. Live Hunter fails the format gate in this run. Live Logo.dev rejected both unauthenticated probes as expected. Authenticated results and credit accounting remain pending. |
+| A6 · Provider outcomes | Handler fixtures pass image validation, ambiguity, indexing, timeout, misses, quota, 429 and fallback. Live Hunter fails the format gate in this run. Live Logo.dev passed the five employer domain checks but failed reliable miss detection. The sample spent 12.005 included credits. |
 | A7 · Freshness and races | SQL and handler fixtures pass exact 90-day eligibility, ETag reuse, stale-image retention, manual precedence and late-result rejection. A real refresh against a loopback provider updated the Company while preserving the job version and events during PATCH. Further stale upload and refresh interleavings remain fixture coverage. |
 | A8 · Customization | Browser and handler fixtures cover upload, emulated permission denial, image rejection, preview cleanup, retry and switching modes. Chromium's Clipboard API, paste preview, authenticated upload and private read passed against isolated Storage. Physical clipboard and device-to-device persistence remain pending. |
 | A9 · Privacy and isolation | Browser, handler and SQL fixtures cover failed preference reads, sign-out and account switching. The native run passed two real sessions, foreign row and object access denial, opt-out and stale preference checks. Captured requests went to the loopback fixture. Live application egress remains pending. |
@@ -97,29 +97,39 @@ Thirteen public Hunter requests used no paid or authenticated account. Its docum
 
 ### Logo.dev follow-up
 
-On 2026-12-24 at revision `81567f7`, the isolated check had no Logo.dev secret. The server adapter ran with the Authorization header removed. The local hint evaluator discarded a shared LinkedIn jobs URL. Only the following public inputs went to `api.logo.dev`.
+On 2026-12-24 at revision `81567f7`, the isolated check had no Logo.dev secret. The server adapter ran with the Authorization header removed. The local hint evaluator discarded a shared LinkedIn jobs URL. In that initial check, only the following public inputs went to `api.logo.dev`.
 
 | Request | Live response | Adapter result |
 | --- | --- | --- |
 | One `/v2/search` with `q=Zalando`, `limit=5`, `method=match` | 401 | `provider_auth_error` |
 | One `/v2/brands/logo` with `domain=zalando.com` | 401 | `provider_auth_error` |
 
-Neither response included `Credits-Charged` or `Credits-Remaining`. No account was authenticated, no asset was fetched and Hunter received zero requests in this follow-up. Neither 401 establishes a missing logo. Correct, incorrect, ambiguous and missing outcomes, placeholder reliability and the account balance change remain unverified.
+Neither response included `Credits-Charged` or `Credits-Remaining`. No account was authenticated, no asset was fetched and Hunter received zero requests in this follow-up. Neither 401 establishes a missing logo.
 
-**Attribution.** Signed-out Chromium loaded the [production homepage](https://career-track-planer.vercel.app/) at deployment revision `9c445ad` with third-party requests blocked. HTTP 200 returned the German login screen. The HTML contained no Logo.dev reference and the rendered page had zero Logo.dev links. The [editor link](../src/components/JobModal.tsx) requires login. Under the [attribution rules](https://www.logo.dev/docs/platform/attribution), personal projects and paid plans are exempt. For commercial Community use, the checked page fails the public link requirement. Confirm the deployment category or add a visible public link and verify its URL in the provider dashboard.
+#### Authenticated public sample
 
-**Credit check for the authenticated run.** [Community pricing](https://www.logo.dev/pricing) includes 500 credits ($5) per month. [Billing rules](https://www.logo.dev/docs/platform/credits) charge 2 credits per newly billed logo domain and 0.001 per search. A found brand can cost credits even without artwork. Logo 202 and 404 responses, same-route repeats within 24 hours and temporary downloads are free. [API artwork may be self-hosted](https://www.logo.dev/docs/platform/self-hosting).
+On 2026-12-24 at `e66fb2e`, an isolated Node harness called the server adapter, hint and search evaluators and image processor directly. It made five searches (`q`, `limit=5`, `method=match`), eleven logo requests (`domain`, including retries), and eight temporary downloads from `img.logo.dev` without Authorization. Separate read-only account checks measured usage. Only the API received the secret. No jobs, sessions, private images or production settings were used. Hunter received zero calls. This check covers the adapter. Full live application egress remains unverified.
 
-Use a dedicated key with automatic purchases off. Read `GET /v2/account` before and after the sample, check included and purchased balances against the dashboard and record each response's credit headers. `Credits-Charged` is a billing flag. Compare the balance delta to the expected cost while other account activity is idle.
+| Public name | Automatic search decision | Separate domain check and visual inspection |
+| --- | --- | --- |
+| Deutsche Bahn | Ambiguous. Both `deutschebahn.com` and `db.jobs` matched exactly. | Correct DB mark at `deutschebahn.com`. |
+| Zalando | Ambiguous. Five country and global domains matched. The LinkedIn listing yielded no hint and stayed local. | Correct orange mark at `zalando.com`. |
+| Brauerei Lemke | Ambiguous. The returned names were Lemke, including the brewery domain. | `lemke.berlin` timed out at five seconds. One retry returned the correct Berlin brewery seal. |
+| Mercury | Ambiguous. Five exact homonyms included `mercury.com`. | Correct and distinct marks at `mercury.com` and `mercuryinsurance.com`. |
+| Rollout Miss 127 7e391ff2 | Ambiguous. Partial matches only. | `rollout-miss-127-7e391ff2.com` returned 404 twice. Both mapped to missing with no download. |
 
-- Search Deutsche Bahn, Zalando with a local LinkedIn hint, Brauerei Lemke and Mercury. Record the automatic decision separately from confirmed-domain checks.
-- Check the five employer domains in the Hunter table through Logo.dev only. Repeat `rollout-miss-127.example.org` twice in total and inspect any returned image for a placeholder. Stop on exhausted credits.
-- Four searches and six distinct domains cost at most 12.004 credits ($0.12004) under those rules, or 10.004 if the miss returns 404 and all five employers are newly billed. These are estimates. The local call cap cannot establish the remaining shared balance.
+**Failed miss detection.** Three calls for `rollout-miss-127.example.org` returned 200 ready. All passed the raster checks. The second and third processed WebPs were byte-identical and showed Sendzilla, an unrelated brand. A valid image and ready status alone cannot establish identity. The five real domains yielded five correct marks and zero incorrect marks after retry. The two synthetic domains yielded one incorrect brand and one clean miss. No automatic name search selected a domain. A reliable generic placeholder fingerprint was not established.
+
+**Measured credit use.** The Community account began with 500 included credits and zero purchased. The last search returned `Credits-Remaining: 487.995`. The net cost was **12.005 included credits** (about $0.12), matching six billed domains at two credits each plus five searches at 0.001 each. The unrelated brand cost two credits. Purchased credits stayed at zero. The [credit rules](https://www.logo.dev/docs/platform/credits) distinguish the billing flag from the amount. [Pricing](https://www.logo.dev/pricing) and [API self-hosting](https://www.logo.dev/docs/platform/self-hosting) were checked.
+
+The account endpoint lagged and reported whole credits, eventually showing 487 remaining. The first 404 had a zero charge flag but showed 485.996 remaining. The final search confirmed no net 404 charge. The balance had already dropped by two extra credits after the Lemke timeout. Its retry showed a charge flag of one with no further net decrease. A timeout can therefore coincide with provider spend. Review local reservation release on timeout before relying on the call cap. The dashboard and automatic purchase setting were not independently inspected.
+
+**Attribution passes for personal use.** The owner confirmed personal use on the Community plan. [Logo.dev exempts personal projects](https://www.logo.dev/docs/platform/attribution). Signed-out Chromium loaded the [production homepage](https://career-track-planer.vercel.app/) at `9c445ad` with third-party requests blocked. The German login page returned 200 with no Logo.dev link in HTML or rendered content. The [editor link](../src/components/JobModal.tsx) requires login. If the project becomes commercial on Community, add a visible public link and verify its URL in the provider dashboard.
 
 ## Deployment and rollback
 
 1. Rehearse on an isolated Supabase stack with two synthetic test accounts. Apply the [migrations in order](../README.md#database-setup) through `add_integration_company_website.sql`. Run the [owner-scoped backfill and reconciliation](../README.md#company-identity-backfill-reconciliation-and-rollback) twice, compare round and event snapshots, and repeat provider-disabled CRUD and authenticated Integration/Storage checks against this stack.
 2. Deploy the application with `COMPANY_LOGOS_LOOKUP_ENABLED=false`, `COMPANY_LOGOS_LOGO_DEV_ENABLED=false` and `COMPANY_LOGOS_HUNTER_ENABLED=false`. Set server-only `SUPABASE_SERVICE_ROLE_KEY` for logo management and Integration, and `CRON_SECRET` for [cleanup](../api/README.md#scheduled-company-logo-cleanup). Keep the service role and any provider key out of `VITE_*` variables.
 3. Check account opt-out from a new session and verify that it stops external discovery, searches and refreshes while saved logos, manual uploads and generated icons are still usable. Review the disclosure in each language.
-4. Use a separate, no-overage Logo.dev key for the public-only sample and record dashboard usage before and after the documented cases, including a shared listing host, homonym and known miss. Keep Hunter disabled until supported artwork, stable miss detection and the applicable backlink requirements are verified. Enable approved providers independently only after the remaining release gates pass.
+4. Keep Logo.dev disabled until unrelated artwork on known misses is handled safely. Repeat the public sample with automatic purchases off and compare the before and after balances. Keep Hunter disabled until supported artwork, stable miss detection and the applicable backlink requirements are verified. Enable approved providers independently only after the remaining release gates pass.
 5. For a provider rollback, set its server switch to `false` and redeploy. Set the global lookup switch to `false` to stop both providers and keep private artwork and manual uploads. To show only local monograms, revert the frontend to the monogram release per the [non-destructive rollback instructions](../README.md#company-identity-backfill-reconciliation-and-rollback). Keep private objects, cleanup jobs and saved associations available for recovery.
