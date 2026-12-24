@@ -1,3 +1,4 @@
+import { isReservedExampleDomain } from '../../../src/lib/companyDomain.js';
 import { parse as parseDomain } from 'tldts';
 import { caseFold } from 'unicode-case-folding';
 import { isAllowedPublicLookupDomain, SHARED_HIRING_DOMAINS } from './logoDev.js';
@@ -181,6 +182,7 @@ export function sanitizeServerCompanySearchName(
   if (stripped.length > MAX_SEARCH_NAME_LENGTH) {
     return { ok: false, error: 'too_long' };
   }
+  if (isReservedExampleDomain(stripped)) return { ok: false, error: 'invalid_domain' };
   if (stripped.includes('@') || stripped.includes('://') || containsPhoneNumber(stripped)) {
     return { ok: false, error: 'contact_info' };
   }
@@ -198,7 +200,7 @@ export function sanitizeServerCompanySearchName(
 
 function normalizeCandidatePublicDomain(
   raw: string
-): { ok: true; domain: string } | { ok: false; error: 'shared_hiring_host' | 'invalid_domain' | 'too_long' } {
+): { ok: true; domain: string } | { ok: false; error: 'shared_hiring_host' | 'invalid_domain' | 'too_long' | 'reserved_domain' } {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_RAW_SEARCH_QUERY_LENGTH) {
     return { ok: false, error: trimmed.length > MAX_RAW_SEARCH_QUERY_LENGTH ? 'too_long' : 'invalid_domain' };
@@ -253,6 +255,7 @@ function normalizeCandidatePublicDomain(
     return { ok: false, error: 'shared_hiring_host' };
   }
 
+  if (isReservedExampleDomain(hostname)) return { ok: false, error: 'reserved_domain' };
   if (!isAllowedPublicLookupDomain(hostname)) {
     return { ok: false, error: 'invalid_domain' };
   }
@@ -291,6 +294,7 @@ export function prepareServerExplicitSearchQuery(raw: string | null | undefined)
     if (parsed.ok === true) {
       return { ok: true, kind: 'domain', query: parsed.domain };
     }
+    if (parsed.error === 'reserved_domain') return { ok: false, error: 'invalid_domain' };
     if (
       parsed.error === 'shared_hiring_host' ||
       parsed.error === 'too_long' ||

@@ -357,6 +357,31 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
     expect(isTrustedLogoDevDownloadUrl('https://user:pass@img.logo.dev/assets/sealed', null)).toBe(false);
   });
 
+  test('requires a direct domain match before downloading or reusing cached artwork', async () => {
+    for (const resolution of [
+      undefined,
+      { type: 'domain', method: 'direct', value: 'stripe.com' },
+      { type: 'domain', method: 'indirect', value: 'jobs.stripe.com' },
+      { type: 'name', method: 'direct', value: 'jobs.stripe.com' },
+    ]) {
+      for (const hasExistingObject of [true, false]) {
+        let calls = 0;
+        const result = await fetchLogoFromLogoDev({
+          domain: 'jobs.stripe.com', secretKey: SECRET_KEY, existingEtag: 'cached', hasExistingObject,
+          fetchImpl: async () => {
+            calls++;
+            return Response.json({
+              metadata: { resolution },
+              data: { status: 'ready', etag: 'cached', url: 'https://img.logo.dev/assets/wrong' },
+            });
+          },
+        });
+        expect(result).toEqual({ kind: 'transient_error', errorCode: 'provider_domain_mismatch', providerCallBilled: true });
+        expect(calls).toBe(1);
+      }
+    }
+  });
+
   test('Logo.dev client rejects untrusted redirects, strips Authorization on download and enforces 5s timeout', async ({}, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
 
@@ -366,6 +391,7 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
       if (url.startsWith('https://api.logo.dev/v2/brands/logo')) {
         return new Response(
           JSON.stringify({
+            metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
             data: { status: 'ready', url: 'https://img.logo.dev/assets/tok', etag: 'e1' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -412,6 +438,7 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
       if (url.startsWith('https://api.logo.dev/v2/brands/logo')) {
         return new Response(
           JSON.stringify({
+            metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
             data: { status: 'ready', url: 'https://img.logo.dev/assets/slow-body', etag: 'e-slow' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -561,6 +588,7 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
       if (url === 'https://api.logo.dev/v2/brands/logo?domain=stripe.com') {
         return new Response(
           JSON.stringify({
+            metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
             data: { status: 'ready', url: tempDownloadUrl, etag: 'etag-abc' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -723,7 +751,10 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
           const url = String(input);
           if (url.includes('/v2/brands/logo')) {
             return new Response(
-              JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/x', etag: 'etag-same' } }),
+              JSON.stringify({
+                metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
+                data: { status: 'ready', url: 'https://img.logo.dev/assets/x', etag: 'etag-same' },
+              }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
@@ -754,7 +785,10 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
           const url = String(input);
           if (url.includes('/v2/brands/logo')) {
             return new Response(
-              JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/dl-fail', etag: 'e1' } }),
+              JSON.stringify({
+                metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
+                data: { status: 'ready', url: 'https://img.logo.dev/assets/dl-fail', etag: 'e1' },
+              }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
@@ -779,7 +813,10 @@ test.describe('POST /api/company-logos/resolve contract (#119)', () => {
           const url = String(input);
           if (url.includes('/v2/brands/logo')) {
             return new Response(
-              JSON.stringify({ data: { status: 'ready', url: 'https://img.logo.dev/assets/ok', etag: 'e1' } }),
+              JSON.stringify({
+                metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
+                data: { status: 'ready', url: 'https://img.logo.dev/assets/ok', etag: 'e1' },
+              }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
@@ -944,6 +981,7 @@ test.describe('#121 review regressions', () => {
     listing_links: ['https://lifeatspotify.com/jobs/123'],
   };
   const artworkMetadata = () => Response.json({
+    metadata: { resolution: { type: 'domain', method: 'direct', value: 'stripe.com' } },
     data: { status: 'ready', url: 'https://img.logo.dev/assets/artwork' },
   });
 

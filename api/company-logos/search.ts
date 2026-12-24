@@ -10,6 +10,7 @@ import {
   type RateLimiter,
 } from '../_utils/companyLogos/auth.js';
 import {
+  countLogoDevFailure,
   parseLocalTestFixtureOrigin,
   PROVIDER_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
@@ -260,7 +261,7 @@ export async function handleSearchCompanyLogos(
 
     if (searchResult.kind === 'transient_error') {
       await finishBudgetCall({
-        countProviderCall: Boolean(searchResult.providerCallBilled),
+        countProviderCall: countLogoDevFailure(searchResult, providerStarted),
       });
       return res.status(200).json({
         outcome: 'deferred',
