@@ -1,3 +1,5 @@
+import { domainToUnicode } from 'node:url';
+import { splitGermanLegalForm } from '../../../src/lib/companyLogoName.js';
 import { isReservedExampleDomain } from '../../../src/lib/companyDomain.js';
 import { parse as parseDomain } from 'tldts';
 import { caseFold } from 'unicode-case-folding';
@@ -134,9 +136,10 @@ function looksLikeMultiSentenceOrNotes(text: string): boolean {
   if (/;\s+\S|:\s+\S/.test(text)) return true;
 
   const sentenceBreakRe = /([A-Za-z0-9\p{L}\p{N}.]+)([.!?])\s+\S/gu;
+  const { base: withoutLegalForm } = splitGermanLegalForm(text);
   let sentenceBreaks = 0;
   let match: RegExpExecArray | null;
-  while ((match = sentenceBreakRe.exec(text)) !== null) {
+  while ((match = sentenceBreakRe.exec(withoutLegalForm)) !== null) {
     const tokenWithPunct = `${match[1]}${match[2]}`;
     if (match[2] === '.' && ALLOWED_ABBREV_PREFIX_RE.test(tokenWithPunct)) {
       continue;
@@ -342,7 +345,7 @@ export function getRegistrableDomain(domain: string | null | undefined): string 
   return parsed.isIcann && parsed.domain ? parsed.domain.toLowerCase() : null;
 }
 
-function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[] {
+function foldToAscii(input: string, expandGermanUmlauts: boolean): string {
   let text = caseFold(input.normalize('NFC'));
   if (expandGermanUmlauts) {
     text = text
@@ -351,11 +354,11 @@ function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[
       .replace(/ü/g, 'ue')
       .replace(/ß/g, 'ss');
   }
-  text = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const tokens = text
-    .split(/[^a-z0-9]+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[] {
+  const tokens = foldToAscii(input, expandGermanUmlauts).split(/[^a-z0-9]+/).filter(Boolean);
 
   // Strip trailing legal entity suffixes while retaining at least one core token.
   const core = [...tokens];
@@ -588,9 +591,105 @@ export function evaluateDomainHints(
   };
 }
 
+const GENERIC_BRAND_WORDS = new Set([
+  'consulting', 'dienstleistungen', 'gesellschaft', 'holding', 'holdings',
+  'industrie', 'international', 'services', 'solutions', 'systeme', 'systems', 'technologies',
+]);
+
+function isDistinctiveBrand(name: string): boolean {
+  const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.some((word) =>
+    (word.match(/\p{L}/gu)?.length ?? 0) >= 4 &&
+    !LEGAL_SUFFIX_TOKENS.has(word) &&
+    !RECRUITING_OR_CORPORATE_AFFIXES.has(word) &&
+    !GENERIC_BRAND_WORDS.has(word)
+  );
+}
+
+function getProviderNameParts(name: string) {
+  const full = normalizeServerCompanyName(name);
+  const { base, form } = splitGermanLegalForm(full);
+  const withAlias = /^(.+?)\s*\(([^()]+)\)$/u.exec(base);
+  const main = withAlias ? splitGermanLegalForm(withAlias[1].trim()).base : base;
+  return { full, base, form, main, alias: withAlias?.[2].trim() };
+}
+
+function isShortenedBrand(long: string, short: string): boolean {
+  // A complete word or sequence of words at an edge can be a brand.
+  // Similar strings inside words carry no matching weight.
+  return Boolean(short) && (long.startsWith(short + ' ') || long.endsWith(' ' + short));
+}
+
+function isInitialism(long: string, short: string): boolean {
+  const words = long.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.length > 1 && words.map((word) => [...word][0]).join('') === short.replace(/[.\s]/g, '');
+}
+
+type NameMatch = 'exact' | 'legal_form' | 'alias' | 'shortened' | 'initialism' | 'none';
+const NAME_MATCH_RANK: Record<NameMatch, number> = {
+  exact: 5, legal_form: 4, alias: 3, shortened: 2, initialism: 1, none: 0,
+};
+
+function compareProviderNames(target: ReturnType<typeof getProviderNameParts>, candidateName: string) {
+  const candidate = getProviderNameParts(candidateName);
+  if (target.full && target.full === candidate.full) return { match: 'exact' as const };
+  if (target.base && target.base === candidate.base) {
+    return {
+      match: 'legal_form' as const,
+      brand: target.base,
+      conflictingForms: Boolean(target.form && candidate.form && target.form !== candidate.form),
+    };
+  }
+  if (target.alias === candidate.base || candidate.alias === target.base) {
+    return { match: 'alias' as const, brand: target.alias === candidate.base ? candidate.base : target.base };
+  }
+  if (isShortenedBrand(target.main, candidate.base) || isShortenedBrand(candidate.main, target.base)) {
+    return { match: 'shortened' as const };
+  }
+  if (isInitialism(target.main, candidate.base) || isInitialism(candidate.main, target.base)) {
+    return { match: 'initialism' as const };
+  }
+  return { match: 'none' as const };
+}
+
+function compareProviderCandidates(name: string, candidates: ReadonlyArray<CompanyLogoCandidate>) {
+  const target = getProviderNameParts(name);
+  return candidates.slice(0, MAX_SEARCH_CANDIDATES).map((candidate) => {
+    const registrable = getRegistrableDomain(candidate.domain);
+    return {
+      candidate,
+      registrable,
+      ...compareProviderNames(target, candidate.name),
+    };
+  }).filter((entry) => entry.registrable !== null)
+    .sort((a, b) => NAME_MATCH_RANK[b.match] - NAME_MATCH_RANK[a.match]);
+}
+
+/** Stable ordering for manual review. A suggestion's rank confers no authority. */
+export function rankCompanyLogoCandidates(
+  query: string,
+  candidates: ReadonlyArray<CompanyLogoCandidate>
+): CompanyLogoCandidate[] {
+  return compareProviderCandidates(query, candidates).map(({ candidate }) => candidate);
+}
+
+function domainMatchesBrand(brand: string, domain: string): boolean {
+  const label = parseDomain(domain, { allowPrivateDomains: false }).domainWithoutSuffix;
+  if (!label) return false;
+  const compactLabel = label.replace(/-/g, '');
+  if (label.startsWith('xn--')) {
+    const unicodeLabel = normalizeServerCompanyName(domainToUnicode(label)).replace(/-/g, '');
+    return brand.replace(/[^\p{L}\p{N}]/gu, '') === unicodeLabel;
+  }
+  return [false, true].some((expandUmlauts) => {
+    const folded = foldToAscii(brand, expandUmlauts);
+    return folded.replace(/[^\p{L}\p{N}]/gu, '') === compactLabel;
+  });
+}
+
 export type AutomaticSearchEvaluation =
   | {
-      kind: 'exact';
+      kind: 'exact' | 'matched';
       domain: string;
       provenance: 'provider_exact' | 'agent_hint' | 'job_link_hint';
       candidates: CompanyLogoCandidate[];
@@ -604,11 +703,7 @@ export type AutomaticSearchEvaluation =
       candidates: [];
     };
 
-/**
- * Evaluates sanitized Logo.dev Search candidates for automatic resolution.
- * Accepts ONLY one exact normalized name match with a valid domain and no
- * conflicting evidence. Provider ranking alone is never treated as proof.
- */
+/** Applies automatic matching separately from suggestion ordering. */
 export function evaluateAutomaticSearchResult(
   companyDisplayName: string,
   candidates: ReadonlyArray<CompanyLogoCandidate>,
@@ -617,62 +712,50 @@ export function evaluateAutomaticSearchResult(
     unvalidatedListingDomains?: ReadonlyArray<string>;
   } = {}
 ): AutomaticSearchEvaluation {
-  const bounded = candidates.slice(0, MAX_SEARCH_CANDIDATES);
-  if (bounded.length === 0) {
-    return { kind: 'missing', candidates: [] };
-  }
+  const compared = compareProviderCandidates(companyDisplayName, candidates);
+  if (compared.length === 0) return { kind: 'missing', candidates: [] };
 
-  const targetNormalized = normalizeServerCompanyName(companyDisplayName);
-  const exactMatches = bounded.filter(
-    (candidate) => normalizeServerCompanyName(candidate.name) === targetNormalized
-  );
-
-  // Deduplicate exact matches by registrable domain so www/subdomain variants
-  // of the same brand don't look like two distinct employers, while two
-  // different domains (e.g. mercury.com and mercury.co.uk) remain ambiguous.
-  const exactByRegistrable = new Map<string, CompanyLogoCandidate>();
-  for (const match of exactMatches) {
-    const reg = getRegistrableDomain(match.domain) ?? match.domain;
-    if (!exactByRegistrable.has(reg)) {
-      exactByRegistrable.set(reg, match);
-    }
-  }
-
-  if (exactByRegistrable.size !== 1) {
-    return { kind: 'ambiguous', candidates: bounded };
-  }
-
-  const [[exactRegistrable, exactCandidate]] = exactByRegistrable.entries();
+  const ranked = compared.map(({ candidate }) => candidate);
   const agentHints = hints.unvalidatedAgentDomains ?? [];
   const listingHints = hints.unvalidatedListingDomains ?? [];
+  const evidenceDomains = new Set([...agentHints, ...listingHints]);
+  const ambiguous = (): AutomaticSearchEvaluation => {
+    const suggestedDomains = new Set(compared.map(({ registrable }) => registrable));
+    const extraHints = sanitizeProviderSearchCandidates(
+      [...evidenceDomains].filter((domain) => !suggestedDomains.has(domain))
+        .map((domain) => ({ name: companyDisplayName, domain }))
+    );
+    // Keep at least one place for a competing employer hint when the list is full.
+    const extra = extraHints.slice(0, MAX_SEARCH_CANDIDATES - 1);
+    return { kind: 'ambiguous', candidates: [...ranked.slice(0, MAX_SEARCH_CANDIDATES - extra.length), ...extra] };
+  };
+  const provenanceFor = (domain: string) =>
+    agentHints.includes(domain) ? 'agent_hint' : listingHints.includes(domain) ? 'job_link_hint' : 'provider_exact';
 
-  // Conflicting explicit agent hint disagrees with the exact search result -> ambiguous.
-  if (agentHints.length > 0) {
-    const conflictingAgentHints = agentHints.filter((h) => h !== exactRegistrable);
-    if (conflictingAgentHints.length > 0) {
-      return { kind: 'ambiguous', candidates: bounded };
-    }
-    return {
-      kind: 'exact',
-      domain: exactCandidate.domain,
-      provenance: 'agent_hint',
-      candidates: bounded,
-    };
+  const exact = compared.filter(({ match }) => match === 'exact');
+  if (exact.length > 0) {
+    const { candidate, registrable } = exact[0];
+    if (!registrable || exact.some((entry) => entry.registrable !== registrable) ||
+        agentHints.some((domain) => domain !== registrable)) return ambiguous();
+    return { kind: 'exact', domain: candidate.domain, provenance: provenanceFor(registrable), candidates: ranked };
   }
 
-  if (listingHints.includes(exactRegistrable)) {
-    return {
-      kind: 'exact',
-      domain: exactCandidate.domain,
-      provenance: 'job_link_hint',
-      candidates: bounded,
-    };
-  }
+  // Competing hints and collisions between explicit legal forms require review.
+  const legalMatches = compared.filter(({ match }) => match === 'legal_form');
+  if (evidenceDomains.size > 1 || legalMatches.some(({ conflictingForms }) => conflictingForms)) return ambiguous();
+  const possible = legalMatches.length > 0 ? legalMatches : compared.filter(({ match }) => match === 'alias');
+  const [evidenceDomain] = evidenceDomains;
+  const eligible = evidenceDomain ? possible.filter(({ registrable }) => registrable === evidenceDomain) : possible;
+  const first = eligible[0];
+  if (!first?.brand || !first.registrable || !isDistinctiveBrand(first.brand) ||
+      !domainMatchesBrand(first.brand, first.registrable) ||
+      eligible.some(({ registrable }) => registrable !== first.registrable) ||
+      (first.match !== 'legal_form' && !evidenceDomain)) return ambiguous();
 
   return {
-    kind: 'exact',
-    domain: exactCandidate.domain,
-    provenance: 'provider_exact',
-    candidates: bounded,
+    kind: 'matched',
+    domain: first.candidate.domain,
+    provenance: provenanceFor(first.registrable),
+    candidates: ranked,
   };
 }

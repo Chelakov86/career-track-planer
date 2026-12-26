@@ -121,7 +121,7 @@ function createFakeSupabase(options: {
       if (fn === 'finish_company_logo_provider_call') {
         return { data: null, error: null };
       }
-      if (fn === 'claim_company_logo_resolution') {
+      if (fn === 'claim_company_logo_resolution' || fn === 'retry_company_logo_resolution') {
         return {
           data: [
             options.claimRow ?? {
@@ -1142,3 +1142,187 @@ for (const mode of ['explicit', 'automatic', 'artwork'] as const) {
     expect(calls.uploads).toEqual([]);
   });
 }
+
+test.describe('#142 Logo.dev provider comparison', () => {
+  const de = { name: 'Nebelfink', domain: 'nebelfink.de' };
+  const com = { name: 'Nebelfink', domain: 'nebelfink.com' };
+  const suffixVariants = [
+    'Nebelfink GmbH',
+    'Nebelfink, A.G.',
+    'Nebelfink (GmbH & Co. KG)',
+    'Nebelfink G.m.b.H. & Co. K.G.',
+    'Nebelfink GmbH&Co.KG',
+  ];
+
+  for (const name of suffixVariants) {
+    test('compares ' + name + ' against a distinctive brand and preserves the outgoing name', ({}, testInfo) => {
+      test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+      expect(sanitizeServerCompanySearchName(name)).toEqual({ ok: true, query: name });
+      expect(sanitizeCompanySearchName(name)).toEqual({ ok: true, query: name });
+      expect(evaluateAutomaticSearchResult(name, [de])).toMatchObject({
+        kind: 'matched', domain: 'nebelfink.de', provenance: 'provider_exact',
+      });
+    });
+  }
+
+  test('matches German names against transliterated and internationalized domains', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    for (const host of ['aehrenfink.de', 'ährenfink.de']) {
+      const domain = new URL('https://' + host).hostname;
+      expect(evaluateAutomaticSearchResult('Ährenfink GmbH', [{ name: 'Ährenfink', domain }]))
+        .toMatchObject({ kind: 'matched', domain });
+    }
+  });
+
+  test('explicit search returns ranked suggestions without downloading or persisting them', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const { supabase, calls } = createFakeSupabase();
+    const res = createMockResponse();
+    const alias = { name: 'Quellwind', domain: 'quellwind.de' };
+    const initials = { name: 'NA', domain: 'na.de' };
+    const query = 'Nebelfink Anlagen (Quellwind) GmbH';
+    const requests: string[] = [];
+    await handleSearchCompanyLogos(createMockRequest({ body: { query } }), res, {
+      supabase, env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+      fetchImpl: async (input) => {
+        requests.push(String(input));
+        return Response.json({ data: [initials, { ...alias, logo_url: 'https://img.logo.dev/quellwind.de' }, de] });
+      },
+    });
+    expect(res.result.body).toEqual({ outcome: 'candidates', query, candidates: [alias, de, initials] });
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0]).searchParams.get('q')).toBe(query);
+    expect(calls.writesToTables).toEqual([]);
+    expect(calls.uploads).toEqual([]);
+  });
+
+  test('keeps legal-form collisions, mismatches and competing regions for review', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    for (const [name, candidates] of [
+      ['Nebelfink GmbH', [com, de]],
+      ['Nebelfink GmbH', [{ name: 'Nebelfink AG', domain: de.domain }]],
+      ['Nebelfink GmbH', [{ name: 'Nebelfink', domain: 'nebelfink-payments.de' }]],
+      ['Nebelfink GmbH', [{ name: 'Nebelfink', domain: 'unrelatedbrand.de' }]],
+      ['Nebelfink GmbH Service', [de]],
+      ['GmbH & Co. KG', [{ name: 'KG', domain: 'kg.de' }]],
+      ['Services GmbH', [{ name: 'Services', domain: 'services.de' }]],
+      ['NF AG', [{ name: 'NF', domain: 'nf.de' }]],
+    ] as const) {
+      expect(evaluateAutomaticSearchResult(name, candidates), name).toMatchObject({ kind: 'ambiguous' });
+    }
+    const subsidiary = { name: 'Nebelfink Payments', domain: 'nebelfinkpayments.de' };
+    expect(evaluateAutomaticSearchResult('Nebelfink GmbH', [subsidiary, de, com], {
+      unvalidatedAgentDomains: ['nebelfink.de'],
+    })).toMatchObject({ kind: 'matched', domain: de.domain, provenance: 'agent_hint' });
+    expect(evaluateAutomaticSearchResult('Nebelfink GmbH', [de], {
+      unvalidatedListingDomains: ['nebelfink.com'],
+    })).toMatchObject({
+      kind: 'ambiguous',
+      candidates: [de, { name: 'Nebelfink GmbH', domain: 'nebelfink.com' }],
+    });
+    const exact = { name: 'Nebelfink GmbH', domain: de.domain };
+    expect(evaluateAutomaticSearchResult('Nebelfink GmbH', [com, exact])).toMatchObject({
+      kind: 'exact', domain: exact.domain,
+    });
+    expect(evaluateAutomaticSearchResult('Nebelfink GmbH', [
+      de, { ...de, domain: 'careers.nebelfink.de' },
+    ])).toMatchObject({ kind: 'matched', domain: de.domain });
+  });
+
+  test('ranks aliases, whole-word shortened brands and initials without treating rank as evidence', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const misleading = { name: 'Nebel', domain: 'nebel.de' };
+    const initials = { name: 'NAA', domain: 'naa.de' };
+    const alias = { name: 'Quellwind', domain: 'quellwind.de' };
+    const displayName = 'Nebelfink Antrieb Anlagen (Quellwind) GmbH';
+    expect(evaluateAutomaticSearchResult(displayName, [misleading, initials, de, alias])).toEqual({
+      kind: 'ambiguous', candidates: [alias, de, initials, misleading],
+    });
+    expect(evaluateAutomaticSearchResult(displayName, [alias], {
+      unvalidatedListingDomains: [alias.domain],
+    })).toMatchObject({ kind: 'matched', domain: alias.domain, provenance: 'job_link_hint' });
+    expect(evaluateAutomaticSearchResult(displayName, [alias], {
+      unvalidatedAgentDomains: ['quellwind.com'], unvalidatedListingDomains: [alias.domain],
+    })).toMatchObject({ kind: 'ambiguous' });
+    expect(evaluateAutomaticSearchResult(displayName, [{ ...alias, domain: 'unrelatedbrand.de' }], {
+      unvalidatedAgentDomains: ['unrelatedbrand.de'],
+    })).toMatchObject({ kind: 'ambiguous' });
+    expect(evaluateAutomaticSearchResult(displayName, [initials], {
+      unvalidatedListingDomains: [initials.domain],
+    })).toMatchObject({ kind: 'ambiguous' });
+    expect(evaluateAutomaticSearchResult('Nebelfink Payments GmbH', [de], {
+      unvalidatedAgentDomains: [de.domain],
+    })).toMatchObject({ kind: 'ambiguous', candidates: [de] });
+  });
+
+  test('reuses stored ambiguity and applies the same matching and metadata checks on explicit resolution retry', async ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const env = { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY };
+    const displayName = 'Nebelfink G.m.b.H. & Co. K.G.';
+    const noise = { name: 'Different Employer', domain: 'differentemployer.de' };
+    const claimRow = {
+      company_revision: 1, claim_token: CLAIM_TOKEN, display_name: displayName,
+      hint_domains: [], listing_links: ['https://linkedin.com/jobs/view/12345'],
+    };
+    for (const intent of ['automatic', 'refresh']) {
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: { ...claimRow, status: 'done', outcome: 'ambiguous', candidates: [noise, de, com] },
+      });
+      const res = createMockResponse();
+      const fetchImpl = async () => { throw new Error('Stored candidates must not call Logo.dev'); };
+      await handleResolveCompanyLogo(createMockRequest({ body: {
+        companyId: COMPANY_ID, expectedRevision: 1, ...(intent === 'refresh' ? { intent } : {}),
+      } }), res, { supabase, env, fetchImpl });
+      expect(res.result.body).toEqual({ outcome: 'ambiguous', revision: 1, candidates: [de, com, noise] });
+      expect(calls.rpcs.map(({ fn }) => fn)).toEqual([
+        intent === 'refresh' ? 'retry_company_logo_resolution' : 'claim_company_logo_resolution',
+      ]);
+    }
+
+    const png = await makePngBuffer();
+    for (const metadataDomain of [de.domain, com.domain]) {
+      const { supabase, calls } = createFakeSupabase({
+        claimRow: { ...claimRow, status: 'claimed', outcome: 'pending' },
+      });
+      const res = createMockResponse();
+      const requests: string[] = [];
+      await handleResolveCompanyLogo(createMockRequest({ body: {
+        companyId: COMPANY_ID, expectedRevision: 1, intent: 'refresh',
+      } }), res, {
+        supabase, env,
+        fetchImpl: async (input) => {
+          const url = new URL(String(input));
+          requests.push(url.pathname);
+          if (url.pathname === '/v2/search') {
+            expect(url.searchParams.get('q')).toBe(displayName);
+            expect(url.searchParams.get('limit')).toBe('5');
+            return Response.json({ data: [noise, de] });
+          }
+          if (url.pathname === '/v2/brands/logo') {
+            expect(url.searchParams.get('domain')).toBe(de.domain);
+            return Response.json({
+              metadata: { resolution: { type: 'domain', method: 'direct', value: metadataDomain } },
+              data: { status: 'ready', url: 'https://img.logo.dev/assets/nebelfink', etag: 'etag' },
+            });
+          }
+          return new Response(new Uint8Array(png), { headers: { 'Content-Type': 'image/png' } });
+        },
+      });
+      expect(calls.rpcs[0]).toMatchObject({
+        fn: 'retry_company_logo_resolution', args: { p_monthly_call_limit: 250 },
+      });
+      expect(calls.rpcs.filter(({ fn }) => fn === 'reserve_company_logo_followup')).toHaveLength(1);
+      expect(calls.writesToTables).toEqual([]);
+      if (metadataDomain === de.domain) {
+        expect(res.result.body).toMatchObject({ outcome: 'ready', websiteDomain: de.domain });
+        expect(requests).toEqual(['/v2/search', '/v2/brands/logo', '/assets/nebelfink']);
+        expect(calls.uploads).toHaveLength(1);
+      } else {
+        expect(res.result.body).toMatchObject({ outcome: 'deferred' });
+        expect(requests).toEqual(['/v2/search', '/v2/brands/logo']);
+        expect(calls.uploads).toHaveLength(0);
+        expect(calls.rpcs.some(({ fn }) => fn === 'commit_company_logo_resolution')).toBe(false);
+      }
+    }
+  });
+});

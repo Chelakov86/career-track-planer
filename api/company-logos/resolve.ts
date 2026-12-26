@@ -29,6 +29,7 @@ import {
   evaluateAutomaticSearchResult,
   evaluateDomainHints,
   MAX_SEARCH_CANDIDATES,
+  rankCompanyLogoCandidates,
   sanitizeProviderSearchCandidates,
   sanitizeServerCompanySearchName,
   type CompanyLogoCandidate,
@@ -274,9 +275,10 @@ export async function handleResolveCompanyLogo(
     }
 
     if (claim.outcome === 'ambiguous') {
-      const candidates = sanitizeProviderSearchCandidates(
+      const cachedCandidates = sanitizeProviderSearchCandidates(
         Array.isArray(claim.candidates) ? claim.candidates : []
       );
+      const candidates = rankCompanyLogoCandidates(claim.display_name ?? '', cachedCandidates);
       return res.status(200).json({
         outcome: 'ambiguous',
         revision: claim.company_revision,
@@ -588,7 +590,9 @@ export async function handleResolveCompanyLogo(
 
     const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
       unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
-      unvalidatedListingDomains: hints.unvalidatedListingDomains,
+      unvalidatedListingDomains: alreadyTriedMissingDomain
+        ? [...hints.unvalidatedListingDomains, alreadyTriedMissingDomain]
+        : hints.unvalidatedListingDomains,
     });
 
     if (evaluation.kind === 'missing') {

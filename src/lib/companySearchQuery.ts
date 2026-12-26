@@ -1,3 +1,4 @@
+import { splitGermanLegalForm } from './companyLogoName';
 import { isReservedExampleDomain, normalizeCompanyWebsite, type CompanyWebsiteValidationError } from './companyDomain';
 
 export const MAX_COMPANY_SEARCH_NAME_LENGTH = 120;
@@ -44,9 +45,10 @@ function looksLikeMultiSentenceOrNotes(text: string): boolean {
   // Detect sentence boundaries (". ", "! ", "? ") while permitting short
   // corporate abbreviations like "Dr. Oetker", "St. Jude", or "Co. KG".
   const sentenceBreakRe = /([A-Za-z0-9\p{L}\p{N}.]+)([.!?])\s+\S/gu;
+  const { base: withoutLegalForm } = splitGermanLegalForm(text);
   let sentenceBreaks = 0;
   let match: RegExpExecArray | null;
-  while ((match = sentenceBreakRe.exec(text)) !== null) {
+  while ((match = sentenceBreakRe.exec(withoutLegalForm)) !== null) {
     const tokenWithPunct = `${match[1]}${match[2]}`;
     if (match[2] === '.' && ALLOWED_ABBREV_PREFIX_RE.test(tokenWithPunct)) {
       continue;

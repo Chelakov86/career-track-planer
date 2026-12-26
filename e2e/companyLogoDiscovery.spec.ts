@@ -194,6 +194,21 @@ test.describe('Company logo discovery, explicit search & disambiguation UI (#120
     await expect(page.getByTestId('company-logo-candidate-mercury.com')).toContainText('mercury.com');
     await expect(page.getByTestId('company-logo-candidate-mercury.co.uk')).toContainText('mercury.co.uk');
 
+    // An explicit retry is a single search and a temporary failure keeps the saved choices visible.
+    const searchRequests: unknown[] = [];
+    await page.route('**/api/company-logos/search', async (route) => {
+      searchRequests.push(route.request().postDataJSON());
+      await route.fulfill({ json: { outcome: 'deferred', candidates: [] } });
+    });
+    await page.getByTestId('company-logo-search-button').click();
+    await expect(page.getByTestId('company-search-status')).toContainText(
+      TRANSLATIONS.de.modal.companyIdentity.searchDeferredNotice
+    );
+    expect(searchRequests).toEqual([{ query: 'Mercury' }]);
+    expect(resolveRequests.filter((r) => r.companyId === companyMercuryId)).toHaveLength(1);
+    await expect(candidatesBox.getByRole('button')).toHaveCount(2);
+    await expect(mercuryLogos.first()).toHaveAttribute('data-company-logo-state', 'monogram');
+
     // Stage candidate selection, then Cancel -> discard guard activates, Cancel changes nothing!
     await page.getByTestId('company-logo-candidate-mercury.co.uk').click();
     await expect(page.getByTestId('company-website-input')).toHaveValue('mercury.co.uk');

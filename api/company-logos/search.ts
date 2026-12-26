@@ -19,6 +19,7 @@ import {
   MAX_RAW_SEARCH_QUERY_LENGTH,
   MAX_SEARCH_CANDIDATES,
   prepareServerExplicitSearchQuery,
+  rankCompanyLogoCandidates,
 } from '../_utils/companyLogos/search.js';
 
 const DEFAULT_MONTHLY_CALL_LIMIT = 250;
@@ -269,10 +270,8 @@ export async function handleSearchCompanyLogos(
       });
     }
 
-    // Explicitly strip to at most 5 { name, domain } pairs — never return image URLs.
-    const candidates = searchResult.candidates
-      .slice(0, MAX_SEARCH_CANDIDATES)
-      .map((candidate) => ({ name: candidate.name, domain: candidate.domain }));
+    // The provider client has already stripped image URLs and bounded the list.
+    const candidates = rankCompanyLogoCandidates(prepared.query, searchResult.candidates);
 
     await finishBudgetCall({ countProviderCall: true });
     if (await readEnabledRevision() !== preferenceRevision) return disabled();
