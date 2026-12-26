@@ -1181,10 +1181,11 @@ export const JobModal: React.FC<JobModalProps> = ({
     );
 
     const displayedCandidates: CompanyLogoCandidate[] = useMemo(() => {
-        if (searchResult !== null) {
-            return searchResult.outcome === 'candidates'
-                ? searchResult.candidates.slice(0, 5)
-                : [];
+        if (searchResult?.outcome === 'candidates') {
+            return searchResult.candidates.slice(0, 5);
+        }
+        if (searchResult?.outcome === 'missing' || searchResult?.outcome === 'disabled') {
+            return [];
         }
         if (
             !separateCompany &&

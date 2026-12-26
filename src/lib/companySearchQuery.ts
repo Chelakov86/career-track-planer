@@ -1,3 +1,4 @@
+import { looksLikeMultiSentenceOrNotes } from './companyLogoName';
 import { isReservedExampleDomain, normalizeCompanyWebsite, type CompanyWebsiteValidationError } from './companyDomain';
 
 export const MAX_COMPANY_SEARCH_NAME_LENGTH = 120;
@@ -20,10 +21,6 @@ const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 const CONTACT_SCHEME_RE = /\b(?:mailto|tel):/i;
 const PHONE_CANDIDATE_RE = /(?:(?:\+|00)\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,}\d{2,4}/g;
 const EMBEDDED_URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
-const SALARY_OR_NOTE_RE =
-  /(?:[€$£]\s*\d|\d\s*[€$£]|\b(?:eur|usd|gbp|chf)\s*\d|\d\s*(?:eur|usd|gbp|chf)\b|\b\d{2,3}k\b)/i;
-const BULLET_LIST_RE = /(?:^|\s)[-*•▪◦]\s+\S/;
-const ALLOWED_ABBREV_PREFIX_RE = /\b(?:dr|mr|mrs|ms|prof|st|co|inc|ltd|corp|u\.s|u\.k)\.$/i;
 const URL_OR_DOMAIN_HINT_RE =
   /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|\/\/|\S+@\S+\/|\d{1,3}(?:\.\d{1,3}){3}(?:[:/?#]|$)|\[[0-9a-f:]+\])/i;
 
@@ -34,29 +31,6 @@ function containsPhoneNumber(text: string): boolean {
     const digits = chunk.replace(/\D/g, '');
     return digits.length >= 7;
   });
-}
-
-function looksLikeMultiSentenceOrNotes(text: string): boolean {
-  if (BULLET_LIST_RE.test(text)) return true;
-  if (SALARY_OR_NOTE_RE.test(text)) return true;
-  if (/;\s+\S|:\s+\S/.test(text)) return true;
-
-  // Detect sentence boundaries (". ", "! ", "? ") while permitting short
-  // corporate abbreviations like "Dr. Oetker", "St. Jude", or "Co. KG".
-  const sentenceBreakRe = /([A-Za-z0-9\p{L}\p{N}.]+)([.!?])\s+\S/gu;
-  let sentenceBreaks = 0;
-  let match: RegExpExecArray | null;
-  while ((match = sentenceBreakRe.exec(text)) !== null) {
-    const tokenWithPunct = `${match[1]}${match[2]}`;
-    if (match[2] === '.' && ALLOWED_ABBREV_PREFIX_RE.test(tokenWithPunct)) {
-      continue;
-    }
-    if (match[2] === '.' && match[1].length <= 2) {
-      continue;
-    }
-    sentenceBreaks += 1;
-  }
-  return sentenceBreaks > 0;
 }
 
 /**

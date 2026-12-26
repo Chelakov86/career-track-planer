@@ -1,3 +1,4 @@
+import { evaluateAutomaticSearchResult, rankCompanyLogoCandidates } from '../_utils/companyLogos/matching.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +27,6 @@ import {
   searchBrandsFromLogoDev,
 } from '../_utils/companyLogos/logoDev.js';
 import {
-  evaluateAutomaticSearchResult,
   evaluateDomainHints,
   MAX_SEARCH_CANDIDATES,
   sanitizeProviderSearchCandidates,
@@ -274,9 +274,10 @@ export async function handleResolveCompanyLogo(
     }
 
     if (claim.outcome === 'ambiguous') {
-      const candidates = sanitizeProviderSearchCandidates(
+      const cachedCandidates = sanitizeProviderSearchCandidates(
         Array.isArray(claim.candidates) ? claim.candidates : []
       );
+      const candidates = rankCompanyLogoCandidates(claim.display_name ?? '', cachedCandidates);
       return res.status(200).json({
         outcome: 'ambiguous',
         revision: claim.company_revision,
@@ -589,6 +590,7 @@ export async function handleResolveCompanyLogo(
     const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
       unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
       unvalidatedListingDomains: hints.unvalidatedListingDomains,
+      missingListingDomain: alreadyTriedMissingDomain,
     });
 
     if (evaluation.kind === 'missing') {

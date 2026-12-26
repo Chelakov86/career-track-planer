@@ -1,3 +1,4 @@
+import { GERMAN_LEGAL_SUFFIX_TOKENS, looksLikeMultiSentenceOrNotes } from '../../../src/lib/companyLogoName.js';
 import { isReservedExampleDomain } from '../../../src/lib/companyDomain.js';
 import { parse as parseDomain } from 'tldts';
 import { caseFold } from 'unicode-case-folding';
@@ -29,10 +30,6 @@ const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 const CONTACT_SCHEME_RE = /\b(?:mailto|tel):/i;
 const PHONE_CANDIDATE_RE = /(?:(?:\+|00)\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,}\d{2,4}/g;
 const EMBEDDED_URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
-const SALARY_OR_NOTE_RE =
-  /(?:[€$£]\s*\d|\d\s*[€$£]|\b(?:eur|usd|gbp|chf)\s*\d|\d\s*(?:eur|usd|gbp|chf)\b|\b\d{2,3}k\b)/i;
-const BULLET_LIST_RE = /(?:^|\s)[-*•▪◦]\s+\S/;
-const ALLOWED_ABBREV_PREFIX_RE = /\b(?:dr|mr|mrs|ms|prof|st|co|inc|ltd|corp|u\.s|u\.k)\.$/i;
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+-]*:\/\//;
 const NON_HTTP_COLON_SCHEME_RE =
   /^(?:mailto|javascript|data|blob|tel|about|ftp|file|ssh|ws|wss|chrome|edge|view-source):/i;
@@ -40,15 +37,8 @@ const URL_OR_DOMAIN_HINT_RE =
   /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|\/\/|\S+@\S+\/|\d{1,3}(?:\.\d{1,3}){3}(?:[:/?#]|$)|\[[0-9a-f:]+\])/i;
 
 const LEGAL_SUFFIX_TOKENS = new Set([
-  'gmbh',
-  'ag',
-  'se',
-  'kg',
-  'kgaa',
-  'ug',
+  ...GERMAN_LEGAL_SUFFIX_TOKENS,
   'mbh',
-  'ohg',
-  'gbr',
   'inc',
   'llc',
   'ltd',
@@ -126,27 +116,6 @@ function containsPhoneNumber(text: string): boolean {
   const matches = text.match(PHONE_CANDIDATE_RE);
   if (!matches) return false;
   return matches.some((chunk) => chunk.replace(/\D/g, '').length >= 7);
-}
-
-function looksLikeMultiSentenceOrNotes(text: string): boolean {
-  if (BULLET_LIST_RE.test(text)) return true;
-  if (SALARY_OR_NOTE_RE.test(text)) return true;
-  if (/;\s+\S|:\s+\S/.test(text)) return true;
-
-  const sentenceBreakRe = /([A-Za-z0-9\p{L}\p{N}.]+)([.!?])\s+\S/gu;
-  let sentenceBreaks = 0;
-  let match: RegExpExecArray | null;
-  while ((match = sentenceBreakRe.exec(text)) !== null) {
-    const tokenWithPunct = `${match[1]}${match[2]}`;
-    if (match[2] === '.' && ALLOWED_ABBREV_PREFIX_RE.test(tokenWithPunct)) {
-      continue;
-    }
-    if (match[2] === '.' && match[1].length <= 2) {
-      continue;
-    }
-    sentenceBreaks += 1;
-  }
-  return sentenceBreaks > 0;
 }
 
 export function sanitizeServerCompanySearchName(
@@ -342,7 +311,7 @@ export function getRegistrableDomain(domain: string | null | undefined): string 
   return parsed.isIcann && parsed.domain ? parsed.domain.toLowerCase() : null;
 }
 
-function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[] {
+export function foldToAscii(input: string, expandGermanUmlauts: boolean): string {
   let text = caseFold(input.normalize('NFC'));
   if (expandGermanUmlauts) {
     text = text
@@ -351,11 +320,11 @@ function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[
       .replace(/ü/g, 'ue')
       .replace(/ß/g, 'ss');
   }
-  text = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const tokens = text
-    .split(/[^a-z0-9]+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function foldToAsciiTokens(input: string, expandGermanUmlauts: boolean): string[] {
+  const tokens = foldToAscii(input, expandGermanUmlauts).split(/[^a-z0-9]+/).filter(Boolean);
 
   // Strip trailing legal entity suffixes while retaining at least one core token.
   const core = [...tokens];
@@ -588,91 +557,6 @@ export function evaluateDomainHints(
   };
 }
 
-export type AutomaticSearchEvaluation =
-  | {
-      kind: 'exact';
-      domain: string;
-      provenance: 'provider_exact' | 'agent_hint' | 'job_link_hint';
-      candidates: CompanyLogoCandidate[];
-    }
-  | {
-      kind: 'ambiguous';
-      candidates: CompanyLogoCandidate[];
-    }
-  | {
-      kind: 'missing';
-      candidates: [];
-    };
-
-/**
- * Evaluates sanitized Logo.dev Search candidates for automatic resolution.
- * Accepts ONLY one exact normalized name match with a valid domain and no
- * conflicting evidence. Provider ranking alone is never treated as proof.
- */
-export function evaluateAutomaticSearchResult(
-  companyDisplayName: string,
-  candidates: ReadonlyArray<CompanyLogoCandidate>,
-  hints: {
-    unvalidatedAgentDomains?: ReadonlyArray<string>;
-    unvalidatedListingDomains?: ReadonlyArray<string>;
-  } = {}
-): AutomaticSearchEvaluation {
-  const bounded = candidates.slice(0, MAX_SEARCH_CANDIDATES);
-  if (bounded.length === 0) {
-    return { kind: 'missing', candidates: [] };
-  }
-
-  const targetNormalized = normalizeServerCompanyName(companyDisplayName);
-  const exactMatches = bounded.filter(
-    (candidate) => normalizeServerCompanyName(candidate.name) === targetNormalized
-  );
-
-  // Deduplicate exact matches by registrable domain so www/subdomain variants
-  // of the same brand don't look like two distinct employers, while two
-  // different domains (e.g. mercury.com and mercury.co.uk) remain ambiguous.
-  const exactByRegistrable = new Map<string, CompanyLogoCandidate>();
-  for (const match of exactMatches) {
-    const reg = getRegistrableDomain(match.domain) ?? match.domain;
-    if (!exactByRegistrable.has(reg)) {
-      exactByRegistrable.set(reg, match);
-    }
-  }
-
-  if (exactByRegistrable.size !== 1) {
-    return { kind: 'ambiguous', candidates: bounded };
-  }
-
-  const [[exactRegistrable, exactCandidate]] = exactByRegistrable.entries();
-  const agentHints = hints.unvalidatedAgentDomains ?? [];
-  const listingHints = hints.unvalidatedListingDomains ?? [];
-
-  // Conflicting explicit agent hint disagrees with the exact search result -> ambiguous.
-  if (agentHints.length > 0) {
-    const conflictingAgentHints = agentHints.filter((h) => h !== exactRegistrable);
-    if (conflictingAgentHints.length > 0) {
-      return { kind: 'ambiguous', candidates: bounded };
-    }
-    return {
-      kind: 'exact',
-      domain: exactCandidate.domain,
-      provenance: 'agent_hint',
-      candidates: bounded,
-    };
-  }
-
-  if (listingHints.includes(exactRegistrable)) {
-    return {
-      kind: 'exact',
-      domain: exactCandidate.domain,
-      provenance: 'job_link_hint',
-      candidates: bounded,
-    };
-  }
-
-  return {
-    kind: 'exact',
-    domain: exactCandidate.domain,
-    provenance: 'provider_exact',
-    candidates: bounded,
-  };
+export function isGenericEmployerWord(word: string): boolean {
+  return LEGAL_SUFFIX_TOKENS.has(word) || RECRUITING_OR_CORPORATE_AFFIXES.has(word);
 }

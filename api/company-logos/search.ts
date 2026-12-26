@@ -1,3 +1,4 @@
+import { rankCompanyLogoCandidates } from '../_utils/companyLogos/matching.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -269,10 +270,8 @@ export async function handleSearchCompanyLogos(
       });
     }
 
-    // Explicitly strip to at most 5 { name, domain } pairs — never return image URLs.
-    const candidates = searchResult.candidates
-      .slice(0, MAX_SEARCH_CANDIDATES)
-      .map((candidate) => ({ name: candidate.name, domain: candidate.domain }));
+    // The provider client has already stripped image URLs and bounded the list.
+    const candidates = rankCompanyLogoCandidates(prepared.query, searchResult.candidates);
 
     await finishBudgetCall({ countProviderCall: true });
     if (await readEnabledRevision() !== preferenceRevision) return disabled();
