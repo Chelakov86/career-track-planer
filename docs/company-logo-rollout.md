@@ -166,3 +166,35 @@ In Vercel Runtime Logs, filter for `company_logo_provider_timeout` on `/api/comp
 The resolver keeps the `provider_timeout` error code and ordinary deferred retry behavior. A disconnected manual refresh preserves the previous attempt count and cooldown or miss suppression. A completed manual retry starts a fresh retry sequence. An observed client disconnect, opt-out, network error or rate limit follows its own path and emits no timeout warning unless a request actually reaches the deadline. The shared monthly counter retains the reservation for a dispatched timeout. A timeout before dispatch refunds it. Asset transfers share their preceding metadata request's reservation.
 
 Use the stubbed company-logo tests to exercise timeouts. Review the matching and timeout changes together before coordinating the separate production verification in #144.
+
+## Production release #144
+
+On 2026-12-26, production migration 25 was applied in one transaction on the existing Supabase project. Both logo resolution RPCs and their service-only grants were verified. Vercel then redeployed `ec3754cfb2f383483cadc35b95b6ef743407c848` with a one-time override of the Ignored Build Step. The [production deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/Ht7cMh9NMREnbPjH2LHxQGXR9KaD) reached Ready and served `career-track-planer.vercel.app`. Automatic builds remain set to **Only build pre-production**.
+
+Preflight verified production-only logo lookup, Logo.dev enabled with a production-scoped secret, Hunter disabled, Fluid Compute enabled, and a shared cap of 250 app calls per UTC month. The preceding isolated PostgreSQL 17 rehearsal applied and reapplied migration 25, preserved the existing data and cooldown, verified refund and retry behavior, and dry-ran the rollback. TypeScript, the build and the merged revision's Chromium logo checks passed with 101 tests, five skips and the reproduced baseline first-paint timeout excluded.
+
+| Latest resolution state | Before migration, 17:42 UTC | After live verification, 17:58 UTC |
+| --- | ---: | ---: |
+| Attempted Companies | 27 | 36 |
+| Untouched Companies | 165 | 156 |
+| Ready | 6 | 13 |
+| Ambiguous | 12 | 20 |
+| Missing | 0 | 0 |
+| Provider timeout | 8 | 2 |
+| Provider domain mismatch | 1 | 1 |
+
+These are snapshots of the latest stored outcomes for the same 192 Companies, excluding the release test account. Normal traffic continued. At 17:48 UTC, after the migration and before the redeploy, the same 27 attempted Companies already showed 10 ready, 12 ambiguous, four timeouts and one mismatch. The before-and-after counts therefore do not isolate the effect of this release. Ready records artwork availability. Visual correctness was checked separately in the bounded sample.
+
+| Production test-account check | Result |
+| --- | --- |
+| Zalando with a confirmed website | The stored artwork matched the orange Zalando mark. A repeated resolution returned the same cached path and verification timestamp. |
+| Mercury without a confirmed website | Five suggestions were returned and the monogram was retained. A repeat returned the same suggestions. Selecting `mercury.com` explicitly returned the correct Mercury mark. |
+| Private storage and reload | The owner downloaded both logos and anonymous requests were denied. In a clean Chromium context restricted to the two test Job Applications, both cached logos rendered before and after reload, with zero resolver or search requests. |
+| Unsafe input and opt-out | Explicit lookup rejected a reserved example domain. Both search and resolution returned disabled for the opted-out test account. Direct metadata mismatch and the three timeout diagnostic stages passed controlled tests. No mismatch or timeout was observed in the live test sample. |
+| Cleanup | Both disposable Job Applications, Companies and logo objects were removed. The test account's original preference state was restored and its test session was revoked. |
+
+The two test fixtures exercised three Logo.dev app calls by request path, consisting of one brand search and two artwork metadata lookups. The shared app counter advanced from 36 to 59 across the release window and from 48 to 59 during the live checks, leaving **191 of 250** calls. These counters include concurrent production traffic. The Logo.dev billing screen moved from 29 to 47 of 500 included credits used, leaving about **453** included credits on the rounded display. Purchased credits remained zero and pay-as-you-go was off. The billing difference is account-wide and cannot be attributed to the test fixtures alone.
+
+For application rollback, use the [previous production deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/CDWeDqBp2z5BqCfeBAWDeYZpDS7p) at `85371254b25f694dc0ba7d0d0ba7ee45ebed2a7d` and verify the live alias after rollback. Recheck the Ignored Build Step before subsequent pushes. If SQL rollback is required, restore only the pre-migration definitions and grants for `release_company_logo_claim` and `retry_company_logo_resolution` from migration 20, then drop `company_logo_resolutions.manual_retry_claim_token` in the same transaction. The isolated dry run verified that this restores the earlier table shape and RPCs while preserving existing rows. Keep stored artwork, preferences, quota counters and cooldowns during rollback.
+
+Keep [#144](https://github.com/Chelakov86/career-track-planer/issues/144) open until a follow-up snapshot under normal usage checks timeout counts by stage, domain mismatches, and remaining app quota and provider credits.
