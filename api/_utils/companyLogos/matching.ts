@@ -144,6 +144,7 @@ export function evaluateAutomaticSearchResult(
   hints: {
     unvalidatedAgentDomains?: ReadonlyArray<string>;
     unvalidatedListingDomains?: ReadonlyArray<string>;
+    missingListingDomain?: string;
   } = {}
 ): AutomaticSearchEvaluation {
   const compared = compareProviderCandidates(companyDisplayName, candidates);
@@ -152,7 +153,13 @@ export function evaluateAutomaticSearchResult(
   const ranked = compared.map(({ candidate }) => candidate);
   const agentHints = hints.unvalidatedAgentDomains ?? [];
   const listingHints = hints.unvalidatedListingDomains ?? [];
-  const evidenceDomains = new Set([...agentHints, ...listingHints]);
+  const { main } = getProviderNameParts(companyDisplayName);
+  // A missing logo leaves a validated employer domain intact as evidence.
+  // A dedicated recruiting domain can still fall back to the employer website.
+  const triedDomain = getRegistrableDomain(hints.missingListingDomain);
+  const triedEmployerDomain = triedDomain && domainMatchesBrand(main, triedDomain) ? triedDomain : null;
+  const listingEvidence = triedEmployerDomain ? [...listingHints, triedEmployerDomain] : listingHints;
+  const evidenceDomains = new Set([...agentHints, ...listingEvidence]);
   const ambiguous = (): AutomaticSearchEvaluation => {
     const suggestedDomains = new Set(compared.map(({ registrable }) => registrable));
     const extraHints = sanitizeProviderSearchCandidates(
@@ -170,9 +177,9 @@ export function evaluateAutomaticSearchResult(
   const exact = compared.filter(({ match }) => match === 'exact');
   if (exact.length > 0) {
     const { candidate, registrable } = exact[0];
-    const { main } = getProviderNameParts(companyDisplayName);
-    const conflictingListing = listingHints.some((domain) =>
-      domain !== registrable && isDistinctiveBrand(main) && domainMatchesBrand(main, domain)
+    const conflictingListing = listingEvidence.some((domain) =>
+      domain !== registrable && (domain === triedEmployerDomain ||
+        (isDistinctiveBrand(main) && domainMatchesBrand(main, domain)))
     );
     if (!registrable || exact.some((entry) => entry.registrable !== registrable) ||
         agentHints.some((domain) => domain !== registrable) || conflictingListing) return ambiguous();

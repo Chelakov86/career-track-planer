@@ -590,6 +590,7 @@ export async function handleResolveCompanyLogo(
     const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
       unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
       unvalidatedListingDomains: hints.unvalidatedListingDomains,
+      missingListingDomain: alreadyTriedMissingDomain,
     });
 
     if (evaluation.kind === 'missing') {
