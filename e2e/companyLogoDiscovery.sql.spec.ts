@@ -100,6 +100,7 @@ async function bootstrapDatabase(): Promise<PGlite> {
   const controls = readFileSync('migrations/add_company_logo_controls.sql', 'utf8');
   await db.exec(controls);
   await db.exec(controls);
+  await db.exec(readFileSync('migrations/preserve_company_logo_retries_on_disconnect.sql', 'utf8'));
 
   return db;
 }
@@ -419,6 +420,46 @@ test('#122: the account switch expires old work and the Company mode preserves j
     expect((await claim(restored.revision)).claim_token).toBeTruthy();
     await db.query("UPDATE public.jobs SET company = 'Different employer' WHERE id = $1", [jobId]);
     await expect(saveMode('generated', restored.revision)).rejects.toMatchObject({ code: '40001' });
+  } finally {
+    await db.close();
+  }
+});
+
+test('disconnects preserve the failure count and settle the provider reservation', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const { companyId, revision } = await createJobAndCompany(db, OWNER_A, 'Stripe');
+    const claim = async (now: string) => (await db.query<{ status: string; claim_token: string }>(
+      `SELECT status, claim_token FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, now],
+    )).rows[0];
+    const release = async (token: string, now: string, code: string, billed: boolean) => (await db.query(
+      `SELECT attempt_count, retry_at::text FROM public.release_company_logo_claim(
+        $1,$2,$3,'deferred',$4,NULL,'logo_dev',NULL,NULL,$5,NULL,$6,p_expected_revision => $7
+      )`,
+      [OWNER_A, companyId, token, code, billed, now, revision],
+    )).rows[0];
+
+    const start = '2026-01-01T10:00:00Z';
+    const first = await claim(start);
+    expect(await release(first.claim_token, start, 'provider_timeout', true)).toEqual({
+      attempt_count: 1, retry_at: '2026-01-01 10:15:00+00',
+    });
+
+    const afterCooldown = '2026-01-01T10:15:00Z';
+    for (const billed of [false, true, false, true, false]) {
+      const current = await claim(afterCooldown);
+      expect(current.status).toBe('claimed');
+      expect(await release(current.claim_token, afterCooldown, 'client_disconnected', billed)).toEqual({
+        attempt_count: 1, retry_at: null,
+      });
+    }
+
+    expect((await db.query(
+      `SELECT monthly_calls FROM public.company_logo_provider_budgets WHERE provider = 'logo_dev'`,
+    )).rows[0]).toEqual({ monthly_calls: 3 });
+    expect((await claim(afterCooldown)).status).toBe('claimed');
   } finally {
     await db.close();
   }

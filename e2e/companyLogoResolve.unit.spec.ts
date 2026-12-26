@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { fetchHunterLogo } from '../api/_utils/companyLogos/hunter';
+import { readFileSync } from 'node:fs';
+import { fetchHunterLogo, HUNTER_REQUEST_TIMEOUT_MS } from '../api/_utils/companyLogos/hunter';
+import { COMPANY_LOGO_CLAIM_TTL_SECONDS } from '../src/lib/companyLogoResolution';
 import { test, expect } from '@playwright/test';
 import sharp from 'sharp';
 import { handleResolveCompanyLogo } from '../api/company-logos/resolve';
@@ -16,6 +18,7 @@ import {
   fetchLogoFromLogoDev,
   isAllowedPublicLookupDomain,
   isTrustedLogoDevDownloadUrl,
+  LOGO_DEV_REQUEST_TIMEOUT_MS,
 } from '../api/_utils/companyLogos/logoDev';
 
 const USER_A = '00000000-0000-4000-8000-0000000000a1';
@@ -1082,5 +1085,43 @@ test.describe('#121 review regressions', () => {
       'https://logos.hunter.io/lifeatspotify.com',
     ]);
     expect(outcome).toBe('disabled');
+  });
+
+  test('allows both Hunter fallbacks during listing hint correction with time for settlement', async () => {
+    const { calls, urls, released, outcome } = await resolve({ claimRow: hintClaim }, async url => {
+      const request = new URL(String(url));
+      const domain = request.searchParams.get('domain');
+      if (domain) {
+        return Response.json({
+          metadata: { resolution: { type: 'domain', method: 'direct', value: domain } },
+          data: { status: 'ready', url: `https://img.logo.dev/assets/${domain}` },
+        });
+      }
+      if (request.pathname === '/v2/search') {
+        return Response.json({ data: [{ name: 'Spotify', domain: 'spotify.com' }] });
+      }
+      return new Response(null, { status: 404 });
+    });
+    expect(urls).toEqual([
+      'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
+      'https://img.logo.dev/assets/lifeatspotify.com',
+      'https://logos.hunter.io/lifeatspotify.com',
+      'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match',
+      'https://api.logo.dev/v2/brands/logo?domain=spotify.com',
+      'https://img.logo.dev/assets/spotify.com',
+      'https://logos.hunter.io/spotify.com',
+    ]);
+    expect(outcome).toBe('missing');
+    expect(released?.p_count_provider_call).toBe(true);
+
+    const providerMs = urls.reduce((total, url) => total + (
+      new URL(url).hostname === 'logos.hunter.io' ? HUNTER_REQUEST_TIMEOUT_MS : LOGO_DEV_REQUEST_TIMEOUT_MS
+    ), 0);
+    const { functions } = JSON.parse(readFileSync('vercel.json', 'utf8'));
+    const functionSeconds = functions['api/company-logos/resolve.ts'].maxDuration;
+    expect(functionSeconds * 1000 - providerMs).toBeGreaterThanOrEqual(30_000);
+    expect(COMPANY_LOGO_CLAIM_TTL_SECONDS).toBeGreaterThan(functionSeconds);
+    const claim = calls.rpcs.find(({ fn }) => fn === 'claim_company_logo_resolution');
+    expect(claim?.args.p_claim_ttl_seconds).toBe(COMPANY_LOGO_CLAIM_TTL_SECONDS);
   });
 });

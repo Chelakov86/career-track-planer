@@ -208,10 +208,16 @@ export async function handleSearchCompanyLogos(
 
   let blockedByPreference = false;
   let providerStarted = false;
+  let checkingDispatch = false;
   const guardedFetch: typeof fetch = async (url, init) => {
-    if (await readEnabledRevision() !== preferenceRevision) {
-      blockedByPreference = true;
-      throw new Error('company logo preference changed');
+    checkingDispatch = true;
+    try {
+      if (await readEnabledRevision() !== preferenceRevision) {
+        blockedByPreference = true;
+        throw new Error('company logo preference changed');
+      }
+    } finally {
+      checkingDispatch = false;
     }
     init?.signal?.throwIfAborted();
     providerStarted = true;
@@ -228,6 +234,7 @@ export async function handleSearchCompanyLogos(
       signal: client.signal,
       fixtureOrigin,
       fetchImpl: guardedFetch,
+      isCheckingDispatch: () => checkingDispatch,
       nowMs: nowDate.getTime(),
     });
 

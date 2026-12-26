@@ -232,6 +232,7 @@ export interface FetchLogoDevOptions {
   signal?: AbortSignal;
   fixtureOrigin?: URL | null;
   fetchImpl?: typeof fetch;
+  isCheckingDispatch?: () => boolean;
   nowMs?: number;
 }
 
@@ -251,7 +252,11 @@ function requestErrorCode(error: unknown, fallback: string): string {
 export async function withRequestTimeout<T>(
   timeoutMs: number,
   fn: (signal: AbortSignal) => Promise<T>,
-  { stage, signal }: { stage?: LogoDevRequestStage; signal?: AbortSignal } = {}
+  { stage, signal, isCheckingDispatch }: {
+    stage?: LogoDevRequestStage;
+    signal?: AbortSignal;
+    isCheckingDispatch?: () => boolean;
+  } = {}
 ): Promise<T> {
   const controller = new AbortController();
   const startedAt = performance.now();
@@ -266,8 +271,9 @@ export async function withRequestTimeout<T>(
   const timer = setTimeout(() => {
     if (stage) {
       console.warn(JSON.stringify({
-        event: 'company_logo_provider_timeout',
-        provider: 'logo_dev',
+        ...(isCheckingDispatch?.()
+          ? { event: 'company_logo_dispatch_check_timeout' }
+          : { event: 'company_logo_provider_timeout', provider: 'logo_dev' }),
         stage,
         elapsedMs: Math.round(performance.now() - startedAt),
         timeoutMs,
@@ -369,6 +375,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
     signal: requestSignal,
     fixtureOrigin = null,
     fetchImpl = fetch,
+    isCheckingDispatch,
     nowMs = Date.now(),
   } = options;
 
@@ -450,7 +457,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
           },
         };
       }
-    }, { stage: 'logo_metadata', signal: requestSignal });
+    }, { stage: 'logo_metadata', signal: requestSignal, isCheckingDispatch });
   } catch (error) {
     return { kind: 'transient_error', errorCode: requestErrorCode(error, 'provider_network_error') };
   }
@@ -552,7 +559,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
         const errorCode = error instanceof LogoImageError ? error.code : requestErrorCode(error, 'download_read_error');
         return { kind: 'transient_error', errorCode, providerCallBilled: true };
       }
-    }, { stage: 'image_download', signal: requestSignal });
+    }, { stage: 'image_download', signal: requestSignal, isCheckingDispatch });
   } catch (error) {
     // The metadata request was already billed even if the image request never started.
     return { kind: 'transient_error', errorCode: requestErrorCode(error, 'download_read_error'), providerCallBilled: true };
@@ -587,6 +594,7 @@ export interface SearchLogoDevOptions {
   signal?: AbortSignal;
   fixtureOrigin?: URL | null;
   fetchImpl?: typeof fetch;
+  isCheckingDispatch?: () => boolean;
   nowMs?: number;
 }
 
@@ -610,6 +618,7 @@ export async function searchBrandsFromLogoDev(
     signal: requestSignal,
     fixtureOrigin = null,
     fetchImpl = fetch,
+    isCheckingDispatch,
     nowMs = Date.now(),
   } = options;
 
@@ -700,7 +709,7 @@ export async function searchBrandsFromLogoDev(
 
       const candidates = sanitizeProviderSearchCandidates(rawItems).slice(0, boundedLimit);
       return { kind: 'ok', candidates };
-    }, { stage: 'brand_search', signal: requestSignal });
+    }, { stage: 'brand_search', signal: requestSignal, isCheckingDispatch });
   } catch (error) {
     return { kind: 'transient_error', errorCode: requestErrorCode(error, 'provider_network_error') };
   }
