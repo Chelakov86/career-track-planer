@@ -6,6 +6,7 @@ import {
   createSlidingWindowRateLimiter,
   isSameOriginRequest,
   setNoStoreHeaders,
+  trackClientDisconnect,
   validateSearchPayload,
   verifySupabaseSessionOwner,
   type RateLimiter,
@@ -13,7 +14,7 @@ import {
 import {
   countLogoDevFailure,
   parseLocalTestFixtureOrigin,
-  PROVIDER_REQUEST_TIMEOUT_MS,
+  LOGO_DEV_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
 } from '../_utils/companyLogos/logoDev.js';
 import {
@@ -183,13 +184,16 @@ export async function handleSearchCompanyLogos(
       ? null
       : parseLocalTestFixtureOrigin(env.COMPANY_LOGOS_TEST_FIXTURE_ORIGIN);
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const timeoutMs = deps.providerTimeoutMs ?? PROVIDER_REQUEST_TIMEOUT_MS;
+  const timeoutMs = deps.providerTimeoutMs ?? LOGO_DEV_REQUEST_TIMEOUT_MS;
 
+  let settlementStarted = false;
   const finishBudgetCall = async (params: {
     countProviderCall: boolean;
     pauseReason?: 'rate_limited' | 'credits_exhausted' | null;
     pauseUntil?: Date | null;
   }) => {
+    if (settlementStarted) return;
+    settlementStarted = true;
     const finishNow = (deps.now ?? (() => new Date()))();
     const { error } = await supabase.rpc('finish_company_logo_provider_call', {
       p_provider: 'logo_dev',
@@ -205,24 +209,33 @@ export async function handleSearchCompanyLogos(
 
   let blockedByPreference = false;
   let providerStarted = false;
+  let checkingDispatch = false;
   const guardedFetch: typeof fetch = async (url, init) => {
-    if (await readEnabledRevision() !== preferenceRevision) {
-      blockedByPreference = true;
-      throw new Error('company logo preference changed');
+    checkingDispatch = true;
+    try {
+      if (await readEnabledRevision() !== preferenceRevision) {
+        blockedByPreference = true;
+        throw new Error('company logo preference changed');
+      }
+    } finally {
+      checkingDispatch = false;
     }
     init?.signal?.throwIfAborted();
     providerStarted = true;
     return fetchImpl(url, init);
   };
 
+  const client = trackClientDisconnect(res);
   try {
     const searchResult = await searchBrandsFromLogoDev({
       query: prepared.query,
       secretKey,
       limit: MAX_SEARCH_CANDIDATES,
       timeoutMs,
+      signal: client.signal,
       fixtureOrigin,
       fetchImpl: guardedFetch,
+      isCheckingDispatch: () => checkingDispatch,
       nowMs: nowDate.getTime(),
     });
 
@@ -291,11 +304,13 @@ export async function handleSearchCompanyLogos(
     });
   } catch {
     console.error('company_logo_search_unexpected_error');
-    await finishBudgetCall({ countProviderCall: false });
+    await finishBudgetCall({ countProviderCall: providerStarted });
     return res.status(200).json({
       outcome: 'deferred',
       candidates: [],
     });
+  } finally {
+    client.dispose();
   }
 }
 

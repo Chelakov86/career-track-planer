@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
   canAutomaticallyResolveCompanyLogo,
+  COMPANY_LOGO_CLAIM_TTL_SECONDS,
   isCompanyLogoReadableFromStorage,
   isPersistedUuid,
 } from '../lib/companyLogoResolution';
@@ -24,7 +25,7 @@ import type {
 const COMPANY_LOGOS_BUCKET = 'company-logos';
 const MAX_CONCURRENT_RESOLUTIONS = 2;
 const CROSS_TAB_CHANNEL_NAME = 'career_track_company_logos_v1';
-const LOCAL_CLAIM_TTL_MS = 30_000;
+const LOCAL_CLAIM_TTL_MS = COMPANY_LOGO_CLAIM_TTL_SECONDS * 1_000;
 const NETWORK_ERROR_BACKOFF_MS = 60_000;
 const PENDING_RECHECK_DELAY_MS = 2_500;
 

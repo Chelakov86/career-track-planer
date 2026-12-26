@@ -2,11 +2,13 @@ import { evaluateAutomaticSearchResult, rankCompanyLogoCandidates } from '../_ut
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
+import { COMPANY_LOGO_CLAIM_TTL_SECONDS } from '../../src/lib/companyLogoResolution.js';
 import {
   createCompanyLogoServiceClient,
   createSlidingWindowRateLimiter,
   isSameOriginRequest,
   setNoStoreHeaders,
+  trackClientDisconnect,
   validateResolvePayload,
   verifySupabaseSessionOwner,
   type RateLimiter,
@@ -23,7 +25,7 @@ import {
   type LogoDevFetchResult,
   countLogoDevFailure,
   parseLocalTestFixtureOrigin,
-  PROVIDER_REQUEST_TIMEOUT_MS,
+  LOGO_DEV_REQUEST_TIMEOUT_MS,
   searchBrandsFromLogoDev,
 } from '../_utils/companyLogos/logoDev.js';
 import {
@@ -34,9 +36,8 @@ import {
   type CompanyLogoCandidate,
 } from '../_utils/companyLogos/search.js';
 
-import { fetchHunterLogo, hunterPlaceholders } from '../_utils/companyLogos/hunter.js';
+import { fetchHunterLogo, HUNTER_REQUEST_TIMEOUT_MS, hunterPlaceholders } from '../_utils/companyLogos/hunter.js';
 
-const DEFAULT_CLAIM_TTL_SECONDS = 30;
 const DEFAULT_MAX_CONCURRENT_CLAIMS = 2;
 const DEFAULT_FRESHNESS_DAYS = 90;
 const DEFAULT_MONTHLY_CALL_LIMIT = 250;
@@ -224,7 +225,7 @@ export async function handleResolveCompanyLogo(
       p_company_id: companyId,
       p_expected_revision: expectedRevision,
       p_provider: provider,
-      p_claim_ttl_seconds: DEFAULT_CLAIM_TTL_SECONDS,
+      p_claim_ttl_seconds: COMPANY_LOGO_CLAIM_TTL_SECONDS,
       p_max_concurrent: DEFAULT_MAX_CONCURRENT_CLAIMS,
       p_freshness_days: DEFAULT_FRESHNESS_DAYS,
       p_monthly_call_limit: provider === 'hunter' ? hunterLimit : monthlyLimit,
@@ -302,7 +303,7 @@ export async function handleResolveCompanyLogo(
       ? null
       : parseLocalTestFixtureOrigin(env.COMPANY_LOGOS_TEST_FIXTURE_ORIGIN);
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const timeoutMs = deps.providerTimeoutMs ?? PROVIDER_REQUEST_TIMEOUT_MS;
+  const timeoutMs = deps.providerTimeoutMs ?? LOGO_DEV_REQUEST_TIMEOUT_MS;
   const generateUuid = deps.uuid ?? randomUUID;
 
   const releaseClaim = async (params: {
@@ -416,21 +417,34 @@ export async function handleResolveCompanyLogo(
   const guardedProviderFetch = () => {
     let started = false;
     let blocked = false;
+    let checkingDispatch = false;
     const guardedFetch: typeof fetch = async (url, init) => {
-      const { data, error } = await supabase.rpc('can_continue_company_logo_resolution', {
-        ...claimIdentity,
-        p_now: currentTime().toISOString(),
-      });
-      if (error || data !== true) {
-        blocked = true;
-        throw new Error('company logo claim no longer eligible');
+      checkingDispatch = true;
+      try {
+        const { data, error } = await supabase.rpc('can_continue_company_logo_resolution', {
+          ...claimIdentity,
+          p_now: currentTime().toISOString(),
+        });
+        if (error || data !== true) {
+          blocked = true;
+          throw new Error('company logo claim no longer eligible');
+        }
+      } finally {
+        checkingDispatch = false;
       }
       init?.signal?.throwIfAborted();
       started = true;
       return fetchImpl(url, init);
     };
-    return { fetch: guardedFetch, wasBlocked: () => blocked, wasStarted: () => started };
+    return {
+      fetch: guardedFetch,
+      wasBlocked: () => blocked,
+      wasStarted: () => started,
+      isCheckingDispatch: () => checkingDispatch,
+    };
   };
+
+  const client = trackClientDisconnect(res);
 
   type SearchStepOutcome =
     | { ok: true; domain: string; provenance: DiscoveredDomainProvenance }
@@ -462,6 +476,7 @@ export async function handleResolveCompanyLogo(
     if (useExtraBudget) {
       const reservation = await reserveExtraBudgetCall('logo_dev');
       if (!reservation?.allowed) {
+        client.signal.throwIfAborted();
         const released = await releaseClaim({
           outcome: reservation?.pause_reason === 'disabled' ? 'disabled' : 'deferred',
           errorCode: 'provider_budget_exhausted',
@@ -486,8 +501,10 @@ export async function handleResolveCompanyLogo(
       secretKey,
       limit: MAX_SEARCH_CANDIDATES,
       timeoutMs,
+      signal: client.signal,
       fixtureOrigin,
       fetchImpl: providerFetch.fetch,
+      isCheckingDispatch: providerFetch.isCheckingDispatch,
       nowMs: currentTime().getTime(),
     });
 
@@ -569,6 +586,7 @@ export async function handleResolveCompanyLogo(
       } else {
         primaryCallBilled = billed;
       }
+      client.signal.throwIfAborted();
       const released = await releaseClaim({
         outcome: 'deferred',
         errorCode: searchResult.errorCode,
@@ -650,6 +668,7 @@ export async function handleResolveCompanyLogo(
   };
 
   try {
+    client.signal.throwIfAborted();
     let domain: string;
     let resolvedDomainProvenance: DiscoveredDomainProvenance | null = null;
     let needsReservation = false;
@@ -730,6 +749,7 @@ export async function handleResolveCompanyLogo(
         claim.logo_object_path ? claim.logo_etag : null;
       if (needsReservation) {
         const budget = await reserveExtraBudgetCall(provider);
+        if (!budget?.allowed) client.signal.throwIfAborted();
         if (budget?.pause_reason === 'disabled') {
           await releaseClaim({ outcome: 'disabled', countProviderCall: primaryCallBilled });
           return res.status(200).json({ outcome: 'disabled', revision: claim.company_revision });
@@ -750,11 +770,14 @@ export async function handleResolveCompanyLogo(
       }
 
       const providerFetch = guardedProviderFetch();
-      const options = { domain, existingEtag, timeoutMs, fixtureOrigin, fetchImpl: providerFetch.fetch, nowMs: now.getTime() };
+      const options = { domain, existingEtag, signal: client.signal, fixtureOrigin, fetchImpl: providerFetch.fetch, nowMs: now.getTime() };
       if (!needsReservation) primaryCallBilled = true;
       let result: LogoDevFetchResult = provider === 'hunter'
-        ? await fetchHunterLogo({ ...options, placeholders })
-        : await fetchLogoFromLogoDev({ ...options, secretKey, hasExistingObject: Boolean(existingEtag) });
+        ? await fetchHunterLogo({ ...options, placeholders, timeoutMs: deps.providerTimeoutMs ?? HUNTER_REQUEST_TIMEOUT_MS })
+        : await fetchLogoFromLogoDev({
+          ...options, secretKey, timeoutMs, hasExistingObject: Boolean(existingEtag),
+          isCheckingDispatch: providerFetch.isCheckingDispatch,
+        });
       if (providerFetch.wasBlocked()) {
         if (needsReservation) {
           await settleBudgetCall({ provider, separateReservation: true, billed: providerFetch.wasStarted() });
@@ -778,7 +801,7 @@ export async function handleResolveCompanyLogo(
         break;
       }
 
-      const billed = provider === 'hunter' || result.kind === 'missing' || result.kind === 'indexing' ||
+      const billed = (provider === 'hunter' && providerFetch.wasStarted()) || result.kind === 'missing' || result.kind === 'indexing' ||
         (result.kind === 'transient_error' && countLogoDevFailure(result, providerFetch.wasStarted())) ||
         (result.kind === 'rate_limited' && Boolean(result.providerCallBilled));
       const pauseReason = result.kind === 'rate_limited' || result.kind === 'credits_exhausted' ? result.kind : null;
@@ -788,7 +811,7 @@ export async function handleResolveCompanyLogo(
         : pauseReason ? new Date(failedAt.getTime() + (delay ?? DEFAULT_RATE_LIMIT_PAUSE_SECONDS) * 1000) : null;
       const code = result.kind === 'transient_error' ? result.errorCode
         : result.kind === 'missing' ? 'logo_not_found' : 'provider_' + result.kind;
-      const fallback = provider === 'logo_dev' && hunterEnabled && result.kind !== 'indexing' &&
+      const fallback = !client.signal.aborted && provider === 'logo_dev' && hunterEnabled && result.kind !== 'indexing' &&
         isAllowedPublicLookupDomain(domain);
 
       if (fallback && result.kind !== 'missing') {
@@ -802,6 +825,7 @@ export async function handleResolveCompanyLogo(
       } else {
         primaryCallBilled = billed;
       }
+      if (!pauseReason) client.signal.throwIfAborted();
       if (fallback) {
         provider = 'hunter';
         needsReservation = true;
@@ -833,6 +857,7 @@ export async function handleResolveCompanyLogo(
       });
     }
 
+    client.signal.throwIfAborted();
     if (processed) {
       const candidatePath = `${auth.userId}/${companyId}/${generateUuid()}.${processed.extension}`;
 
@@ -845,6 +870,7 @@ export async function handleResolveCompanyLogo(
         });
 
       if (uploadError) {
+        client.signal.throwIfAborted();
         console.error('company_logo_storage_upload_failed');
         const released = await releaseClaim({
           outcome: 'deferred',
@@ -861,6 +887,7 @@ export async function handleResolveCompanyLogo(
       stagedObjectPath = candidatePath;
     }
 
+    client.signal.throwIfAborted();
     const commitNow = (deps.now ?? (() => new Date()))();
     const commitArgs: Record<string, unknown> = {
       p_user_id: auth.userId,
@@ -936,10 +963,11 @@ export async function handleResolveCompanyLogo(
         : {}),
     });
   } catch {
-    console.error('company_logo_resolve_unexpected_error');
+    const errorCode = client.signal.aborted ? 'client_disconnected' : 'unexpected_error';
+    if (!client.signal.aborted) console.error('company_logo_resolve_unexpected_error');
     const released = await releaseClaim({
       outcome: 'deferred',
-      errorCode: 'unexpected_error',
+      errorCode,
       retryAfterSeconds: computeRetryAfterSeconds(primaryRetryAt, currentTime()),
       countProviderCall: primaryCallBilled,
       stagedObjectPath,
@@ -952,6 +980,8 @@ export async function handleResolveCompanyLogo(
       revision: claim.company_revision,
       ...(released.retryAt ? { retryAt: released.retryAt } : {}),
     });
+  } finally {
+    client.dispose();
   }
 }
 

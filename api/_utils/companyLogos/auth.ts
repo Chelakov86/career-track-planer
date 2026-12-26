@@ -5,6 +5,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const INTEGRATION_TOKEN_PREFIX = 'ct_live_';
 const MAX_PG_INT32 = 2_147_483_647;
 
+export function trackClientDisconnect(res: VercelResponse) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableFinished) controller.abort();
+  };
+  res.once?.('close', onClose);
+  if (res.destroyed) onClose();
+  return { signal: controller.signal, dispose: () => res.off?.('close', onClose) };
+}
+
 export function createCompanyLogoServiceClient(env: NodeJS.ProcessEnv): SupabaseClient | null {
   const url = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;

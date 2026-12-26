@@ -1,4 +1,8 @@
 {
+  "functions": {
+    "api/company-logos/resolve.ts": { "maxDuration": 90 },
+    "api/company-logos/search.ts": { "maxDuration": 25 }
+  },
   "crons": [
     { "path": "/api/company-logos/cleanup", "schedule": "0 3 * * *" }
   ],

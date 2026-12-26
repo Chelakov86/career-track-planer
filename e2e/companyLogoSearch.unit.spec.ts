@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { mock } from 'node:test';
 import { normalizeCompanyWebsite } from '../src/lib/companyDomain';
 import { isAllowedPublicLookupDomain } from '../api/_utils/companyLogos/logoDev';
 import { test, expect } from '@playwright/test';
@@ -1383,7 +1385,7 @@ test('reserved example domains cannot become websites, queries, listing hints or
   expect(isAllowedPublicLookupDomain('myexample.com')).toBe(true);
 });
 
-for (const mode of ['explicit', 'automatic', 'artwork'] as const) {
+for (const mode of ['explicit', 'automatic', 'refresh', 'artwork'] as const) {
   test(mode + ' keeps the budget reservation when a dispatched Logo.dev call times out', async () => {
     const { supabase, calls } = createFakeSupabase(mode === 'artwork' ? {
       claimRow: {
@@ -1404,12 +1406,157 @@ for (const mode of ['explicit', 'automatic', 'artwork'] as const) {
     if (mode === 'explicit') {
       await handleSearchCompanyLogos(createMockRequest(), res, deps);
     } else {
-      await handleResolveCompanyLogo(createMockRequest({ body: { companyId: COMPANY_ID, expectedRevision: 1 } }), res, deps);
+      await handleResolveCompanyLogo(createMockRequest({ body: {
+        companyId: COMPANY_ID, expectedRevision: 1, ...(mode === 'refresh' ? { intent: 'refresh' } : {}),
+      } }), res, deps);
     }
+    expect(res.result.body.outcome).toBe('deferred');
     expect(urls).toHaveLength(1);
     expect(new URL(urls[0]).pathname).toBe(mode === 'artwork' ? '/v2/brands/logo' : '/v2/search');
     const rpc = mode === 'explicit' ? 'finish_company_logo_provider_call' : 'release_company_logo_claim';
-    expect(calls.rpcs.find(c => c.fn === rpc)?.args.p_count_provider_call).toBe(true);
+    const settlements = calls.rpcs.filter(c => c.fn === rpc);
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0].args.p_count_provider_call).toBe(true);
+    if (mode !== 'explicit') {
+      expect(settlements[0].args.p_error_code).toBe('provider_timeout');
+      expect(res.result.body.retryAt).toBe('2027-01-19T10:00:00Z');
+    }
     expect(calls.uploads).toEqual([]);
   });
 }
+
+test('#143 a timeout while awaiting the final claim guard refunds the undispatched call', async () => {
+  const { supabase, calls } = createFakeSupabase();
+  const originalRpc = supabase.rpc.bind(supabase);
+  let allowDispatch!: (value: { data: boolean; error: null }) => void;
+  const guard = new Promise((resolve) => { allowDispatch = resolve; });
+  supabase.rpc = (fn: string, args: Record<string, unknown>) =>
+    fn === 'can_continue_company_logo_resolution' ? guard : originalRpc(fn, args);
+  const res = createMockResponse();
+  const requests: string[] = [];
+  const warn = mock.method(console, 'warn', (_message: string) => {});
+  try {
+    await handleResolveCompanyLogo(createMockRequest({ body: {
+      companyId: COMPANY_ID, expectedRevision: 1,
+    } }), res, {
+      supabase, providerTimeoutMs: 30, rateLimiter: createSlidingWindowRateLimiter(),
+      env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+      fetchImpl: async (url) => {
+        requests.push(String(url));
+        return Response.json([]);
+      },
+    });
+    expect(warn.mock.calls.map(({ arguments: [message] }) => JSON.parse(message))).toEqual([{
+      event: 'company_logo_dispatch_check_timeout', stage: 'brand_search',
+      timeoutMs: 30, elapsedMs: expect.any(Number),
+    }]);
+  } finally {
+    allowDispatch({ data: true, error: null });
+    warn.mock.restore();
+  }
+  await Promise.resolve();
+  expect(requests).toEqual([]);
+  expect(res.result.body.outcome).toBe('deferred');
+  const releases = calls.rpcs.filter(({ fn }) => fn === 'release_company_logo_claim');
+  expect(releases).toHaveLength(1);
+  expect(releases[0].args).toMatchObject({ p_error_code: 'provider_timeout', p_count_provider_call: false });
+});
+
+for (const mode of ['automatic search', 'artwork', 'artwork after a search'] as const) {
+  for (const dispatched of [false, true]) {
+    test(`${mode} releases a client disconnect with dispatched=${dispatched}`, async () => {
+      const { supabase, calls } = createFakeSupabase(mode === 'artwork' ? {
+        claimRow: {
+          status: 'claimed', company_revision: 1, claim_token: CLAIM_TOKEN,
+          website_domain: 'zalando.com', domain_provenance: 'user_confirmed',
+        },
+      } : {});
+      const res = createMockResponse();
+      const connection = new EventEmitter();
+      res.once = connection.once.bind(connection);
+      res.off = connection.off.bind(connection);
+
+      const originalRpc = supabase.rpc.bind(supabase);
+      const afterSearch = mode === 'artwork after a search';
+      const priorRequests = afterSearch ? 1 : 0;
+      let requests = 0;
+      supabase.rpc = (fn: string, args: Record<string, unknown>) => {
+        if (!dispatched && fn === 'can_continue_company_logo_resolution' && requests === priorRequests) {
+          connection.emit('close');
+        }
+        return originalRpc(fn, args);
+      };
+      await handleResolveCompanyLogo(createMockRequest({ body: {
+        companyId: COMPANY_ID, expectedRevision: 1,
+      } }), res, {
+        supabase, rateLimiter: createSlidingWindowRateLimiter(),
+        env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+        fetchImpl: async () => {
+          requests++;
+          if (afterSearch && requests === 1) {
+            return Response.json({ data: [{ name: 'Zalando', domain: 'zalando.com' }] });
+          }
+          connection.emit('close');
+          return new Promise<Response>(() => {});
+        },
+      });
+
+      expect(requests).toBe(priorRequests + Number(dispatched));
+      const releases = calls.rpcs.filter(({ fn }) => fn === 'release_company_logo_claim');
+      expect(releases).toHaveLength(1);
+      expect(releases[0].args).toMatchObject({
+        p_error_code: 'client_disconnected', p_count_provider_call: afterSearch || dispatched,
+        p_retry_after_seconds: null,
+      });
+      const refunds = calls.rpcs.filter(({ fn }) => fn === 'finish_company_logo_provider_call');
+      expect(refunds.map(({ args }) => args.p_count_provider_call)).toEqual(afterSearch && !dispatched ? [false] : []);
+      expect(calls.uploads).toEqual([]);
+      expect(connection.listenerCount('close')).toBe(0);
+    });
+  }
+}
+
+test('#143 a dispatched explicit search aborts on a client disconnect and settles once', async () => {
+  const { supabase, calls } = createFakeSupabase();
+  const res = createMockResponse();
+  const connection = new EventEmitter();
+  res.once = connection.once.bind(connection);
+  res.off = connection.off.bind(connection);
+  let upstreamSignal: AbortSignal | undefined;
+  await handleSearchCompanyLogos(createMockRequest(), res, {
+    supabase, rateLimiter: createSlidingWindowRateLimiter(),
+    env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+    fetchImpl: (_url, init) => {
+      upstreamSignal = init?.signal ?? undefined;
+      connection.emit('close');
+      return new Promise<Response>(() => {});
+    },
+  });
+  expect(upstreamSignal?.aborted).toBe(true);
+  expect(res.result.body).toEqual({ outcome: 'deferred', candidates: [] });
+  const settlements = calls.rpcs.filter(({ fn }) => fn === 'finish_company_logo_provider_call');
+  expect(settlements).toHaveLength(1);
+  expect(settlements[0].args.p_count_provider_call).toBe(true);
+  expect(connection.listenerCount('close')).toBe(0);
+});
+
+test('#143 exhausted monthly budget preserves the UTC retry date without sending a request', async () => {
+  const retry_at = '2027-01-01T00:00:00.000Z';
+  const { supabase, calls } = createFakeSupabase({
+    budgetRow: { allowed: false, retry_at, pause_reason: 'credits_exhausted' },
+  });
+  const res = createMockResponse();
+  let requests = 0;
+  await handleSearchCompanyLogos(createMockRequest(), res, {
+    supabase, rateLimiter: createSlidingWindowRateLimiter(),
+    env: { COMPANY_LOGOS_LOOKUP_ENABLED: 'true', LOGO_DEV_SECRET_KEY: SECRET_KEY },
+    now: () => new Date('2026-12-31T23:59:50.000Z'),
+    fetchImpl: async () => { requests++; return Response.json([]); },
+  });
+  expect(requests).toBe(0);
+  expect(res.result.body).toEqual({ outcome: 'deferred', candidates: [], retryAt: retry_at });
+  expect(calls.rpcs).toEqual([{
+    fn: 'reserve_company_logo_provider_call',
+    args: { p_provider: 'logo_dev', p_monthly_call_limit: 250, p_now: '2026-12-31T23:59:50.000Z' },
+  }]);
+});
