@@ -1,3 +1,4 @@
+import { rankCompanyLogoCandidates } from '../_utils/companyLogos/matching.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -19,7 +20,6 @@ import {
   MAX_RAW_SEARCH_QUERY_LENGTH,
   MAX_SEARCH_CANDIDATES,
   prepareServerExplicitSearchQuery,
-  rankCompanyLogoCandidates,
 } from '../_utils/companyLogos/search.js';
 
 const DEFAULT_MONTHLY_CALL_LIMIT = 250;

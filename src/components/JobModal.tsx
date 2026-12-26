@@ -1184,6 +1184,9 @@ export const JobModal: React.FC<JobModalProps> = ({
         if (searchResult?.outcome === 'candidates') {
             return searchResult.candidates.slice(0, 5);
         }
+        if (searchResult?.outcome === 'missing' || searchResult?.outcome === 'disabled') {
+            return [];
+        }
         if (
             !separateCompany &&
             persistedLogoState?.outcome === 'ambiguous' &&

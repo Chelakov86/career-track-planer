@@ -1,3 +1,4 @@
+import { evaluateAutomaticSearchResult, rankCompanyLogoCandidates } from '../_utils/companyLogos/matching.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
@@ -26,10 +27,8 @@ import {
   searchBrandsFromLogoDev,
 } from '../_utils/companyLogos/logoDev.js';
 import {
-  evaluateAutomaticSearchResult,
   evaluateDomainHints,
   MAX_SEARCH_CANDIDATES,
-  rankCompanyLogoCandidates,
   sanitizeProviderSearchCandidates,
   sanitizeServerCompanySearchName,
   type CompanyLogoCandidate,
@@ -590,9 +589,7 @@ export async function handleResolveCompanyLogo(
 
     const evaluation = evaluateAutomaticSearchResult(displayName, searchResult.candidates, {
       unvalidatedAgentDomains: hints.unvalidatedAgentDomains,
-      unvalidatedListingDomains: alreadyTriedMissingDomain
-        ? [...hints.unvalidatedListingDomains, alreadyTriedMissingDomain]
-        : hints.unvalidatedListingDomains,
+      unvalidatedListingDomains: hints.unvalidatedListingDomains,
     });
 
     if (evaluation.kind === 'missing') {

@@ -1,3 +1,4 @@
+import { evaluateAutomaticSearchResult } from '../api/_utils/companyLogos/matching';
 import { normalizeCompanyWebsite } from '../src/lib/companyDomain';
 import { isAllowedPublicLookupDomain } from '../api/_utils/companyLogos/logoDev';
 import { test, expect } from '@playwright/test';
@@ -8,7 +9,6 @@ import { handleSaveCompanyLogo } from '../api/company-logos/save';
 import { createSlidingWindowRateLimiter } from '../api/_utils/companyLogos/auth';
 import {
   doesDomainPlausiblyMatchEmployerName,
-  evaluateAutomaticSearchResult,
   evaluateDomainHints,
   extractListingRegistrableDomain,
   prepareServerExplicitSearchQuery,
@@ -737,9 +737,9 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
       );
     }
 
-    // 2b. Spotify on recruiting site lifeatspotify.com when Logo.dev 404s on the recruiting domain ->
-    //     falls back once to sanitized Brand Search for "Spotify" and resolves spotify.com (provider_exact)
-    {
+    // 2b. A recruiting domain miss allows one search for the full saved name.
+    for (const displayName of ['Spotify', 'Spotify GmbH']) {
+      const searchUrl = `https://api.logo.dev/v2/search?q=${encodeURIComponent(displayName)}&limit=5&method=match`;
       const seenUrls: string[] = [];
       const { supabase, calls } = createFakeSupabase({
         claimRow: {
@@ -751,8 +751,8 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
           retry_at: null,
           website_domain: null,
           domain_provenance: null,
-          display_name: 'Spotify',
-          normalized_name: 'spotify',
+          display_name: displayName,
+          normalized_name: displayName.toLowerCase(),
           logo_object_path: null,
           logo_provider: null,
           logo_etag: null,
@@ -776,7 +776,7 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
             if (url === 'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com') {
               return new Response(JSON.stringify({ data: { status: 'not_found' } }), { status: 404 });
             }
-            if (url === 'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match') {
+            if (url === searchUrl) {
               return new Response(
                 JSON.stringify({ data: [{ name: 'Spotify', domain: 'spotify.com' }] }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -807,7 +807,7 @@ test.describe('Company logo search sanitization, hint validation & discovery (#1
       });
       expect(seenUrls).toEqual([
         'https://api.logo.dev/v2/brands/logo?domain=lifeatspotify.com',
-        'https://api.logo.dev/v2/search?q=Spotify&limit=5&method=match',
+        searchUrl,
         'https://api.logo.dev/v2/brands/logo?domain=spotify.com',
         'https://img.logo.dev/assets/sp2',
       ]);
@@ -1152,6 +1152,12 @@ test.describe('#142 Logo.dev provider comparison', () => {
     'Nebelfink (GmbH & Co. KG)',
     'Nebelfink G.m.b.H. & Co. K.G.',
     'Nebelfink GmbH&Co.KG',
+    'Nebelfink KGaA',
+    'Nebelfink KG',
+    'Nebelfink SE',
+    'Nebelfink UG (haftungsbeschränkt)',
+    'Nebelfink OHG',
+    'Nebelfink GbR',
   ];
 
   for (const name of suffixVariants) {
@@ -1164,6 +1170,15 @@ test.describe('#142 Logo.dev provider comparison', () => {
       });
     });
   }
+
+  test('still rejects sentence breaks before a trailing legal form', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    for (const name of ['Great. GmbH & Co. KG', 'Call tomorrow! G.m.b.H. & Co. K.G.']) {
+      const expected = { ok: false, error: 'pasted_notes' };
+      expect(sanitizeServerCompanySearchName(name)).toEqual(expected);
+      expect(sanitizeCompanySearchName(name)).toEqual(expected);
+    }
+  });
 
   test('matches German names against transliterated and internationalized domains', ({}, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
@@ -1253,6 +1268,38 @@ test.describe('#142 Logo.dev provider comparison', () => {
     expect(evaluateAutomaticSearchResult('Nebelfink Payments GmbH', [de], {
       unvalidatedAgentDomains: [de.domain],
     })).toMatchObject({ kind: 'ambiguous', candidates: [de] });
+  });
+
+  test('ranks aliases in any position, a single-word main brand, and partial abbreviations', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const alias = { name: 'Quellwind', domain: 'quellwind.de' };
+    const other = { name: 'Andere Marke', domain: 'anderemarke.de' };
+    const abbreviation = { name: 'Nebel Anl', domain: 'nebelanl.de' };
+    for (const displayName of ['Nebelfink (Quellwind) Anlagen GmbH', '(Quellwind) Nebelfink Anlagen GmbH']) {
+      expect(evaluateAutomaticSearchResult(displayName, [other, abbreviation, alias])).toEqual({
+        kind: 'ambiguous', candidates: [alias, abbreviation, other],
+      });
+      expect(evaluateAutomaticSearchResult(displayName, [abbreviation], {
+        unvalidatedAgentDomains: [abbreviation.domain],
+      })).toMatchObject({ kind: 'ambiguous' });
+    }
+    expect(evaluateAutomaticSearchResult('Nebelfink (Deutschland) GmbH', [other, de])).toEqual({
+      kind: 'ambiguous', candidates: [de, other],
+    });
+  });
+
+  test('requires review for a corroborated alias with a conflicting legal form and a plausible competing listing domain', ({}, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
+    const alias = { name: 'Quellwind AG', domain: 'quellwind.de' };
+    expect(evaluateAutomaticSearchResult('Nebelfink (Quellwind) Anlagen GmbH', [alias], {
+      unvalidatedAgentDomains: [alias.domain],
+    })).toMatchObject({ kind: 'ambiguous', candidates: [alias] });
+    expect(evaluateAutomaticSearchResult('Nebelfink G.m.b.H.', [{ ...de, name: 'Nebelfink G.m.b.H.' }], {
+      unvalidatedListingDomains: [com.domain],
+    })).toMatchObject({ kind: 'ambiguous' });
+    expect(evaluateAutomaticSearchResult('Nebelfink', [de], {
+      unvalidatedListingDomains: ['jobboard-portal.de'],
+    })).toMatchObject({ kind: 'exact', domain: de.domain });
   });
 
   test('reuses stored ambiguity and applies the same matching and metadata checks on explicit resolution retry', async ({}, testInfo) => {
