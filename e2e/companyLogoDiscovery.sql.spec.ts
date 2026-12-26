@@ -465,6 +465,84 @@ test('disconnects preserve the failure count and settle the provider reservation
   }
 });
 
+test('a disconnected manual retry preserves the prior automatic cooldown and failure count', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
+  const db = await bootstrapDatabase();
+  try {
+    const { companyId, revision } = await createJobAndCompany(db, OWNER_A, 'Nebelfink');
+    const start = '2026-01-01T10:00:00Z';
+    const during = '2026-01-01T10:01:00Z';
+    const claimRow = (await db.query<{ claim_token: string }>(
+      `SELECT claim_token FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, start],
+    )).rows[0];
+    const release = async (token: string, now: string, code: string, billed: boolean, outcome = 'deferred') =>
+      (await db.query(
+        `SELECT attempt_count, retry_at::text FROM public.release_company_logo_claim(
+          $1,$2,$3,$4,$5,NULL,'logo_dev',NULL,NULL,$6,NULL,$7,p_expected_revision => $8
+        )`,
+        [OWNER_A, companyId, token, outcome, code, billed, now, revision],
+      )).rows[0];
+    const manualRetry = async (now: string) => (await db.query<{ result: { status: string; claim_token: string } }>(
+      `SELECT public.retry_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4) AS result`,
+      [OWNER_A, companyId, revision, now],
+    )).rows[0].result;
+    expect(await release(claimRow.claim_token, start, 'provider_timeout', true)).toEqual({
+      attempt_count: 1, retry_at: '2026-01-01 10:15:00+00',
+    });
+    const retry = await manualRetry(during);
+    expect(retry.status).toBe('claimed');
+    const pending = (await db.query(
+      `SELECT status, outcome FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, during],
+    )).rows[0];
+    expect(pending).toEqual({ status: 'done', outcome: 'pending' });
+    const disconnected = await release(retry.claim_token, during, 'client_disconnected', false);
+    const automatic = (await db.query(
+      `SELECT status, outcome FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, during],
+    )).rows[0];
+    expect({ disconnected, automatic }).toEqual({
+      disconnected: { attempt_count: 1, retry_at: '2026-01-01 10:15:00+00' },
+      automatic: { status: 'done', outcome: 'deferred' },
+    });
+
+    const nextAt = '2026-01-01T10:15:00Z';
+    const next = (await db.query<{ claim_token: string }>(
+      `SELECT claim_token FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, nextAt],
+    )).rows[0];
+    expect(await release(next.claim_token, nextAt, 'provider_timeout', true)).toEqual({
+      attempt_count: 2, retry_at: '2026-01-02 10:15:00+00',
+    });
+
+    const completeAt = '2026-01-01T10:16:00Z';
+    const completedRetry = await manualRetry(completeAt);
+    expect(completedRetry.status).toBe('claimed');
+    expect(await release(completedRetry.claim_token, completeAt, 'provider_timeout', true)).toEqual({
+      attempt_count: 1, retry_at: '2026-01-01 10:31:00+00',
+    });
+
+    const missAt = '2026-01-01T10:31:00Z';
+    const missed = (await db.query<{ claim_token: string }>(
+      `SELECT claim_token FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, missAt],
+    )).rows[0];
+    const miss = { attempt_count: 0, retry_at: '2026-01-31 10:31:00+00' };
+    expect(await release(missed.claim_token, missAt, 'logo_not_found', true, 'missing')).toEqual(miss);
+    const retryMissAt = '2026-01-01T10:32:00Z';
+    const retryMiss = await manualRetry(retryMissAt);
+    expect(retryMiss.status).toBe('claimed');
+    expect(await release(retryMiss.claim_token, retryMissAt, 'client_disconnected', false)).toEqual(miss);
+    expect((await db.query(
+      `SELECT status, outcome FROM public.claim_company_logo_resolution($1,$2,$3,'logo_dev',105,2,90,250,$4)`,
+      [OWNER_A, companyId, revision, retryMissAt],
+    )).rows[0]).toEqual({ status: 'done', outcome: 'missing' });
+  } finally {
+    await db.close();
+  }
+});
+
 test('#121: exact freshness, miss and retry boundaries, manual retry and obsolete claims', async ({}, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'Database-only checks run once');
   const db = await bootstrapDatabase();

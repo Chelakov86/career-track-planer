@@ -1,4 +1,6 @@
 -- Apply after add_company_logo_refresh.sql.
+ALTER TABLE public.company_logo_resolutions
+  ADD COLUMN IF NOT EXISTS manual_retry_claim_token UUID;
 CREATE OR REPLACE FUNCTION public.release_company_logo_claim(
   p_user_id UUID,
   p_company_id UUID,
@@ -29,7 +31,10 @@ DECLARE
   v_res public.company_logo_resolutions%ROWTYPE;
   v_company public.companies%ROWTYPE;
   v_owns_claim BOOLEAN := FALSE;
+  v_start_attempts INTEGER;
   v_next_attempts INTEGER := 0;
+  v_next_outcome TEXT := p_outcome;
+  v_next_error_code TEXT := p_error_code;
   v_next_eligible TIMESTAMPTZ := NULL;
   v_provider_delay TIMESTAMPTZ := NULL;
   v_clean_candidates JSONB := '[]'::jsonb;
@@ -86,7 +91,7 @@ BEGIN
     p_user_id, p_company_id, p_claim_token, COALESCE(p_expected_revision, v_current_revision), p_now
   ) THEN
     UPDATE public.company_logo_resolutions
-    SET claim_token = NULL, claim_expires_at = NULL
+    SET claim_token = NULL, claim_expires_at = NULL, manual_retry_claim_token = NULL
     WHERE company_id = p_company_id AND user_id = p_user_id;
 
     RETURN QUERY
@@ -97,6 +102,11 @@ BEGIN
   IF p_retry_after_seconds IS NOT NULL AND p_retry_after_seconds > 0 THEN
     v_provider_delay := p_now + pg_catalog.make_interval(secs => p_retry_after_seconds);
   END IF;
+
+  -- A completed manual retry starts a new retry sequence. The prior state
+  -- remains available on the claimed row until the manual retry settles.
+  v_start_attempts := CASE WHEN v_res.manual_retry_claim_token = p_claim_token
+    THEN 0 ELSE v_res.attempt_count END;
 
   IF p_outcome = 'ambiguous' THEN
     v_clean_candidates := public.sanitize_company_logo_candidates(p_candidates);
@@ -117,7 +127,8 @@ BEGIN
       UPDATE public.company_logo_resolutions
       SET
         claim_token = NULL,
-        claim_expires_at = NULL
+        claim_expires_at = NULL,
+        manual_retry_claim_token = NULL
       WHERE company_id = p_company_id
         AND user_id = p_user_id;
 
@@ -129,18 +140,22 @@ BEGIN
     v_next_attempts := 0;
     v_next_eligible := GREATEST(p_now + interval '30 days', COALESCE(v_provider_delay, p_now + interval '30 days'));
   ELSIF p_outcome = 'disabled' THEN
-    v_next_attempts := v_res.attempt_count;
+    v_next_attempts := v_start_attempts;
     v_next_eligible := NULL;
   ELSIF p_outcome = 'deferred' AND p_error_code = 'client_disconnected' THEN
     -- A disconnected caller does not consume an automatic retry. Keep any
     -- explicit retry delay learned from a provider before the disconnect.
     v_next_attempts := v_res.attempt_count;
     v_next_eligible := GREATEST(v_res.next_eligible_at, v_provider_delay);
+    IF v_res.manual_retry_claim_token = p_claim_token THEN
+      v_next_outcome := v_res.last_outcome;
+      v_next_error_code := v_res.last_error_code;
+    END IF;
   ELSIF p_pause_provider_reason IS NOT NULL THEN
-    v_next_attempts := v_res.attempt_count;
+    v_next_attempts := v_start_attempts;
     v_next_eligible := COALESCE(p_pause_until, v_provider_delay, p_now + interval '15 minutes');
   ELSE
-    v_next_attempts := v_res.attempt_count + 1;
+    v_next_attempts := v_start_attempts + 1;
     IF v_next_attempts = 1 THEN
       v_next_eligible := p_now + interval '15 minutes';
     ELSIF v_next_attempts = 2 THEN
@@ -160,24 +175,82 @@ BEGIN
   SET
     claim_token = NULL,
     claim_expires_at = NULL,
+    manual_retry_claim_token = NULL,
     attempt_count = v_next_attempts,
-    last_outcome = p_outcome,
+    last_outcome = v_next_outcome,
     next_eligible_at = v_next_eligible,
     provider_retry_at = CASE WHEN p_outcome = 'deferred' AND p_error_code = 'client_disconnected'
       THEN GREATEST(v_res.provider_retry_at, p_pause_until, v_provider_delay)
       ELSE GREATEST(p_pause_until, v_provider_delay)
     END,
-    last_error_code = p_error_code,
+    last_error_code = v_next_error_code,
     candidates = CASE WHEN p_outcome = 'ambiguous' THEN v_clean_candidates ELSE '[]'::jsonb END
   WHERE company_id = p_company_id
     AND user_id = p_user_id;
 
   RETURN QUERY
-  SELECT p_outcome, v_next_eligible, v_next_attempts, v_current_revision;
+  SELECT v_next_outcome, v_next_eligible, v_next_attempts, v_current_revision;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.release_company_logo_claim(UUID, UUID, UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN, TEXT, TIMESTAMPTZ, JSONB, INTEGER)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.release_company_logo_claim(UUID, UUID, UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN, TEXT, TIMESTAMPTZ, JSONB, INTEGER)
+  TO service_role;
+
+-- Only the authenticated server
+-- endpoint may request an explicit retry. Keep the claim RPC as the single
+-- authority for ownership, active claims, freshness, privacy and budgets.
+CREATE OR REPLACE FUNCTION public.retry_company_logo_resolution(
+  p_user_id UUID, p_company_id UUID, p_expected_revision INTEGER,
+  p_provider TEXT, p_claim_ttl_seconds INTEGER, p_max_concurrent INTEGER,
+  p_freshness_days INTEGER, p_monthly_call_limit INTEGER, p_now TIMESTAMPTZ
+) RETURNS JSONB LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  previous public.company_logo_resolutions%ROWTYPE;
+  result JSONB;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('company_logo_resolution:' || p_user_id::TEXT, 0)
+  );
+  PERFORM 1 FROM public.companies
+    WHERE user_id = p_user_id AND id = p_company_id AND revision = p_expected_revision
+    FOR UPDATE;
+  IF FOUND THEN
+    SELECT * INTO previous FROM public.company_logo_resolutions
+      WHERE user_id = p_user_id AND company_id = p_company_id
+        AND (claim_token IS NULL OR claim_expires_at <= p_now)
+        AND last_outcome IN ('missing', 'deferred')
+        AND (provider_retry_at IS NULL OR provider_retry_at <= p_now)
+      FOR UPDATE;
+    IF FOUND THEN
+      UPDATE public.company_logo_resolutions SET next_eligible_at = NULL, attempt_count = 0
+        WHERE company_id = p_company_id AND user_id = p_user_id;
+    END IF;
+  END IF;
+
+  SELECT to_jsonb(c) INTO result FROM public.claim_company_logo_resolution(
+    p_user_id, p_company_id, p_expected_revision, p_provider, p_claim_ttl_seconds,
+    p_max_concurrent, p_freshness_days, p_monthly_call_limit, p_now
+  ) AS c;
+
+  IF previous.company_id IS NOT NULL THEN
+    -- The temporary reset lets the common claim gate consider a manual retry.
+    -- Restore the previous state in this transaction even if a claim was granted.
+    -- Only its exact token can treat a completed retry as a fresh sequence.
+    UPDATE public.company_logo_resolutions
+      SET next_eligible_at = previous.next_eligible_at,
+          attempt_count = previous.attempt_count,
+          last_outcome = previous.last_outcome,
+          last_error_code = previous.last_error_code,
+          manual_retry_claim_token = CASE WHEN result->>'status' = 'claimed'
+            THEN (result->>'claim_token')::UUID ELSE previous.manual_retry_claim_token END
+      WHERE company_id = p_company_id AND user_id = p_user_id;
+  END IF;
+  RETURN result;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.retry_company_logo_resolution(UUID, UUID, INTEGER, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.retry_company_logo_resolution(UUID, UUID, INTEGER, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TIMESTAMPTZ)
   TO service_role;
