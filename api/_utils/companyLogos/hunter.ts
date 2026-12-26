@@ -13,11 +13,14 @@ export function hunterPlaceholders(env: NodeJS.ProcessEnv): string[] {
     ? hashes : [];
 }
 
+export const HUNTER_REQUEST_TIMEOUT_MS = 5_000;
+
 export async function fetchHunterLogo(options: {
   domain: string;
   placeholders: string[];
   existingEtag: string | null;
   timeoutMs: number;
+  signal?: AbortSignal;
   nowMs: number;
   fixtureOrigin: URL | null;
   fetchImpl: typeof fetch;
@@ -45,7 +48,7 @@ export async function fetchHunterLogo(options: {
         return { kind: 'missing' };
       }
       return { kind: 'downloaded', bytes, etag: response.headers.get('etag') };
-    });
+    }, { signal: options.signal });
   } catch {
     return { kind: 'transient_error', errorCode: 'hunter_download_failed' };
   }

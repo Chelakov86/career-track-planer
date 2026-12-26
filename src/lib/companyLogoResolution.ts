@@ -4,6 +4,7 @@ import type {
   JobCompanyAssociation,
 } from '../types';
 
+export const COMPANY_LOGO_CLAIM_TTL_SECONDS = 75;
 export const COMPANY_LOGO_FRESHNESS_DAYS = 90;
 export const COMPANY_LOGO_FRESHNESS_MS = COMPANY_LOGO_FRESHNESS_DAYS * 24 * 60 * 60 * 1000;
 

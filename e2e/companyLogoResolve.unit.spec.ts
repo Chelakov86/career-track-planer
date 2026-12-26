@@ -382,7 +382,7 @@ test.describe('Image validation & Logo.dev domain/URL guards (#119)', () => {
     }
   });
 
-  test('Logo.dev client rejects untrusted redirects, strips Authorization on download and enforces 5s timeout', async ({}, testInfo) => {
+  test('Logo.dev client rejects untrusted redirects, strips Authorization on download and enforces request deadlines', async ({}, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'Unit checks run once');
 
     // Untrusted redirect on temporary asset download

@@ -157,3 +157,12 @@ The isolated `npm run test:e2e -- --workers=6 --reporter=list` run had 1,138 pas
 3. Check account opt-out from a new session and verify that it stops external discovery, searches and refreshes while saved logos, manual uploads and generated icons are still usable. Review the disclosure in each language.
 4. Before a separate Logo.dev rollout, verify automatic purchases are off, set a conservative call cap for the shared account and recheck the public sample and balances on the target build. Keep Hunter disabled until supported artwork, stable miss detection and the applicable backlink requirements are verified. Enable approved providers independently only after the remaining release gates pass.
 5. For a provider rollback, set its server switch to `false` and redeploy. Set the global lookup switch to `false` to stop both providers and keep private artwork and manual uploads. To show only local monograms, revert the frontend to the monogram release per the [non-destructive rollback instructions](../README.md#company-identity-backfill-reconciliation-and-rollback). Keep private objects, cleanup jobs and saved associations available for recovery.
+
+
+## Checking Logo.dev timeout diagnostics
+
+In Vercel Runtime Logs, filter for `company_logo_provider_timeout` on `/api/company-logos/resolve` and `/api/company-logos/search`. Each deadline emits one JSON warning with `provider`, `stage`, `elapsedMs` and `timeoutMs`. The stage is `brand_search`, `logo_metadata` or `image_download`. The normal threshold is 10,000 ms. The warning excludes request content, URLs, domains, credentials, identifiers and response bodies.
+
+The resolver keeps the `provider_timeout` error code and ordinary deferred retry behavior. An observed client disconnect, opt-out, network error or rate limit follows its own path and emits no timeout warning unless a request actually reaches the deadline. The shared monthly counter retains the reservation for a dispatched timeout. A timeout before dispatch refunds it. Asset transfers share their preceding metadata request's reservation.
+
+Use the stubbed company-logo tests to exercise timeouts. Review the matching and timeout changes together before coordinating the separate production verification in #144.

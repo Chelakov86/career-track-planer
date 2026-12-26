@@ -11,7 +11,7 @@ import {
   type CompanyLogoCandidate,
 } from './search.js';
 
-export const PROVIDER_REQUEST_TIMEOUT_MS = 5_000;
+export const LOGO_DEV_REQUEST_TIMEOUT_MS = 10_000;
 export const LOGO_DEV_API_ORIGIN = 'https://api.logo.dev';
 
 const TRUSTED_LOGO_DEV_DOWNLOAD_HOSTS = new Set<string>([
@@ -220,7 +220,7 @@ export function countLogoDevFailure(
   dispatched: boolean
 ): boolean {
   return Boolean(result.providerCallBilled) ||
-    (dispatched && (result.errorCode === 'provider_timeout' || result.errorCode === 'provider_network_error'));
+    (dispatched && ['provider_timeout', 'provider_cancelled', 'provider_network_error'].includes(result.errorCode));
 }
 
 export interface FetchLogoDevOptions {
@@ -229,45 +229,60 @@ export interface FetchLogoDevOptions {
   existingEtag?: string | null;
   hasExistingObject?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   fixtureOrigin?: URL | null;
   fetchImpl?: typeof fetch;
   nowMs?: number;
 }
 
+type LogoDevRequestStage = 'brand_search' | 'logo_metadata' | 'image_download';
+
+class ProviderRequestTimeout extends Error {}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function requestErrorCode(error: unknown, fallback: string): string {
+  if (error instanceof ProviderRequestTimeout) return 'provider_timeout';
+  return isAbortError(error) ? 'provider_cancelled' : fallback;
+}
+
 export async function withRequestTimeout<T>(
   timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>
+  fn: (signal: AbortSignal) => Promise<T>,
+  { stage, signal }: { stage?: LogoDevRequestStage; signal?: AbortSignal } = {}
 ): Promise<T> {
   const controller = new AbortController();
-  let timedOut = false;
+  const startedAt = performance.now();
+  const cancel = () => controller.abort(new DOMException('Provider request cancelled', 'AbortError'));
+  if (signal?.aborted) cancel();
+  controller.signal.throwIfAborted();
+
+  const aborted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  signal?.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
+    if (stage) {
+      console.warn(JSON.stringify({
+        event: 'company_logo_provider_timeout',
+        provider: 'logo_dev',
+        stage,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        timeoutMs,
+      }));
+    }
+    controller.abort(new ProviderRequestTimeout('Provider request timed out'));
   }, timeoutMs);
 
-  const abortPromise = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener(
-      'abort',
-      () => {
-        const err = new Error('Provider request timed out');
-        err.name = 'AbortError';
-        reject(err);
-      },
-      { once: true }
-    );
-  });
-
   try {
-    return await Promise.race([fn(controller.signal), abortPromise]);
-  } catch (error: any) {
-    if (timedOut || error?.name === 'AbortError') {
-      const abortErr = new Error('Provider request timed out');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
-    throw error;
+    const result = await Promise.race([fn(controller.signal), aborted]);
+    controller.signal.throwIfAborted();
+    return result;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -292,11 +307,9 @@ async function fetchWithTrustedRedirect(
         redirect: 'manual',
         signal,
       });
-    } catch (error: any) {
-      if (signal.aborted || error?.name === 'AbortError') {
-        return { errorCode: 'provider_timeout' };
-      }
-      return { errorCode: 'provider_network_error' };
+    } catch (error) {
+      signal.throwIfAborted();
+      return { errorCode: requestErrorCode(error, 'provider_network_error') };
     }
 
     if (response.status >= 300 && response.status < 400) {
@@ -352,7 +365,8 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
     secretKey,
     existingEtag = null,
     hasExistingObject = false,
-    timeoutMs = PROVIDER_REQUEST_TIMEOUT_MS,
+    timeoutMs = LOGO_DEV_REQUEST_TIMEOUT_MS,
+    signal: requestSignal,
     fixtureOrigin = null,
     fetchImpl = fetch,
     nowMs = Date.now(),
@@ -365,7 +379,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
   const baseOrigin = fixtureOrigin ? fixtureOrigin.origin : LOGO_DEV_API_ORIGIN;
   const apiUrl = `${baseOrigin}/v2/brands/logo?domain=${encodeURIComponent(domain)}`;
 
-  // Enforce the 5s timeout across both the API request and reading its JSON body.
+  // Enforce the request deadline across both the API request and reading its JSON body.
   let apiStepResult:
     | { kind: 'parsed'; payload: LogoDevApiPayload; retryAfterSeconds: number | null }
     | { kind: 'done'; result: LogoDevFetchResult };
@@ -423,24 +437,22 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
       try {
         const parsed = (await apiResponse.json()) as LogoDevApiPayload;
         return { kind: 'parsed', payload: parsed, retryAfterSeconds };
-      } catch (error: any) {
-        if (signal.aborted || error?.name === 'AbortError') {
-          return {
-            kind: 'done',
-            result: { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true },
-          };
-        }
+      } catch (error) {
+        signal.throwIfAborted();
         return {
           kind: 'done',
-          result: { kind: 'transient_error', errorCode: 'provider_invalid_json', providerCallBilled: true },
+          result: {
+            kind: 'transient_error',
+            errorCode: error instanceof SyntaxError
+              ? 'provider_invalid_json'
+              : requestErrorCode(error, 'provider_network_error'),
+            providerCallBilled: true,
+          },
         };
       }
-    });
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      return { kind: 'transient_error', errorCode: 'provider_timeout' };
-    }
-    return { kind: 'transient_error', errorCode: 'provider_network_error' };
+    }, { stage: 'logo_metadata', signal: requestSignal });
+  } catch (error) {
+    return { kind: 'transient_error', errorCode: requestErrorCode(error, 'provider_network_error') };
   }
 
   if (apiStepResult.kind === 'done') {
@@ -486,7 +498,7 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
   }
 
   // Never send LOGO_DEV_SECRET_KEY to the temporary download URL.
-  // Enforce the 5s timeout across both the asset request and streaming its bytes.
+  // Enforce the request deadline across both the asset request and streaming its bytes.
   try {
     return await withRequestTimeout(timeoutMs, async (signal) => {
       const downloadCall = await fetchWithTrustedRedirect(
@@ -535,21 +547,15 @@ export async function fetchLogoFromLogoDev(options: FetchLogoDevOptions): Promis
           bytes,
           etag: responseEtag,
         };
-      } catch (error: any) {
-        if (signal.aborted || error?.name === 'AbortError') {
-          return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
-        }
-        if (error instanceof LogoImageError) {
-          return { kind: 'transient_error', errorCode: error.code, providerCallBilled: true };
-        }
-        return { kind: 'transient_error', errorCode: 'download_read_error', providerCallBilled: true };
+      } catch (error) {
+        signal.throwIfAborted();
+        const errorCode = error instanceof LogoImageError ? error.code : requestErrorCode(error, 'download_read_error');
+        return { kind: 'transient_error', errorCode, providerCallBilled: true };
       }
-    });
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
-    }
-    return { kind: 'transient_error', errorCode: 'download_read_error', providerCallBilled: true };
+    }, { stage: 'image_download', signal: requestSignal });
+  } catch (error) {
+    // The metadata request was already billed even if the image request never started.
+    return { kind: 'transient_error', errorCode: requestErrorCode(error, 'download_read_error'), providerCallBilled: true };
   }
 }
 
@@ -578,6 +584,7 @@ export interface SearchLogoDevOptions {
   secretKey: string;
   limit?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
   fixtureOrigin?: URL | null;
   fetchImpl?: typeof fetch;
   nowMs?: number;
@@ -599,7 +606,8 @@ export async function searchBrandsFromLogoDev(
     query,
     secretKey,
     limit = MAX_SEARCH_CANDIDATES,
-    timeoutMs = PROVIDER_REQUEST_TIMEOUT_MS,
+    timeoutMs = LOGO_DEV_REQUEST_TIMEOUT_MS,
+    signal: requestSignal,
     fixtureOrigin = null,
     fetchImpl = fetch,
     nowMs = Date.now(),
@@ -665,11 +673,12 @@ export async function searchBrandsFromLogoDev(
       let rawBytes: Buffer;
       try {
         rawBytes = await readBoundedResponseBytes(response, MAX_SEARCH_RESPONSE_BYTES, signal);
-      } catch (error: any) {
-        if (signal.aborted || error?.name === 'AbortError') {
-          return { kind: 'transient_error', errorCode: 'provider_timeout', providerCallBilled: true };
-        }
-        return { kind: 'transient_error', errorCode: 'provider_response_too_large', providerCallBilled: true };
+      } catch (error) {
+        signal.throwIfAborted();
+        const errorCode = error instanceof LogoImageError
+          ? 'provider_response_too_large'
+          : requestErrorCode(error, 'provider_network_error');
+        return { kind: 'transient_error', errorCode, providerCallBilled: true };
       }
 
       let parsed: unknown;
@@ -691,11 +700,8 @@ export async function searchBrandsFromLogoDev(
 
       const candidates = sanitizeProviderSearchCandidates(rawItems).slice(0, boundedLimit);
       return { kind: 'ok', candidates };
-    });
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      return { kind: 'transient_error', errorCode: 'provider_timeout' };
-    }
-    return { kind: 'transient_error', errorCode: 'provider_network_error' };
+    }, { stage: 'brand_search', signal: requestSignal });
+  } catch (error) {
+    return { kind: 'transient_error', errorCode: requestErrorCode(error, 'provider_network_error') };
   }
 }
