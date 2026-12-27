@@ -23,3 +23,11 @@ Use the [Follow-up Date](../adr/0003-follow-up-date.md) for Follow up. Editing n
 ## Page boundaries
 
 Each page keeps independent criteria. Users can explicitly carry compatible criteria to another page. Preserve [ADR-0001](../adr/0001-application-event-log.md) when distinguishing current status, dated events and appointments. A later rejection leaves earlier submissions in historical counts.
+
+## Interaction design
+
+- Show Quick Filters and pinned Saved Views as tabs with counts. Offer a searchable field menu and contextual search suggestions for free text and specific fields.
+- Show active criteria as compact editable chips. Remove one criterion at a time, collapse overflow and omit the row when empty. Resetting filters preserves sorting.
+- Saved Views include criteria, sorting and display mode. Keep edits temporary until explicitly saved. Offer save, save as new and discard. Keep edits on a failed save.
+- On desktop apply filter changes immediately. On mobile preview the count as a draft changes, apply on confirmation and discard the draft on dismissal.
+- While filtering, hide irrelevant empty board columns by default. Allow showing them again and preserve access to all drag destinations.
