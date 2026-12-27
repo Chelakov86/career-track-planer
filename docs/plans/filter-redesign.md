@@ -5,3 +5,21 @@
 Use a consistent filtering experience across the app, including the application board and table, Timeline, daily schedule and Analytics. Reduce repeated setup and clicks, expand available criteria and make active selections easier to read.
 
 Combine Quick Filters with custom rules and [account-based Saved Views](../adr/0002-account-saved-views.md). Use compact chips and inline controls on desktop (Linear), grouped controls with a results preview on mobile (Airbnb), and reusable named views (Notion).
+
+## Criteria and rules
+
+Support company, position, location, current Application Status (including exclusions), dates added, updated, applied and rejected, days in the current status and days since applying. Include Interview Round count, next appointment and round status, presence of notes, salary or job link, and multi-field text search.
+
+Match any selected value within a criterion and require all distinct criteria to match. Excluding several values rejects a match against any of them. Offer field-appropriate operators such as contains, is empty and between. Nested groups are out of scope.
+
+Support fixed ranges, calendar presets, custom relative windows and future interview dates. Saved Views retain relative rules and recalculate them when opened.
+
+## Quick Filters
+
+Users choose visibility and order and can pin Saved Views. Initially show All, Active (the Active Pipeline in CONTEXT.md), Follow up and Interviews (upcoming appointments). Also offer To apply, Awaiting feedback, Offers and Rejected.
+
+Use the [Follow-up Date](../adr/0003-follow-up-date.md) for Follow up. Editing notes leaves the automatic deadline unchanged.
+
+## Page boundaries
+
+Each page keeps independent criteria. Users can explicitly carry compatible criteria to another page. Preserve [ADR-0001](../adr/0001-application-event-log.md) when distinguishing current status, dated events and appointments. A later rejection leaves earlier submissions in historical counts.

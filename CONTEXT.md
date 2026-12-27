@@ -62,6 +62,10 @@ A predefined selection of criteria that a user can apply in one action alongside
 A user-defined set of filter rules stored in the user's account and available across devices. Its results reflect the data matching those rules when the view is opened.
 _Avoid_: Pipeline Snapshot
 
+**Follow-up Date**:
+The date a Job Application becomes due for follow-up. For applications currently in APPLIED, the default is 14 days after the latest transition into APPLIED, with an optional user-set date taking precedence.
+_Avoid_: last edit date
+
 **Integration Token**:
 A fine-grained, expiring, revocable credential a user creates in the app so one external agent can call `/api/integration/jobs` for that user's Job Applications; each agent gets its own token. Scopes are exact (`jobs:read`, `jobs:create`, `jobs:update-status`, `jobs:update-notes`, `interviews:read`) and none implies another. Only its SHA-256 hash is stored; the plaintext is shown once. A token can never delete, and its writes are recorded in the Integration Audit Log.
 _Avoid_: API key, access token, service key
