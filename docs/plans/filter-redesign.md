@@ -33,3 +33,12 @@ The desktop and smartphone prototype review selected variant A (tabs) with varia
 - Saved Views include criteria, sorting and display mode. Keep edits temporary until explicitly saved. Offer save, save as new and discard. Keep edits on a failed save.
 - On desktop apply filter changes immediately. On mobile preview the count as a draft changes, apply on confirmation and discard the draft on dismissal.
 - While filtering, hide irrelevant empty board columns by default. Allow showing them again and preserve access to all drag destinations.
+
+## Personalization and session behavior
+
+- Start a new session in the user's default view, initially All. Restore the last selected view when returning within a session.
+- Keep each View Draft across tab switches until saved, discarded or the session ends. Mark changed tabs with a blue dot. Allow refining and editing Quick Filter rules while keeping built-in definitions intact.
+- Support renaming, duplicating and deleting personal views, drag-and-drop ordering, pinning, hiding, choosing a default and selecting icons. Reserve colors for status. Leave folders out of this iteration.
+- Offer explicit transfers to Timeline, Analytics and the daily schedule. Apply compatible criteria, identify skipped criteria and show which applications historical analyses cover.
+- With active filters, offer CSV export of all matches across pages (preselected) or all applications.
+- If a successful status change removes an application from the results, animate its departure and confirm the change. Omit undo because a reverse transition would create another Application Event.

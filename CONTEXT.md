@@ -59,8 +59,11 @@ _Avoid_: period conversion rate, funnel rate
 A predefined selection of criteria that a user can apply in one action alongside custom filter rules.
 
 **Saved View**:
-A user-defined set of filter rules stored in the user's account and available across devices. Its results reflect the data matching those rules when the view is opened.
+A user-defined combination of filter rules, sort order and display mode stored in the user's account and available across devices. Its results reflect the data matching those rules when the view is opened.
 _Avoid_: Pipeline Snapshot
+
+**View Draft**:
+Temporary changes to a Quick Filter or Saved View retained for the session when the user switches tabs. A draft leaves the original definition intact until the user explicitly saves changes to a Saved View.
 
 **Follow-up Date**:
 The date a Job Application becomes due for follow-up. For applications currently in APPLIED, the default is 14 days after the latest transition into APPLIED, with an optional user-set date taking precedence.
