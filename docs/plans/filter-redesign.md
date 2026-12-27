@@ -62,3 +62,7 @@ Explain which filters apply beside each affected metric. Support submission date
 Drill down from a metric to details, the board, Timeline, export or a Saved View. Distinguish event counts from distinct application counts when transferring results.
 
 In a separate follow-up phase, allow optional comparison with the preceding equal-length period or a custom period.
+
+## Evaluation and synchronization
+
+Use [local evaluation and revision checks](../adr/0004-filter-evaluation-and-sync.md) for shared filters and account settings. Resolve Saved View links by ID. Keep drafts on failed saves or conflicts. Support the [configurable follow-up lifecycle](../adr/0003-follow-up-date.md), including overdue items and rescheduling.

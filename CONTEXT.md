@@ -66,7 +66,7 @@ _Avoid_: Pipeline Snapshot
 Temporary changes to a Quick Filter or Saved View retained for the session when the user switches tabs. A draft leaves the original definition intact until the user explicitly saves changes to a Saved View.
 
 **Follow-up Date**:
-The date a Job Application becomes due for follow-up. For applications currently in APPLIED, the default is 14 days after the latest transition into APPLIED, with an optional user-set date taking precedence.
+The date a Job Application becomes due for follow-up. For applications currently in APPLIED, the user's standard interval (initially 14 days) runs from the latest transition into APPLIED. A manual date takes precedence. A due follow-up remains visible until rescheduled, disabled or the application leaves APPLIED.
 _Avoid_: last edit date
 
 **Integration Token**:
