@@ -2,7 +2,7 @@
 
 This run covers [#127](https://github.com/Chelakov86/career-track-planer/issues/127) and scenarios A1–A12 in the [Company identity specification](plans/2026-12-15-company-identity-and-logos.md). It tested application revision `9c445ad46296aba59a93613c6ca05c4f60c7db2e` with the regression assertions in this PR. The run used synthetic accounts and public employer samples.
 
-**Production remains unchanged.** The [domain and budget fixes](#provider-and-reload-fixes) block the observed Logo.dev false positive. It is a candidate for a separate, controlled personal rollout once automatic purchases are confirmed off. Keep Hunter disabled. Its five employer samples returned unsupported AVIF and the miss samples did not establish reliable placeholder detection.
+**The initial isolated run left production unchanged.** See [production release #144](#production-release-144) for the later deployment and coverage checks. The [domain and budget fixes](#provider-and-reload-fixes) block the observed Logo.dev false positive. It is a candidate for a separate, controlled personal rollout once automatic purchases are confirmed off. Keep Hunter disabled. Its five employer samples returned unsupported AVIF and the miss samples did not establish reliable placeholder detection.
 
 ## Test results
 
@@ -198,3 +198,23 @@ The two test fixtures exercised three Logo.dev app calls by request path, consis
 For application rollback, use the [previous production deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/CDWeDqBp2z5BqCfeBAWDeYZpDS7p) at `85371254b25f694dc0ba7d0d0ba7ee45ebed2a7d` and verify the live alias after rollback. Recheck the Ignored Build Step before subsequent pushes. If SQL rollback is required, restore only the pre-migration definitions and grants for `release_company_logo_claim` and `retry_company_logo_resolution` from migration 20, then drop `company_logo_resolutions.manual_retry_claim_token` in the same transaction. The isolated dry run verified that this restores the earlier table shape and RPCs while preserving existing rows. Keep stored artwork, preferences, quota counters and cooldowns during rollback.
 
 Keep [#144](https://github.com/Chelakov86/career-track-planer/issues/144) open until a follow-up snapshot under normal usage checks timeout counts by stage, domain mismatches, and remaining app quota and provider credits.
+
+### Pre-reset production check
+
+On 2026-12-27 from 08:29 to 08:33 UTC, one live brand search returned the app's provider-limit message. The December app counter stayed at 250 of 250 and no resolution rows changed in the original 192-company cohort. The cohort had 50 saved logos, 18 stored timeouts, and two stored domain mismatches. Two sampled saved logos matched official brand artwork. The sampled mismatch and ambiguous case displayed monograms.
+
+Vercel logged zero provider or pre-dispatch deadline warnings for `brand_search`, `logo_metadata`, or `image_download` in the check window. The blocked search did not exercise the provider, so this window cannot establish timeout behavior during ordinary traffic. The December 26 bulk population run logged 18 provider timeouts at `logo_metadata` and zero at the other two stages. At the pre-reset check, Logo.dev showed 125 of 500 credits used, pay-as-you-go was off, and Vercel's Ignored Build Step was **Only build pre-production**. The app quota renews at 00:00 UTC on 2027-01-01. The ordinary-traffic follow-up remains pending.
+
+### Bounded live check with a temporary cap
+
+On 2026-12-27, the production-only cap was raised to 260 for the [temporary deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/FfPjaj8CYCPYYnHSwrUNo9mdkVvv), which served the live alias from 10:55:31 to 10:57:59 UTC. The live search returned candidates, and the original 192-company cohort gained one saved logo, bringing the total to 51. The new artwork matched the employer's website and rendered after reload. The cohort still had 18 stored timeouts and two domain mismatches. Runtime warnings for dispatched calls totaled zero at `brand_search`, one at `logo_metadata`, and zero at `image_download`, with zero pre-dispatch warnings. The shared counter moved from 250 to 255. Logo.dev showed 127 of 500 credits used, up from 125 on the rounded billing display, with pay-as-you-go off.
+
+The [restoring deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/CFSAYqMXPNoXzecMxo6r1a7eeJe4) returned the live cap to 250 on the same release revision. A subsequent search returned the provider-limit message and the monthly counter remained 255. The project-wide Ignored Build Step stayed at **Only build pre-production**. #144 remains open for an ordinary-traffic sample.
+
+### Production coverage check on 2026-12-27
+
+The owner-approved population run used the [temporary deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/J2nmttdRFNAptcTDhS3ig86C9fJv) with a 425-call ceiling. The [restored production deployment](https://vercel.com/vladislav-chelakovs-projects/career-track-planer/EaJdQKG19m9EGAKaNNSJbDTAvsN2) serves the same application revision `ec3754c` with the production setting back at 250. Both builds used a deployment-specific override for the ignored build step. The shared counter moved from 255 to 384, leaving no December app calls. Logo.dev showed 313 of 500 included credits used, up from 127, with pay-as-you-go disabled. The provider billing cycle and the UTC app counter reset separately.
+
+Coverage rose from 51 to 192 Companies. Reviewed domains were recorded as unconfirmed agent hints for automatic lookup. The resolver supplied 146 Companies in total. The owner approved private uploads for the remaining 46, including timeouts and rejected matches. These uploads stay in place until the owner changes the logo mode. All 197 linked applications referenced existing owner-scoped Storage objects. No job row was updated during the run. A browser reload verified visible images. Storage coverage does not measure automatic matching accuracy.
+
+TypeScript and the production build passed with the existing chunk-size warning. With the app's Tailwind script, Chromium passed 105 checks with two skips, including a pass for the previously failing first-paint case. Mobile and tablet together passed 31 checks with 79 skips. Exclude this population window from the ordinary-traffic follow-up for #144. The uploads replace earlier resolution states, so use runtime logs for timeout counts.
