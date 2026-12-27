@@ -55,6 +55,13 @@ _Avoid_: conversion count, cohort totals
 The set of distinct Job Applications with an APPLIED Application Event (including creation directly in APPLIED) in the inclusive Selected Period, anchored on each job's first qualifying APPLIED date in that period. Cohort Interview Rate and Offer Rate divide distinct cohort members with an observed INTERVIEW or OFFER Application Event on or after that anchor date through local today (including outcomes after the Selected Period ends) by cohort size, so rates stay bounded in 0–100% and can mature over time. For legacy jobs with backfilled APPLIED events, a completed or awaiting_feedback Interview Round in that window also counts as interview evidence; offers are never inferred from current Application Status, and cohorts containing backfilled APPLIED events are flagged as having incomplete or approximate legacy history. An empty cohort has an undefined rate, distinct from 0% when submissions exist with no observed outcomes.
 _Avoid_: period conversion rate, funnel rate
 
+**Quick Filter**:
+A predefined selection of criteria that a user can apply in one action alongside custom filter rules.
+
+**Saved View**:
+A user-defined set of filter rules stored in the user's account and available across devices. Its results reflect the data matching those rules when the view is opened.
+_Avoid_: Pipeline Snapshot
+
 **Integration Token**:
 A fine-grained, expiring, revocable credential a user creates in the app so one external agent can call `/api/integration/jobs` for that user's Job Applications; each agent gets its own token. Scopes are exact (`jobs:read`, `jobs:create`, `jobs:update-status`, `jobs:update-notes`, `interviews:read`) and none implies another. Only its SHA-256 hash is stored; the plaintext is shown once. A token can never delete, and its writes are recorded in the Integration Audit Log.
 _Avoid_: API key, access token, service key
