@@ -26,6 +26,8 @@ Each page keeps independent criteria. Users can explicitly carry compatible crit
 
 ## Interaction design
 
+The desktop and smartphone prototype review selected variant A (tabs) with variant B's direct category controls. On the applications page these open Status, Location, Applied on and Next interview in the same editor as the full filter menu.
+
 - Show Quick Filters and pinned Saved Views as tabs with counts. Offer a searchable field menu and contextual search suggestions for free text and specific fields.
 - Show active criteria as compact editable chips. Remove one criterion at a time, collapse overflow and omit the row when empty. Resetting filters preserves sorting.
 - Saved Views include criteria, sorting and display mode. Keep edits temporary until explicitly saved. Offer save, save as new and discard. Keep edits on a failed save.
