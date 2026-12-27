@@ -42,3 +42,23 @@ The desktop and smartphone prototype review selected variant A (tabs) with varia
 - Offer explicit transfers to Timeline, Analytics and the daily schedule. Apply compatible criteria, identify skipped criteria and show which applications historical analyses cover.
 - With active filters, offer CSV export of all matches across pages (preselected) or all applications.
 - If a successful status change removes an application from the results, animate its departure and confirm the change. Omit undo because a reverse transition would create another Application Event.
+
+## Timeline and schedule
+
+- Timeline supports Saved Views and Quick Filters for all entries, submissions, interviews, offers, rejections, upcoming appointments and status changes. Expose event type, date range, company and location directly. Keep event type and current Application Status independent so users can find submissions in March for applications now rejected.
+- Filter Interview Rounds and routine blocks independently and include due follow-ups. Support today, tomorrow and a chosen date, plus a weekly overview of interviews and follow-ups. Keep the routine and focus timer tied to today.
+
+## Analytics
+
+Explain which filters apply beside each affected metric. Support submission dates, round counts and Rejection Depth alongside the criteria below. Preserve the counting rules in [ADR-0001](../adr/0001-application-event-log.md).
+
+| Criterion | Pipeline Snapshot | Period Activity | Application Cohort rates |
+|---|---|---|---|
+| Company, location, position | Yes | Yes | Yes |
+| Selected Period | No | Yes | Yes |
+| Current Application Status | Yes | No | No |
+| Rejection Depth | No | Rejection breakdown | No |
+
+Drill down from a metric to details, the board, Timeline, export or a Saved View. Distinguish event counts from distinct application counts when transferring results.
+
+In a separate follow-up phase, allow optional comparison with the preceding equal-length period or a custom period.
