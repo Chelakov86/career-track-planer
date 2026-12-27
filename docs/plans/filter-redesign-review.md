@@ -23,15 +23,15 @@ Die Prüfung vergleicht die acht Entscheidungsrunden mit dem aktuellen Code, den
 
 ## Ergänzende Entscheidungen
 
-V1–V4 wurden in Q54–57 bestätigt. V5–V8 bleiben bis zur Rückmeldung Empfehlungen.
+Alle acht Ergänzungen wurden in Q54–61 bestätigt und in die Produktspezifikation übernommen.
 
 | ID | Fall | Regel und Prüfkriterium |
 |---|---|---|
-| V1 | Rückgängig führt zurück zu Beworben | Die unmittelbare Rückgängig-Aktion stellt die vorige Wiedervorlage einschließlich Deaktivierung wieder her. Ein regulärer Wiedereintritt startet eine neue Frist. Die Ereignisse bleiben vollständig erhalten. |
-| V2 | Änderung der persönlichen Frist | Den bei Eintritt geltenden Abstand für laufende Fristen beibehalten. Die neue Einstellung gilt ab dem nächsten regulären Eintritt. Der Startwert beträgt 14 Tage. |
-| V3 | Zurücksetzen innerhalb eines Tabs | Die Filter des aktiven Tabs wiederherstellen und die temporäre Suche löschen. Sortierung und Darstellung bleiben unverändert. „Verwerfen“ stellt auch diese wieder her. „Alle“ bietet den ungefilterten Ausgangspunkt. |
-| V4 | Ansicht aus einer Kennzahl speichern | Regel, Zeitraum und Kennzahlbezug speichern. Beim Öffnen neu auswerten. Für eine unveränderliche Momentaufnahme den Export verwenden. |
-| V5 | Wechsel zur Zielseite oder ungültiger Link | Expliziter gültiger Link vor Sitzung vor Standard vor Alle. Eine Übernahme öffnet einen getrennten temporären Kontext. Bestehende Zielentwürfe bleiben erhalten. Bei ungültigem Link neutral informieren und auf die eigene Standardansicht zurückfallen. |
-| V6 | Interviewkriterien über mehrere Runden | „Nächstes Interview“ bezieht sich auf den frühesten anstehenden Termin. Ein zusätzliches Statuskriterium für diesen Termin muss dieselbe Runde treffen. Ohne Terminregel genügt eine passende Runde. Die Gesamtzahl zählt alle Runden. |
-| V7 | Bewerbungsdatum und Rundenzahl in der Statistik | Bewerbungsdatum grenzt in der Aktivität Bewerbungen mit mindestens einer passenden Einreichung ein. Für Kohorten zählt die Schnittmenge aus Einreichungsfenster und Auswertungszeitraum. Rundenzahl nur in Detailauswahlen anbieten. Beide Regeln neben betroffenen Kennzahlen erklären. |
-| V8 | Vergleichszeiträume | Vorperiode unmittelbar davor mit gleich vielen lokalen Kalendertagen. Bei ungleichen Zeiträumen beide Längen zeigen. Bei Basis null keine prozentuale Veränderung. Quoten in Prozentpunkten vergleichen, Reifezeit der Kohorten angeben. |
+| Q54 | Rückgängig führt zurück zu Beworben | Die unmittelbare Rückgängig-Aktion stellt die vorige Wiedervorlage einschließlich Deaktivierung wieder her. Ein regulärer Wiedereintritt startet eine neue Frist. Die Ereignisse bleiben vollständig erhalten. |
+| Q55 | Änderung der persönlichen Frist | Den bei Eintritt geltenden Abstand für laufende Fristen beibehalten. Die neue Einstellung gilt ab dem nächsten regulären Eintritt. Der Startwert beträgt 14 Tage. |
+| Q56 | Zurücksetzen innerhalb eines Tabs | Die Filter des aktiven Tabs wiederherstellen und die temporäre Suche löschen. Sortierung und Darstellung bleiben unverändert. „Verwerfen“ stellt auch diese wieder her. „Alle“ bietet den ungefilterten Ausgangspunkt. |
+| Q57 | Ansicht aus einer Kennzahl speichern | Regel, Zeitraum und Kennzahlbezug speichern. Beim Öffnen neu auswerten. Für eine unveränderliche Momentaufnahme den Export verwenden. |
+| Q58 | Wechsel zur Zielseite oder ungültiger Link | Expliziter gültiger Link vor Sitzung vor Standard vor Alle. Eine Übernahme öffnet einen getrennten temporären Kontext. Bestehende Zielentwürfe bleiben erhalten. Bei ungültigem Link neutral informieren und auf die eigene Standardansicht zurückfallen. |
+| Q59 | Interviewkriterien über mehrere Runden | „Nächstes Interview“ bezieht sich auf den frühesten anstehenden Termin. Ein zusätzliches Statuskriterium für diesen Termin muss dieselbe Runde treffen. Ohne Terminregel genügt eine passende Runde. Die Gesamtzahl zählt alle Runden. |
+| Q60 | Bewerbungsdatum und Rundenzahl in der Statistik | Bewerbungsdatum grenzt in der Aktivität Bewerbungen mit mindestens einer passenden Einreichung ein. Für Kohorten zählt die Schnittmenge aus Einreichungsfenster und Auswertungszeitraum. Rundenzahl nur in Detailauswahlen anbieten. Beide Regeln neben betroffenen Kennzahlen erklären. |
+| Q61 | Vergleichszeiträume | Vorperiode unmittelbar davor mit gleich vielen lokalen Kalendertagen. Bei ungleichen Zeiträumen beide Längen zeigen. Bei Basis null keine prozentuale Veränderung. Quoten in Prozentpunkten vergleichen, Reifezeit der Kohorten angeben. |

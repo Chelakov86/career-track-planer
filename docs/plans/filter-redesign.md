@@ -1,12 +1,12 @@
 # CareerTrack · Produktspezifikation für Filter und Ansichten
 
-**Fassung 1.0 zur Freigabe · Entscheidungsstand Q1–Q57**
+**Produktspezifikation 1.0 · Entscheidungsstand Q1–Q61**
 
 **Geltungsbereich** — Bewerbungen mit Board und Tabelle beziehungsweise mobiler Liste, Timeline, Tagesplan und Statistik. Die Integrationsverwaltung bleibt unverändert.
 
 Nutzer sollen Bewerbungen mit wenigen Schritten finden, wiederkehrende Auswahlen geräteübergreifend verwenden und erkennen, welche Daten jede Kennzahl erklärt. Auf allen vier Seiten gelten dieselben Bedienmuster. Jede Seite behält ihren eigenen fachlichen Kontext.
 
-Die [Konsistenzprüfung](filter-redesign-review.md) dokumentiert die Abweichungen vom Ist-Zustand und die ergänzenden Entscheidungen. V1–V4 sind durch Q54–57 bestätigt. V5–V8 sind vorläufige Vorschläge. Die Begriffe folgen dem [Projektglossar](../../CONTEXT.md).
+Die [Konsistenzprüfung](filter-redesign-review.md) dokumentiert die Abweichungen vom Ist-Zustand und die ergänzenden Entscheidungen. Alle acht ergänzenden Regeln sind durch Q54–61 bestätigt. Die Begriffe folgen dem [Projektglossar](../../CONTEXT.md).
 
 ### Lesebeispiel
 
@@ -50,7 +50,7 @@ Auf beiden Geräten gilt Variante A mit den vier direkten Filterkategorien aus B
 | Hinzugefügt, aktualisiert | Lokales Kalenderdatum. Aktualisiert verwendet denselben Zeitstempel wie Sortierung und Anzeige, bei fehlendem gültigem updatedAt das Datum lastUpdated |
 | Beworben am, abgelehnt am | Mindestens ein entsprechendes Ereignis im Bereich, einschließlich direkter Anlage im Zielstatus |
 | Tage im Status, Tage seit Bewerbung | Ganze lokale Kalendertage seit letztem belegtem Eintritt beziehungsweise letzter Einreichung. Heute entspricht 0. Mindestens, höchstens und zwischen |
-| Interviewrunden | Anzahl, nächster geplanter Termin und Rundenstatus geplant, abgeschlossen oder Feedback offen. V6 sieht bei kombinierter Termin- und Statusregel dieselbe Runde vor. Ohne Terminregel genügt eine passende Runde |
+| Interviewrunden | Anzahl, nächster geplanter Termin und Rundenstatus geplant, abgeschlossen oder Feedback offen. Bei kombinierter Termin- und Statusregel muss der früheste anstehende Termin selbst den geforderten Status haben (Q59). Ohne Terminregel genügt eine passende Runde |
 | Notizen, Gehaltsangabe, Stellenlink | Vorhanden oder leer. Notizen zusätzlich als Text. Freitextgehälter bleiben Text |
 | Wiedervorlage ab R3 | Datum, fällig, überfällig oder deaktiviert |
 
@@ -75,8 +75,8 @@ Eine gespeicherte Ansicht gehört einer Person und einer Seite. Sie enthält Nam
 | Speichern | Eigene Ansicht ausdrücklich aktualisieren oder als neue Kopie speichern. Eingebaute Vorlagen bleiben unverändert |
 | Verwerfen | Gespeicherte Regeln, Sortierung und Darstellung wiederherstellen. Zurücksetzen stellt nur die Filter des Tabs wieder her und behält Sortierung und Darstellung bei (Q56) |
 | Organisieren | Eigene Ansichten umbenennen, duplizieren, löschen, anheften, ausblenden, per Drag-and-drop oder Tasten verschieben, Icon und Standard wählen. Keine Ordner oder freien Statusfarben |
-| Link öffnen | Nur die Ansichts-ID im Parameter `?view=…`. Keine Suchtexte oder Kriterien in der URL. Eigentümer prüfen. V5 priorisiert gültige Links vor Sitzung, Standard und Alle. Bei ungültigem Link neutral informieren und auf den eigenen Standard zurückfallen |
-| Auf andere Seite übertragen | Nur auf ausdrückliche Aktion. Kompatible Regeln übernehmen, ausgelassene Kriterien benennen und die ausgewertete Menge zeigen. Bei keiner kompatiblen Regel keine scheinbar gefilterte Ansicht vortäuschen |
+| Link öffnen | Nur die Ansichts-ID im Parameter `?view=…`. Keine Suchtexte oder Kriterien in der URL. Eigentümer prüfen. Ein gültiger Link hat Vorrang vor der letzten Sitzungsansicht, der persönlichen Standardansicht und „Alle“ (Q58). Bei ungültigem Link neutral informieren und auf den eigenen Standard zurückfallen |
+| Auf andere Seite übertragen | Nur auf ausdrückliche Aktion. Kompatible Regeln übernehmen, ausgelassene Kriterien benennen und die ausgewertete Menge zeigen. Die übertragene Auswahl separat öffnen und den Entwurf der Zielseite erhalten. Fehlen kompatible Regeln, die Auswahl als ungefiltert kennzeichnen (Q58) |
 
 ### Speicherorte und Konflikte
 
@@ -115,15 +115,15 @@ Neben jeder betroffenen Kennzahl ist erkennbar, welche Kriterien wirken und welc
 | Auswertungszeitraum | Nein | Ereignis- oder Termindatum | Eintritt in die Kohorte |
 | Tag, ISO-Woche, Monat | Nein | Gruppierung | Keine Änderung der Gesamtquote |
 | Aktueller Status | Ja | Nein | Nein |
-| Zusätzlicher Einreichungszeitraum (V7) | Nein | Bewerbungen mit mindestens einer Einreichung im zusätzlichen Fenster | Schnittmenge für den Eintritt |
-| Anzahl der Interviewrunden (V7) | Nur Detailauswahl | Nur Detailauswahl | Kein Einfluss auf die Quote |
+| Zusätzlicher Einreichungszeitraum (Q60) | Nein | Bewerbungen mit mindestens einer Einreichung im zusätzlichen Fenster | Schnittmenge für den Eintritt |
+| Anzahl der Interviewrunden (Q60) | Nur Detailauswahl | Nur Detailauswahl | Kein Einfluss auf die Quote |
 | Erreichte Interviewtiefe bei Absage | Nein | Aufschlüsselung der Absagen | Nein |
 
 - Die **aktuelle Pipeline** nutzt den heutigen Status. „Aktiv“ umfasst Zu bewerben, Beworben, Interview und Angebot. Die Zahl aktiver Interviews zählt Bewerbungen im Status Interview. Der Board-Tab „Interviews“ verwendet dagegen anstehende Termine. Beide Beschriftungen müssen diesen Unterschied erklären.
 - **Aktivität** zählt Einreichungen und Absagen einzeln und Interviewtermine nach ihrem Datum. Die Absagetiefe zählt Runden bis einschließlich Absagetag in den Gruppen 0, 1, 2 und 3+.
 - **Kohorten** zählen jede Bewerbung mit mindestens einer Einreichung im gültigen Zeitraum einmal. Anker ist die erste passende Einreichung. Ein Interview oder Angebot ab diesem Datum bis einschließlich heute zählt auch nach Ende des Zeitraums. Für rekonstruierte Einreichungen gelten die bestehenden Ausnahmen für abgeschlossene oder auf Feedback wartende Runden. Angebote erfordern ein belegtes Ereignis. Bei leerer Kohorte ist die Quote undefiniert und erscheint als „–“.
 - **Weiterverwendung** öffnet Details, Board, Timeline, Export oder „Als Ansicht speichern“. Kennzahl, fachliche Auswahl und Zeitraum bleiben nachvollziehbar. Im Board werden Bewerbungen dedupliziert. Eine aus der Statistik gespeicherte Ansicht berechnet dieselben Regeln bei jedem Öffnen neu. Sie speichert keine eingefrorene Liste von IDs.
-- **Vergleich ab R6** ist optional. Die bisherige Einzelansicht bleibt verfügbar. Zeiträume und die jeweils angewandten Kriterien sind sichtbar. V8 verwendet die unmittelbar vorhergehende gleiche Anzahl lokaler Kalendertage oder einen gewählten Vergleichszeitraum. Beide Längen angeben. Absolute Änderungen zeigen, relative Änderungen nur bei einer Basis ungleich null. Quoten in Prozentpunkten vergleichen und auf unterschiedliche Beobachtungszeiten der Kohorten hinweisen.
+- **Vergleich ab R6** ist optional. Die bisherige Einzelansicht bleibt verfügbar. Zeiträume und die jeweils angewandten Kriterien sind sichtbar. Zur Wahl stehen die unmittelbar vorangehende gleich lange Periode in lokalen Kalendertagen und ein frei gewählter Vergleichszeitraum (Q61). Beide Längen angeben. Absolute Änderungen zeigen, relative Änderungen nur bei einer Basis ungleich null. Quoten in Prozentpunkten vergleichen und auf unterschiedliche Beobachtungszeiten der Kohorten hinweisen.
 
 ### Export
 
@@ -168,19 +168,19 @@ Ab jedem Release bleiben die früheren Kriterien verbindlich. Für jede betroffe
 | ID | Ausgangslage und erwartetes Verhalten |
 |---|---|
 | A1 | „Siemens Manager“ findet Unternehmen Siemens mit Position Sales Manager. „muenchen“ und „munchen“ finden München. Ein Treffer nur in Notizen erscheint in der Freitextsuche und entfällt bei Auswahl des Standortvorschlags. |
-| A2 | Berlin oder Hamburg zusammen mit Beworben liefert nur die Schnittmenge. „Ist nicht Berlin“ lässt ein leeres Feld zunächst aus. Die Zusatzoption nimmt es auf. Nicht geladene Daten bleiben unbekannt. |
+| A2 | Berlin oder Hamburg zusammen mit Beworben liefert nur die Schnittmenge. „Ist nicht Berlin“ lässt ein leeres Feld zunächst aus. Die Zusatzoption nimmt es auf. Nicht geladene Daten bleiben unbekannt. „Nächstes Interview diese Woche“ und „Feedback offen“ ergeben keinen Treffer, wenn nur eine frühere Runde auf Feedback wartet. |
 | A3 | Am 27. Dezember umfasst „Letzte 7 Tage“ den 21.–27. Dezember, „Letzte 30 Tage“ den 28. November bis 27. Dezember. Nach Mitternacht wandert nur das relative Fenster. Anzeige, Sortierung und Tagesfilter für Aktualisiert stimmen auch nahe Mitternacht überein. |
 | A4 | Einreichung am 1. März, Absage am 10., erneute Einreichung am 20. Der Zeitraum 1.–15. findet die Bewerbung. Im ganzen März erscheinen im Board eine Bewerbung, in der Aktivität zwei Einreichungen und in der Kohorte ein Mitglied mit Anker 1. März. Die Dauer seit Bewerbung zählt ab 20. März. |
 | A5 | Mobil ändert eine Auswahl zunächst nur die Vorschau. Schließen verwirft sie. Bestätigen übernimmt sie. Desktop reagiert direkt. Nach dem Wechsel des letzten Treffers einer Seite bleiben Navigation, Fokus und Rückgängig erreichbar. |
 | A6 | Bei 26 Treffern und 25 Einträgen pro Seite exportiert die Vorauswahl alle 26 Bewerbungen. Bei genau einer Bewerbung mit zwei Runden und sonst keinen Runden entstehen 27 Datenzeilen. Die Gesamtoption enthält zusätzlich ausgefilterte Bewerbungen. |
-| A7 | Eigene Ansicht speichern, temporär ändern, Tab wechseln und zurückkehren. Der Entwurf bleibt erhalten. Zurücksetzen stellt die gespeicherten Filter bei aktueller Sortierung wieder her. Verwerfen stellt auch Sortierung und Modus wieder her. Ein fremdes Konto erhält weder die Ansicht noch lokale Entwürfe. |
+| A7 | Eigene Ansicht speichern, temporär ändern, Tab wechseln und zurückkehren. Der Entwurf bleibt erhalten. Zurücksetzen stellt die gespeicherten Filter bei aktueller Sortierung wieder her. Verwerfen stellt auch Sortierung und Modus wieder her. Ein gültiger Link öffnet die angegebene Ansicht trotz abweichender Sitzungsansicht. Ein fremder oder gelöschter Link führt zum eigenen Standard. Ein fremdes Konto erhält weder die Ansicht noch lokale Entwürfe. |
 | A8 | Zwei Geräte ändern dieselbe Revision. Das zweite Speichern erzeugt einen Konflikt mit erhaltener lokaler Kopie. Netzverlust erlaubt lokales Filtern, fehlgeschlagenes Speichern kann wiederholt werden. Fehlende Interviewdaten erzeugen keine falschen Treffer für „keine Interviews“. |
 | A9 | Beworben am 1. März bei 14 Tagen Frist ergibt 15. März. Eine Notiz am 12. und die Änderung des Standards auf 7 Tage ändern diese Frist nicht. Am 16. ist sie überfällig. Regulärer Wiedereintritt am 20. ergibt 27. März. |
 | A10 | Manuelles Datum oder Deaktivierung vor einem Statuswechsel bleibt nach unmittelbarem Rückgängig erhalten. Der Gegenwechsel bleibt ein Ereignis. Bei rekonstruiertem Datum erscheint ein Hinweis, bei fehlendem Eintritt keine erfundene Dauer. |
-| A11 | Eine im März eingereichte, heute abgelehnte Bewerbung ist über Ereignistyp und aktuellen Status auffindbar. Die Wochenansicht zeigt Termine und Wiedervorlagen. Ausgelassene Kriterien beim Seitenwechsel werden benannt. |
-| A12 | Bei 100 eindeutigen Einreichungen und 20 Bewerbungen mit Interview bleibt die Quote bei 20 %, auch wenn die aktuelle Pipeline auf Interview eingeschränkt wird. Ein nach Periodenende belegtes Interview zählt. Eine leere Kohorte zeigt „–“. Nach erneutem Öffnen einer gespeicherten Auswertung fließen neue passende Daten ein. |
+| A11 | Eine im März eingereichte, heute abgelehnte Bewerbung ist über Ereignistyp und aktuellen Status auffindbar. Die Wochenansicht zeigt Termine und Wiedervorlagen. Ausgelassene Kriterien beim Seitenwechsel werden benannt. Beim Verlassen der übertragenen Auswahl bleibt der bisherige Zielentwurf verfügbar. |
+| A12 | Bei 100 eindeutigen Einreichungen und 20 Bewerbungen mit Interview bleibt die Quote bei 20 %, auch wenn die aktuelle Pipeline auf Interview eingeschränkt wird. Ein nach Periodenende belegtes Interview zählt. Eine leere Kohorte zeigt „–“. Nach erneutem Öffnen einer gespeicherten Auswertung fließen neue passende Daten ein. Im März mit Einreichungsfenster 16.–31. März bleibt die Bewerbung aus A4 mit beiden März-Einreichungen in der Aktivität. Der Kohortenanker ist der 20. März. Die Rundenzahl grenzt nur die Detailauswahl ein. |
 | A13 | Die Messreihe aus Abschnitt 6 erfüllt die Ziele. Das Board lädt ohne historische Auswahl keinen vollständigen Event Log. Die Suchergebnisse sind auch bei Eingaben in schneller Folge aktuell. |
-| A14 | Der Vergleich des 8.–14. März verwendet den 1.–7. März oder eigene Grenzen. Eine Quote von 20 % gegenüber 15 % unterscheidet sich um 5 Prozentpunkte. Aus einem Ausgangswert von 0 wird keine relative Wachstumsrate errechnet. |
+| A14 | Der Vergleich des 8.–14. März verwendet den 1.–7. März oder eigene Grenzen. Bei einem eigenen Vergleich mit dem 1.–5. März werden 7 und 5 Tage ausgewiesen. Eine Quote von 20 % gegenüber 15 % unterscheidet sich um 5 Prozentpunkte. Aus einem Ausgangswert von 0 wird keine relative Wachstumsrate errechnet. |
 
 ### Technische Abnahme
 
