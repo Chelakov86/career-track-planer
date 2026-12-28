@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { BoardSelection, selectBoardJobs } from '../src/lib/jobBoardSelection';
 import { ApplicationStatus, JobApplication } from '../src/types';
 import {
   formatLastUpdatedDate,
@@ -177,5 +178,51 @@ test.describe('Job Board table/list view utilities', () => {
     expect(empty.startIndex).toBe(0);
     expect(empty.endIndex).toBe(0);
     expect(empty.pageItems).toEqual([]);
+  });
+});
+
+test.describe('Existing board selection (#149)', () => {
+  const criteria: BoardSelection = {
+    searchQuery: '',
+    dateAddedFrom: '',
+    dateAddedTo: '',
+    lastUpdatedFrom: '',
+    lastUpdatedTo: '',
+  };
+
+  test('returns a separate array in source order even without filters', () => {
+    const jobs = Object.freeze([makeJob({ id: 'b' }), makeJob({ id: 'a' })]);
+    const result = selectBoardJobs(jobs, { ...criteria, searchQuery: '   ' });
+    expect(result).not.toBe(jobs);
+    expect(result).toEqual(jobs);
+  });
+
+  test('matches a single trimmed substring in company, position, location or notes', () => {
+    const jobs = ['company', 'position', 'location', 'notes', 'salary'].map(field =>
+      makeJob({ id: field, location: undefined, [field]: 'A Remote Team in Berlin' })
+    );
+    const result = selectBoardJobs(jobs, { ...criteria, searchQuery: '  remote TEAM  ' });
+    expect(result.map(job => job.id)).toEqual(['company', 'position', 'location', 'notes']);
+    expect(selectBoardJobs([makeJob()], { ...criteria, searchQuery: 'Acme Berlin' })).toEqual([]);
+  });
+
+  test('combines alternative statuses with both inclusive date ranges using lastUpdated, not updatedAt', () => {
+    const jobs = [
+      makeJob({ id: 'start', lastUpdated: '2026-05-03' }),
+      makeJob({ id: 'end', status: ApplicationStatus.OFFER, dateAdded: '2026-05-02', lastUpdated: '2026-05-04' }),
+      makeJob({ status: ApplicationStatus.APPLIED, lastUpdated: '2026-05-03' }),
+      makeJob({ lastUpdated: '2026-05-02' }),
+      makeJob({ lastUpdated: '2026-05-05' }),
+      makeJob({ dateAdded: '2026-05-03', lastUpdated: '2026-05-03' }),
+    ];
+    const result = selectBoardJobs(jobs, {
+      statuses: [ApplicationStatus.RESEARCH, ApplicationStatus.OFFER],
+      searchQuery: 'acme',
+      dateAddedFrom: '2026-05-01',
+      dateAddedTo: '2026-05-02',
+      lastUpdatedFrom: '2026-05-03',
+      lastUpdatedTo: '2026-05-04',
+    });
+    expect(result.map(job => job.id)).toEqual(['start', 'end']);
   });
 });

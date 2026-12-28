@@ -91,6 +91,41 @@ function buildLargeDataset(count: number) {
 }
 
 test.describe('Job Board Table & Mobile List views (#92)', () => {
+  test('combined board filters preserve tie order across views and paginate only matches', async ({ page, isMobile }) => {
+    const data = buildLargeDataset(29);
+    const expected = data.jobs.slice(3).map(job => job.position);
+    for (const [index, job] of data.jobs.entries()) {
+      job.status = index === 0 ? 'OFFER' : 'APPLIED';
+      job.notes = index === 1 ? '' : 'Follow up';
+      job.date_added = index === 2 ? '2026-01-31' : '2026-02-01';
+    }
+    // Reverse the input so equal dates must be resolved by ascending ID.
+    data.jobs.reverse();
+    await mockBoardBackend(page, data);
+    await page.addInitScript(() => {
+      sessionStorage.setItem('careertrack.boardState', JSON.stringify({
+        searchQuery: '  FOLLOW up ',
+        statusFilter: ['APPLIED'],
+        dateAddedFrom: '2026-02-01',
+        dateAddedTo: '2026-02-01',
+        mobileOpenStatuses: ['APPLIED'],
+      }));
+    });
+    await navigateTo(page, '/');
+    const cards = page.getByRole('heading', { level: 3, name: /^Engineer Role/ });
+    const firstBatch = expected.slice(0, isMobile ? 8 : 25);
+    await expect(cards).toHaveText(firstBatch);
+    await page.getByTestId('view-toggle-table').click();
+    const rows = page.getByTestId(isMobile ? 'job-list-row' : 'job-table-row');
+    await expect(rows).toHaveCount(25);
+    await expect(rows).toContainText(expected.slice(0, 25));
+    await page.getByRole('button', { name: 'Weiter', exact: true }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(expected[25]);
+    await page.getByTestId('view-toggle-board').click();
+    await expect(cards).toHaveText(firstBatch);
+  });
+
   test('defaults to Board, switches to Table/List, persists per user, and tolerates storage errors', async ({ page, isMobile }) => {
     const { jobs, rounds } = buildLargeDataset(6);
     await mockBoardBackend(page, { jobs, rounds });
