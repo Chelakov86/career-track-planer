@@ -1,3 +1,4 @@
+import { TRANSLATIONS } from '../src/constants';
 import { test, expect, Page } from '@playwright/test';
 import { setupMockSupabase } from './mockSupabase';
 import { DE, navigateTo, openSettings, closeSettings, selectLanguage } from './helpers';
@@ -101,20 +102,27 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     }
     // Reverse the input so equal dates must be resolved by ascending ID.
     data.jobs.reverse();
-    await mockBoardBackend(page, data);
-    await page.addInitScript(() => {
-      sessionStorage.setItem('careertrack.boardState', JSON.stringify({
-        searchQuery: '  FOLLOW up ',
-        statusFilter: ['APPLIED'],
-        dateAddedFrom: '2026-02-01',
-        dateAddedTo: '2026-02-01',
+    const { userId } = await mockBoardBackend(page, data);
+    await page.addInitScript(id => {
+      sessionStorage.setItem('careertrack.boardState.' + id, JSON.stringify({
+        selection: {
+          searchQuery: '  FOLLOW up ',
+          statuses: ['APPLIED'],
+          dateAddedFrom: '2026-02-01',
+          dateAddedTo: '2026-02-01',
+          lastUpdatedFrom: '', lastUpdatedTo: '',
+        },
         mobileOpenStatuses: ['APPLIED'],
       }));
-    });
+    }, userId);
     await navigateTo(page, '/');
     const cards = page.getByRole('heading', { level: 3, name: /^Engineer Role/ });
     const firstBatch = expected.slice(0, isMobile ? 8 : 25);
     await expect(cards).toHaveText(firstBatch);
+    const chips = page.getByTestId('filter-chips');
+    await chips.getByRole('button', { name: '+1 weitere' }).click();
+    await expect(chips.getByRole('button', { name: /Suche · FOLLOW up/ })).toBeVisible();
+    await chips.getByRole('button', { name: 'Weniger anzeigen' }).click();
     await page.getByTestId('view-toggle-table').click();
     const rows = page.getByTestId(isMobile ? 'job-list-row' : 'job-table-row');
     await expect(rows).toHaveCount(25);
@@ -289,6 +297,14 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(rows).toHaveCount(8);
     await expect(page.getByTestId('table-pagination')).toHaveCount(0);
 
+    await page.locator('button[title="Filter"]:visible').click();
+    const filters = page.getByRole('dialog');
+    await filters.getByRole('button', { name: TRANSLATIONS.de.board.filters.reset }).click();
+    if (isMobile) await filters.getByRole('button', { name: '120 Bewerbungen anzeigen' }).click();
+    else await page.keyboard.press('Escape');
+    await expect(rows.first()).toContainText('Alpha Supercalifragilistic');
+    await searchInput.fill('Company 00');
+
     // Switch back to Board -> keeps search & sort state and shows exact same 8 matching results
     await page.getByTestId('view-toggle-board').click();
     await expect(page.getByText(/Zeige 8 von 120 Bewerbungen/)).toBeVisible();
@@ -319,9 +335,10 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     const filterScope = isMobile
       ? page.locator('[role="dialog"][aria-labelledby="filter-sheet-title"]')
       : page.getByTestId('desktop-filters-panel');
+    await filterScope.getByRole('button', { name: 'Status', exact: true }).click();
     await filterScope.getByRole('button', { name: 'Recherche', exact: true }).click();
     if (isMobile) {
-      await page.keyboard.press('Escape');
+      await filterScope.getByRole('button', { name: '26 Bewerbungen anzeigen' }).click();
     } else {
       await filterButton.click();
     }
@@ -497,6 +514,11 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await closeSettings(page);
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
 
+    await expect(page.getByRole('button', { name: 'Active 20' })).toBeVisible();
+    await page.getByRole('button', { name: 'Status', exact: true }).click();
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Is not' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
     // Verify table/list still renders cleanly with no horizontal overflow in dark mode
     const darkOverflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
@@ -506,4 +528,94 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
 
     expect(consoleErrors).toEqual([]);
   });
+});
+
+test('quick filters count all pages and status chips support exclusions and removal', async ({ page, isMobile }) => {
+  await mockBoardBackend(page, buildLargeDataset(60));
+  await navigateTo(page, '/');
+  const all = page.getByRole('button', { name: 'Alle 60', exact: true });
+  const active = page.getByRole('button', { name: 'Aktiv 40' });
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: 'Weiter', exact: true }).click();
+  await active.click();
+  await expect(page.getByTestId('table-pagination-page')).toContainText('Seite 1 von 2');
+  await expect(page.getByText('Zeige 40 von 60 Bewerbungen')).toBeVisible();
+  await all.click();
+  await page.getByRole('button', { name: 'Status', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  const apply = async (count: number) => {
+    if (isMobile) await panel.getByRole('button', { name: count + ' Bewerbungen anzeigen' }).click();
+    else {
+      await expect(page.getByText('Zeige ' + count + ' von 60 Bewerbungen')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+  };
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  await apply(10);
+  if (!isMobile) await expect(page.getByRole('button', { name: 'Status', exact: true })).toBeFocused();
+  const chips = page.getByTestId('filter-chips');
+  await chips.getByRole('button', { name: /Status · Beworben/ }).click();
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  await apply(60);
+  await expect(chips).toHaveCount(0);
+  await page.getByRole('button', { name: 'Status', exact: true }).click();
+  await panel.getByRole('button', { name: 'Ist nicht' }).click();
+  await panel.getByRole('button', { name: 'Abgelehnt', exact: true }).click();
+  await apply(50);
+  await expect(chips).toContainText('Ist nicht · Abgelehnt');
+  await chips.getByRole('button', { name: 'Filter entfernen: Status' }).click();
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('button[title="Filter"]:visible').click();
+  await panel.getByRole('searchbox').fill('angebot');
+  await panel.getByRole('button', { name: 'Angebote' }).click();
+  if (isMobile) await apply(10);
+  await expect(page.getByText('Zeige 10 von 60 Bewerbungen')).toBeVisible();
+});
+
+test('mobile dismissal always discards the status preview and restores focus', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'Mobile sheet only');
+  await mockBoardBackend(page, buildLargeDataset(6));
+  await navigateTo(page, '/');
+  const trigger = page.getByRole('button', { name: 'Status', exact: true });
+  const panel = page.getByRole('dialog');
+  for (const action of ['Abbrechen', 'Escape', 'backdrop', TRANSLATIONS.de.board.close]) {
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await panel.getByRole('button', { name: 'Recherche' }).click();
+    await expect(panel.getByRole('button', { name: '1 Bewerbung anzeigen' })).toBeVisible();
+    await expect(page.getByText('Zeige 6 von 6 Bewerbungen')).toBeVisible();
+    if (action === 'Escape') await page.keyboard.press('Escape');
+    else if (action === 'backdrop') await page.mouse.click(10, 10);
+    else await panel.getByRole('button', { name: action, exact: true }).click();
+    await expect(panel).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(page.getByTestId('filter-chips')).toHaveCount(0);
+  }
+});
+
+test('status filters remain available when only interview rounds fail', async ({ page, isMobile }) => {
+  const backend = await mockBoardBackend(page, buildLargeDataset(6));
+  backend.failRounds = true;
+  await navigateTo(page, '/');
+  const alert = page.getByRole('alert').filter({ hasText: TRANSLATIONS.de.board.roundsUnavailable });
+  await expect(alert).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Aktiv 4' })).toBeVisible();
+  await page.locator('button[title="Filter"]:visible').click();
+  const panel = page.getByRole('dialog');
+  if (isMobile) {
+    await expect(panel.getByRole('button', { name: TRANSLATIONS.de.board.close })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(panel.getByRole('button', { name: '6 Bewerbungen anzeigen' })).toBeFocused();
+  }
+  await panel.getByRole('button', { name: 'Status', exact: true }).click();
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '1 Bewerbung anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
+  backend.failRounds = false;
+  await alert.getByRole('button', { name: TRANSLATIONS.de.board.retry }).click();
+  await expect.poll(() => backend.getCounts.interview_rounds).toBeGreaterThan(1);
+  await expect(alert).toBeHidden();
+  await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
 });

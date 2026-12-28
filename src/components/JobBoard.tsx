@@ -17,7 +17,7 @@ import {
 } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
-import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, Calendar, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
+import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
 import { JobCard } from './JobCard';
 import { JobModal, JobModalSaveResult } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
@@ -26,28 +26,12 @@ import { MobileStageDock } from './MobileStageDock';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
-import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
-import { selectBoardJobs } from '../lib/jobBoardSelection';
+import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
+import { BoardFilters, activeFields, FilterEditor } from './BoardFilters';
+import { BoardSelection, emptySelection, selectBoardJobs } from '../lib/jobBoardSelection';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { isConfirmedDomainProvenance } from '../lib/companyDomain';
-
-// Debounce hook for search
-function useDebounce<T>(value: T, delay: number): T {
-  const [debouncedValue, setDebouncedValue] = useState<T>(value);
-
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedValue(value);
-    }, delay);
-
-    return () => {
-      clearTimeout(handler);
-    };
-  }, [value, delay]);
-
-  return debouncedValue;
-}
 
 function useIsMobile(): boolean {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
@@ -67,20 +51,15 @@ const MOBILE_PAGE_SIZE = 8;
 const DESKTOP_PAGE_SIZE = 25;
 
 interface BoardPersistState {
-  statusFilter: ApplicationStatus[] | 'ALL';
-  searchQuery: string;
-  dateAddedFrom: string;
-  dateAddedTo: string;
-  lastUpdatedFrom: string;
-  lastUpdatedTo: string;
+  selection: BoardSelection;
   sortField: 'dateAdded' | 'lastUpdated' | 'company' | 'position';
   sortDirection: 'asc' | 'desc';
   mobileOpenStatuses: ApplicationStatus[];
 }
 
-const readBoardState = (): Partial<BoardPersistState> => {
+const readBoardState = (userId?: string): Partial<BoardPersistState> => {
   try {
-    const raw = sessionStorage.getItem(BOARD_STATE_KEY);
+    const raw = userId && sessionStorage.getItem(BOARD_STATE_KEY + '.' + userId);
     return raw ? JSON.parse(raw) as Partial<BoardPersistState> : {};
   } catch {
     return {};
@@ -118,6 +97,7 @@ interface JobBoardProps {
   language: Language;
   loading?: boolean;
   loadFailed?: boolean;
+  roundsFailed?: boolean;
 }
 
 export const JobBoard: React.FC<JobBoardProps> = ({
@@ -145,20 +125,17 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   language,
   loading,
   loadFailed = false,
+  roundsFailed = false,
 }) => {
-  const restoredBoardState = useRef(readBoardState());
-  const hasRestoredMobileOpen = useRef((restoredBoardState.current.mobileOpenStatuses?.length ?? 0) > 0);
+  const [restoredBoardState] = useState(() => readBoardState(userId));
+  const hasRestoredMobileOpen = useRef((restoredBoardState.mobileOpenStatuses?.length ?? 0) > 0);
 
   // Filters & sorting
-  const [statusFilter, setStatusFilter] = useState<ApplicationStatus[] | 'ALL'>(restoredBoardState.current.statusFilter ?? 'ALL');
-  const [searchQuery, setSearchQuery] = useState(restoredBoardState.current.searchQuery ?? '');
-  const debouncedSearchQuery = useDebounce(searchQuery, 300);
-  const [dateAddedFrom, setDateAddedFrom] = useState<string>(restoredBoardState.current.dateAddedFrom ?? '');
-  const [dateAddedTo, setDateAddedTo] = useState<string>(restoredBoardState.current.dateAddedTo ?? '');
-  const [lastUpdatedFrom, setLastUpdatedFrom] = useState<string>(restoredBoardState.current.lastUpdatedFrom ?? '');
-  const [lastUpdatedTo, setLastUpdatedTo] = useState<string>(restoredBoardState.current.lastUpdatedTo ?? '');
-  const [sortField, setSortField] = useState<'dateAdded' | 'lastUpdated' | 'company' | 'position'>(restoredBoardState.current.sortField ?? 'dateAdded');
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(restoredBoardState.current.sortDirection ?? 'desc');
+  const [selection, setSelection] = useState(restoredBoardState.selection ?? emptySelection);
+  const { searchQuery } = selection;
+  const setSearchQuery = (text: string) => setSelection(prev => ({ ...prev, searchQuery: text }));
+  const [sortField, setSortField] = useState<'dateAdded' | 'lastUpdated' | 'company' | 'position'>(restoredBoardState.sortField ?? 'dateAdded');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(restoredBoardState.sortDirection ?? 'desc');
   const [jobToDelete, setJobToDelete] = useState<JobApplication | null>(null);
   const [moveToJob, setMoveToJob] = useState<JobApplication | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -168,13 +145,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [viewJobId, setViewJobId] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<'view' | 'edit'>('edit');
   const [resumeCalendarImport, setResumeCalendarImport] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
+  const [editor, setEditor] = useState<FilterEditor | null>(null);
+  const showFilters = editor !== null;
   const [showSort, setShowSort] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [showMobileSort, setShowMobileSort] = useState(false);
   const [showEmptyColumns, setShowEmptyColumns] = useState(true);
   const [mobileOpenStatuses, setMobileOpenStatuses] = useState<ApplicationStatus[]>(
-    hasRestoredMobileOpen.current ? restoredBoardState.current.mobileOpenStatuses! : []
+    hasRestoredMobileOpen.current ? restoredBoardState.mobileOpenStatuses! : []
   );
   const [visibleCounts, setVisibleCounts] = useState<Partial<Record<ApplicationStatus, number>>>({});
   const [viewMode, setViewMode] = useState<BoardViewMode>(() => readBoardViewMode(userId));
@@ -182,12 +160,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [showBackToTop, setShowBackToTop] = useState(false);
   const isMobile = useIsMobile();
   const [currentTime, setCurrentTime] = useState(() => new Date());
-  const filterSheetRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setEditor(null), [isMobile]);
   const moveSheetRef = useRef<HTMLDivElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const mobileSortSheetRef = useRef<HTMLDivElement>(null);
   const moveTrigger = useRef<HTMLButtonElement | null>(null);
-  useFocusTrap(filterSheetRef, showFilters && isMobile);
   useFocusTrap(moveSheetRef, Boolean(moveToJob) && isMobile);
 
   useLayoutEffect(() => {
@@ -311,22 +288,17 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   // Persist board view state across navigation (filters, sort, accordion)
   useEffect(() => {
     const state: BoardPersistState = {
-      statusFilter,
-      searchQuery,
-      dateAddedFrom,
-      dateAddedTo,
-      lastUpdatedFrom,
-      lastUpdatedTo,
+      selection,
       sortField,
       sortDirection,
       mobileOpenStatuses,
     };
     try {
-      sessionStorage.setItem(BOARD_STATE_KEY, JSON.stringify(state));
+      if (userId) sessionStorage.setItem(BOARD_STATE_KEY + '.' + userId, JSON.stringify(state));
     } catch {
       // Keep the board usable when sessionStorage is unavailable.
     }
-  }, [statusFilter, searchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection, mobileOpenStatuses]);
+  }, [userId, selection, sortField, sortDirection, mobileOpenStatuses]);
 
   // Auto-scroll Refs
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -425,7 +397,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (showSort) setShowSort(false);
-        if (showFilters) setShowFilters(false);
+        if (showFilters) setEditor(null);
         if (showMobileActions) setShowMobileActions(false);
         if (showMobileSort) setShowMobileSort(false);
         if (moveToJob) setMoveToJob(null);
@@ -1268,14 +1240,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   }, [getNextStatus, recordMove]);
   const visibleJobs = useMemo(() => {
-    const result = selectBoardJobs(jobs, {
-      statuses: statusFilter === 'ALL' ? undefined : statusFilter,
-      searchQuery: debouncedSearchQuery,
-      dateAddedFrom,
-      dateAddedTo,
-      lastUpdatedFrom,
-      lastUpdatedTo,
-    });
+    const result = selectBoardJobs(jobs, selection);
 
     // Sorting
     result.sort((a, b) => {
@@ -1305,7 +1270,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
 
     return result;
-  }, [jobs, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
+  }, [jobs, selection, sortField, sortDirection]);
 
   const { statusCounts, jobsByStatus } = useMemo(() => {
     const counts = {} as Record<ApplicationStatus, number>;
@@ -1329,11 +1294,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const pageSize = isMobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
   useEffect(() => {
     setVisibleCounts({});
-  }, [pageSize, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
+  }, [pageSize, selection, sortField, sortDirection]);
 
   useEffect(() => {
     setTablePage(1);
-  }, [statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
+  }, [selection, sortField, sortDirection]);
 
   const totalTablePages = Math.max(1, Math.ceil(visibleJobs.length / TABLE_PAGE_SIZE));
   useEffect(() => {
@@ -1400,113 +1365,28 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     setMobileOpenStatuses([firstWithJobs]);
   }, [columns, statusCounts, visibleJobs.length]);
 
-  // Calculate active filter count
-  const activeFilterCount = useMemo(() => {
-    let count = 0;
-    if (statusFilter !== 'ALL') count++;
-    if (debouncedSearchQuery.trim()) count++;
-    if (dateAddedFrom || dateAddedTo) count++;
-    if (lastUpdatedFrom || lastUpdatedTo) count++;
-    return count;
-  }, [statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo]);
-
-  // Check if any filters are active
+  const activeFilterCount = activeFields(selection).length;
   const hasActiveFilters = activeFilterCount > 0;
-
-  const toggleStatusInFilter = (status: ApplicationStatus) => {
-    if (statusFilter === 'ALL') {
-      setStatusFilter([status]);
-      return;
-    }
-    if (statusFilter.includes(status)) {
-      const next = statusFilter.filter(s => s !== status);
-      setStatusFilter(next.length === 0 ? 'ALL' : next);
-    } else {
-      setStatusFilter([...statusFilter, status]);
-    }
-  };
-
-  // Date preset helpers
-  const setDatePreset = useCallback((preset: 'last7Days' | 'last30Days' | 'thisMonth', field: 'dateAdded' | 'lastUpdated') => {
-    const today = new Date();
-    let fromDate: Date = new Date(today);
-
-    switch (preset) {
-      case 'last7Days':
-        fromDate.setDate(today.getDate() - 7);
-        break;
-      case 'last30Days':
-        fromDate.setDate(today.getDate() - 30);
-        break;
-      case 'thisMonth':
-        fromDate = new Date(today.getFullYear(), today.getMonth(), 1);
-        break;
-    }
-
-    const fromStr = formatLocalDate(fromDate);
-    const toStr = formatLocalDate(today);
-
-    if (field === 'dateAdded') {
-      setDateAddedFrom(fromStr);
-      setDateAddedTo(toStr);
-    } else {
-      setLastUpdatedFrom(fromStr);
-      setLastUpdatedTo(toStr);
-    }
-  }, []);
-
-  const clampDateBound = useCallback((
-    setFrom: React.Dispatch<React.SetStateAction<string>>,
-    setTo: React.Dispatch<React.SetStateAction<string>>,
-    bound: 'from' | 'to',
-    value: string,
-    other: string
-  ) => {
-    if (bound === 'from') {
-      setFrom(value);
-      if (value && other && value > other) setTo(value);
-    } else {
-      setTo(value);
-      if (value && other && value < other) setFrom(value);
-    }
-  }, []);
-
-  const clearDateFilter = useCallback((field: 'dateAdded' | 'lastUpdated') => {
-    if (field === 'dateAdded') {
-      setDateAddedFrom('');
-      setDateAddedTo('');
-    } else {
-      setLastUpdatedFrom('');
-      setLastUpdatedTo('');
-    }
-  }, []);
-
+  const unavailable = Boolean(loading || loadFailed);
+  const noMatches = jobs.length > 0 && visibleJobs.length === 0;
   const resetFilters = () => {
-    setStatusFilter('ALL');
-    setSearchQuery('');
-    setDateAddedFrom('');
-    setDateAddedTo('');
-    setLastUpdatedFrom('');
-    setLastUpdatedTo('');
-    setSortField('dateAdded');
-    setSortDirection('desc');
+    setSelection(emptySelection);
+    setEditor(null);
   };
 
-  const toggleFilters = () => {
-    const nextOpen = !showFilters;
-    setShowFilters(nextOpen);
-    if (nextOpen) {
-      setShowSort(false);
-      setShowMobileActions(false);
-      setShowMobileSort(false);
-    }
-  };
+  const openEditor = useCallback((field: FilterEditor | null) => {
+    setEditor(field);
+    setShowSort(false);
+    setShowMobileActions(false);
+    setShowMobileSort(false);
+  }, []);
+  const toggleFilters = () => openEditor(showFilters ? null : 'menu');
 
   const toggleMobileActions = () => {
     const nextOpen = !showMobileActions;
     setShowMobileActions(nextOpen);
     if (nextOpen) {
-      setShowFilters(false);
+      setEditor(null);
       setShowMobileSort(false);
     }
   };
@@ -1524,26 +1404,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [getScrollOwner]);
-
-  // Remove individual filter chip
-  const removeFilter = useCallback((filterType: string) => {
-    switch (filterType) {
-      case 'status':
-        setStatusFilter('ALL');
-        break;
-      case 'search':
-        setSearchQuery('');
-        break;
-      case 'dateAdded':
-        setDateAddedFrom('');
-        setDateAddedTo('');
-        break;
-      case 'lastUpdated':
-        setLastUpdatedFrom('');
-        setLastUpdatedTo('');
-        break;
-    }
-  }, []);
 
   const sortGroups = [
     {
@@ -1576,178 +1436,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   ];
 
-  const filtersPanelContent = (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-5">
-        {/* Status filters with colored chips */}
-        <div className="flex-1">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-              {t.board.labels.status}
-            </span>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('ALL')}
-              className="min-h-[44px] px-2 -mr-2 text-xs text-primary dark:text-blue-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-lg sm:min-h-0 sm:py-1"
-            >
-              {t.board.filters.allStatuses}
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {columns.map(status => {
-              const isSelected = statusFilter === 'ALL' || statusFilter.includes(status);
-              return (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={() => toggleStatusInFilter(status)}
-                  aria-pressed={isSelected}
-                  className={`min-h-[44px] px-3 py-2 text-xs rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:px-2.5 sm:py-1 ${isSelected
-                    ? APPLICATION_STATUS_THEME[status].pill
-                    : 'bg-gray-50 dark:bg-slate-900/50 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-800 hover:text-gray-600 dark:hover:text-gray-300'
-                    }`}
-                >
-                  {t.board.status[status]}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-      {/* Date filters with presets */}
-        {/* Date Added */}
-        <div className="flex-1">
-          <div className="flex items-center gap-2 mb-2">
-            <Calendar className="w-3.5 h-3.5 text-gray-400" />
-            <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-              {t.board.labels.dateAdded}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 mb-2">
-            <input
-              type="date"
-              value={dateAddedFrom}
-              max={dateAddedTo || undefined}
-              aria-label={`${t.board.labels.dateAdded} ${t.board.filters.from}`}
-              onChange={(e) => clampDateBound(setDateAddedFrom, setDateAddedTo, 'from', e.target.value, dateAddedTo)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
-            />
-            <span className="text-gray-400 text-xs">→</span>
-            <input
-              type="date"
-              value={dateAddedTo}
-              min={dateAddedFrom || undefined}
-              aria-label={`${t.board.labels.dateAdded} ${t.board.filters.to}`}
-              onChange={(e) => clampDateBound(setDateAddedFrom, setDateAddedTo, 'to', e.target.value, dateAddedFrom)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
-            />
-            {(dateAddedFrom || dateAddedTo) && (
-              <button
-                type="button"
-                onClick={() => clearDateFilter('dateAdded')}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-lg sm:min-w-0 sm:min-h-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setDatePreset('last7Days', 'dateAdded')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.last7Days}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDatePreset('last30Days', 'dateAdded')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.last30Days}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDatePreset('thisMonth', 'dateAdded')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.thisMonth}
-            </button>
-          </div>
-        </div>
-
-        {/* Last Updated */}
-        <div className="flex-1">
-          <div className="flex items-center gap-2 mb-2">
-            <Calendar className="w-3.5 h-3.5 text-gray-400" />
-            <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-              {t.board.labels.lastUpdated}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 mb-2">
-            <input
-              type="date"
-              value={lastUpdatedFrom}
-              max={lastUpdatedTo || undefined}
-              aria-label={`${t.board.labels.lastUpdated} ${t.board.filters.from}`}
-              onChange={(e) => clampDateBound(setLastUpdatedFrom, setLastUpdatedTo, 'from', e.target.value, lastUpdatedTo)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
-            />
-            <span className="text-gray-400 text-xs">→</span>
-            <input
-              type="date"
-              value={lastUpdatedTo}
-              min={lastUpdatedFrom || undefined}
-              aria-label={`${t.board.labels.lastUpdated} ${t.board.filters.to}`}
-              onChange={(e) => clampDateBound(setLastUpdatedFrom, setLastUpdatedTo, 'to', e.target.value, lastUpdatedFrom)}
-              className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary/50 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
-            />
-            {(lastUpdatedFrom || lastUpdatedTo) && (
-              <button
-                type="button"
-                onClick={() => clearDateFilter('lastUpdated')}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-lg sm:min-w-0 sm:min-h-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setDatePreset('last7Days', 'lastUpdated')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.last7Days}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDatePreset('last30Days', 'lastUpdated')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.last30Days}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDatePreset('thisMonth', 'lastUpdated')}
-              className="flex-1 min-h-[44px] px-2 py-2 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:flex-none sm:py-1"
-            >
-              {t.board.filters.thisMonth}
-            </button>
-          </div>
-        </div>
-
-      <div className="flex justify-end col-span-1 md:col-span-2 lg:col-span-3 pt-2 border-t border-gray-100 dark:border-slate-700">
-        <button
-          type="button"
-          onClick={resetFilters}
-          className="text-xs text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:underline"
-        >
-          {t.board.filters.reset}
-        </button>
-      </div>
-    </div>
-  );
-
   const searchField = (
     <div className="relative w-full sm:w-44 2xl:w-56">
       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
@@ -1773,7 +1461,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   );
 
   return (
-    <div className="gap-5 sm:gap-6 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
+    <div className="gap-3 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
 
       {/* Ghost Element for both Mouse (via state if needed, but using browser default for now) and Touch Drag */}
       {isTouchDragging && touchPos && draggedItemId && (
@@ -2106,7 +1794,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
               type="button"
               onClick={() => {
                 setShowSort(!showSort);
-                if (!showSort) setShowFilters(false);
+                if (!showSort) setEditor(null);
               }}
               className={`min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium shadow-sm border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:w-auto sm:justify-start sm:py-2 ${showSort
                 ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
@@ -2188,74 +1876,25 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         clearFilters={resetFilters}
       />
 
+      <BoardFilters language={language} jobs={jobs} unavailable={unavailable}
+        mobile={isMobile} value={selection} onChange={setSelection} editor={editor} open={openEditor} />
 
-      {/* Active Filter Chips */}
-      {hasActiveFilters && !showFilters && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="text-xs text-gray-500 dark:text-gray-400">
-            {t.board.filters.activeFilters}
-          </span>
-          {statusFilter !== 'ALL' && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
-              {t.board.labels.status}: {statusFilter.map(s => t.board.status[s]).join(', ')}
-              <button
-                type="button"
-                onClick={() => removeFilter('status')}
-                aria-label={`${t.board.filters.removeFilter}: ${t.board.labels.status}`}
-                className="min-w-7 min-h-7 inline-flex items-center justify-center hover:text-primary dark:hover:text-white rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
+      {!loading && (roundsFailed || (loadFailed && jobs.length > 0)) && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
+          {roundsFailed ? t.board.roundsUnavailable : t.board.errorLoad}
+          {onRefetchJobs && (
+            <button type="button" className="rounded-lg px-3 py-2 underline focus:ring-2 focus:ring-primary/50"
+              onClick={() => { void onRefetchJobs(); }}>
+              {t.board.retry}
+            </button>
           )}
-          {debouncedSearchQuery.trim() && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
-              {t.board.filters.search}: "{debouncedSearchQuery}"
-              <button type="button" onClick={() => removeFilter('search')} aria-label={`${t.board.filters.search} ${t.board.filters.searchClear}`} className="hover:text-primary dark:hover:text-white">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {(dateAddedFrom || dateAddedTo) && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
-              {t.board.labels.dateAdded}: {dateAddedFrom ? (formatLocalizedDateOnly(dateAddedFrom, language) || dateAddedFrom) : '...'} - {dateAddedTo ? (formatLocalizedDateOnly(dateAddedTo, language) || dateAddedTo) : '...'}
-              <button
-                type="button"
-                onClick={() => removeFilter('dateAdded')}
-                aria-label={`${t.board.filters.removeFilter}: ${t.board.labels.dateAdded}`}
-                className="min-w-7 min-h-7 inline-flex items-center justify-center hover:text-primary dark:hover:text-white rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {(lastUpdatedFrom || lastUpdatedTo) && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border border-primary/30 dark:border-primary/30">
-              {t.board.labels.lastUpdated}: {lastUpdatedFrom ? (formatLocalizedDateOnly(lastUpdatedFrom, language) || lastUpdatedFrom) : '...'} - {lastUpdatedTo ? (formatLocalizedDateOnly(lastUpdatedTo, language) || lastUpdatedTo) : '...'}
-              <button
-                type="button"
-                onClick={() => removeFilter('lastUpdated')}
-                aria-label={`${t.board.filters.removeFilter}: ${t.board.labels.lastUpdated}`}
-                className="min-w-7 min-h-7 inline-flex items-center justify-center hover:text-primary dark:hover:text-white rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="text-xs text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:underline"
-          >
-            {t.board.filters.reset}
-          </button>
         </div>
       )}
 
       {/* Results count & view switch */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-400 shrink-0">
-        <span>
-          {t.board.filters.showing} <span className="font-semibold text-gray-700 dark:text-gray-200">{visibleJobs.length}</span> {t.board.filters.of} <span className="font-semibold text-gray-700 dark:text-gray-200">{jobs.length}</span> {t.board.filters.applications}
+        <span role="status" aria-live="polite" aria-atomic="true">
+          {t.board.filters.showing} <span className="font-semibold text-gray-700 dark:text-gray-200">{unavailable ? '–' : visibleJobs.length}</span> {t.board.filters.of} <span className="font-semibold text-gray-700 dark:text-gray-200">{unavailable ? '–' : jobs.length}</span> {t.board.filters.applications}
         </span>
         <div className="flex flex-wrap items-center gap-3">
           {viewMode === 'board' && hasEmptyColumns && (
@@ -2369,52 +2008,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
       {/* Mobile stage navigation is provided by the accordion headers below. */}
 
-      {/* Mobile Filters Sheet */}
-      {showFilters && isMobile && (
-        <div
-          className="!mt-0 fixed inset-0 z-50 bg-black/30 dark:bg-black/50 backdrop-blur-sm sm:hidden"
-          onClick={() => setShowFilters(false)}
-        >
-          <div
-            ref={filterSheetRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="filter-sheet-title"
-            className="absolute inset-x-0 bottom-0 bg-white dark:bg-slate-800 rounded-t-xl border-t border-gray-200 dark:border-slate-700 p-4 max-h-[85vh] overflow-y-auto shadow-xl"
-            style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <h3 id="filter-sheet-title" className="text-sm font-semibold text-gray-700 dark:text-gray-200">
-                {t.board.filters.status}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowFilters(false)}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-                aria-label={t.board.close}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {filtersPanelContent}
-          </div>
-        </div>
-      )}
-
-      {/* Filters bar (desktop) */}
-      {showFilters && !isMobile && (
-        <div
-          id="desktop-filters-panel"
-          data-testid="desktop-filters-panel"
-          className="hidden sm:flex rounded-xl border flex-col overflow-hidden p-4 bg-white dark:bg-slate-800 border-gray-100 dark:border-slate-700 shadow-sm shrink-0"
-        >
-          {filtersPanelContent}
-        </div>
-      )}
-
       {/* Empty state when filters return no results */}
-      {!loading && !(loadFailed && jobs.length === 0) && visibleJobs.length === 0 && hasActiveFilters && (
+      {!loading && noMatches && (
         <div className="flex-1 flex flex-col items-center justify-center py-16 px-4">
           <div className="bg-gray-50 dark:bg-slate-800/50 rounded-2xl p-8 text-center max-w-md">
             <SearchX className="w-16 h-16 text-gray-300 dark:text-gray-600 mx-auto mb-4" />
@@ -2465,7 +2060,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           </div>
         </div>
       ) : viewMode === 'table' ? (
-        !(visibleJobs.length === 0 && hasActiveFilters) && (
+        !noMatches && (
           <JobTableView
             jobs={visibleJobs}
             totalJobsCount={jobs.length}
@@ -2487,8 +2082,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           />
         )
       ) : (
+      <>
+      {!jobs.length && <p data-testid="job-board-empty" className="text-center text-gray-600 dark:text-gray-300">{t.board.table.emptyTitle}</p>}
       <div
-        className={`relative flex-1 min-h-0 sm:min-h-64 flex flex-col ${visibleJobs.length === 0 && hasActiveFilters ? 'hidden' : ''}`}
+        className={`relative flex-1 min-h-0 sm:min-h-64 flex flex-col ${noMatches ? 'hidden' : ''}`}
       >
         <div
           data-testid="job-board"
@@ -2642,6 +2239,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           aria-hidden="true"
         />
       </div>
+      </>
       )}
       {/* Floating Action Button */}
       <button

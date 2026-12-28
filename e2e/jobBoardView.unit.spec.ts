@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { BoardSelection, selectBoardJobs } from '../src/lib/jobBoardSelection';
+import { BoardSelection, emptySelection, quickFilters, selectBoardJobs, toggleStatus } from '../src/lib/jobBoardSelection';
 import { ApplicationStatus, JobApplication } from '../src/types';
 import {
   formatLastUpdatedDate,
@@ -225,4 +225,18 @@ test.describe('Existing board selection (#149)', () => {
     });
     expect(result.map(job => job.id)).toEqual(['start', 'end']);
   });
+});
+
+test('status exclusions reject every listed value and leave the Active preset intact', () => {
+  const jobs = Object.values(ApplicationStatus).map(status => makeJob({ id: status, status }));
+  const active = { ...emptySelection, statuses: quickFilters.active };
+  const withoutOffers = toggleStatus(active, ApplicationStatus.OFFER, false);
+  expect(selectBoardJobs(jobs, withoutOffers)).toHaveLength(3);
+  expect(selectBoardJobs(jobs, active).map(job => job.status)).toEqual([
+    ApplicationStatus.TO_APPLY, ApplicationStatus.APPLIED, ApplicationStatus.INTERVIEW, ApplicationStatus.OFFER,
+  ]);
+  const excluded = toggleStatus(toggleStatus(emptySelection, ApplicationStatus.RESEARCH, true), ApplicationStatus.REJECTED, true);
+  expect(selectBoardJobs(jobs, excluded)).toEqual(selectBoardJobs(jobs, active));
+  const all = jobs.reduce((criteria, job) => toggleStatus(criteria, job.status, false), emptySelection);
+  expect(all.statuses).toBeUndefined();
 });

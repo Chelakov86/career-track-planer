@@ -48,7 +48,7 @@ async function openBoard(page: Page, sortField: SortField, sortDirection: SortDi
     };
     await page.addInitScript(({ session, sortField, sortDirection }) => {
         localStorage.setItem('sb-ordering-auth-token', JSON.stringify(session));
-        sessionStorage.setItem('careertrack.boardState', JSON.stringify({
+        sessionStorage.setItem('careertrack.boardState.' + session.user.id, JSON.stringify({
             sortField,
             sortDirection,
             mobileOpenStatuses: ['RESEARCH'],
