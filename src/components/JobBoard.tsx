@@ -27,6 +27,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, formatLocalizedDateOnly, getLastUpdatedTimestamp } from '../lib/date';
+import { selectBoardJobs } from '../lib/jobBoardSelection';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { isConfirmedDomainProvenance } from '../lib/companyDomain';
@@ -1267,41 +1268,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   }, [getNextStatus, recordMove]);
   const visibleJobs = useMemo(() => {
-    let result = [...jobs];
-
-    // Status filter
-    if (statusFilter !== 'ALL') {
-      result = result.filter(j => statusFilter.includes(j.status));
-    }
-
-    // Text search (company, position, notes, location) - using debounced value
-    const q = debouncedSearchQuery.trim().toLowerCase();
-    if (q) {
-      result = result.filter(j => {
-        return (
-          j.company.toLowerCase().includes(q) ||
-          j.position.toLowerCase().includes(q) ||
-          (j.location && j.location.toLowerCase().includes(q)) ||
-          (j.notes && j.notes.toLowerCase().includes(q))
-        );
-      });
-    }
-
-    // Date range filters (dateAdded)
-    if (dateAddedFrom) {
-      result = result.filter(j => j.dateAdded >= dateAddedFrom);
-    }
-    if (dateAddedTo) {
-      result = result.filter(j => j.dateAdded <= dateAddedTo);
-    }
-
-    // Date range filters (lastUpdated)
-    if (lastUpdatedFrom) {
-      result = result.filter(j => j.lastUpdated >= lastUpdatedFrom);
-    }
-    if (lastUpdatedTo) {
-      result = result.filter(j => j.lastUpdated <= lastUpdatedTo);
-    }
+    const result = selectBoardJobs(jobs, {
+      statuses: statusFilter === 'ALL' ? undefined : statusFilter,
+      searchQuery: debouncedSearchQuery,
+      dateAddedFrom,
+      dateAddedTo,
+      lastUpdatedFrom,
+      lastUpdatedTo,
+    });
 
     // Sorting
     result.sort((a, b) => {
@@ -1331,7 +1305,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     });
 
     return result;
-  }, [jobs, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection, columns]);
+  }, [jobs, statusFilter, debouncedSearchQuery, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, sortField, sortDirection]);
 
   const { statusCounts, jobsByStatus } = useMemo(() => {
     const counts = {} as Record<ApplicationStatus, number>;
