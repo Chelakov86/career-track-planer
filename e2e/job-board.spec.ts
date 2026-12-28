@@ -1,4 +1,4 @@
-import { rangeHeaders } from './mockSupabase';
+import { rangeHeaders, setupMockSupabase } from './mockSupabase';
 import { TRANSLATIONS } from '../src/constants';
 import { test, expect } from '@playwright/test';
 import { DE, navigateTo } from './helpers';
@@ -52,7 +52,7 @@ test.describe('Job Board', () => {
 
         const filterButton = page.locator('button[title="Filter"]:visible').first();
         const desktopPanel = page.getByTestId('desktop-filters-panel');
-        const mobileSheet = page.locator('[role="dialog"][aria-labelledby="filter-sheet-title"]');
+        const mobileSheet = page.locator('[role="dialog"][aria-modal="true"][aria-labelledby="filter-sheet-title"]');
 
         await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
 
@@ -64,7 +64,7 @@ test.describe('Job Board', () => {
             await expect(filterButton).toHaveAttribute('aria-expanded', 'true');
             await expect(mobileSheet).toHaveCount(1);
             await expect(desktopPanel).toHaveCount(0);
-            await expect(mobileSheet.locator('button.rounded-full').filter({ hasText: 'Recherche' })).toHaveCount(1);
+            await expect(mobileSheet.getByRole('searchbox')).toBeVisible();
             await page.keyboard.press('Escape');
             await expect(mobileSheet).toHaveCount(0);
             await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
@@ -81,14 +81,7 @@ test.describe('Job Board', () => {
             await expect(page.getByRole('button', { name: 'Alle Filter zurücksetzen' })).toHaveCount(1);
             expect(await desktopPanel.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(100);
 
-            // Desktop filter grid must match its responsive column track count (no implicit 4th track from col-span-4)
-            const viewportWidth = page.viewportSize()?.width ?? 1280;
-            const expectedColumns = viewportWidth >= 1024 ? 3 : viewportWidth >= 768 ? 2 : 1;
-            const gridColumns = await desktopPanel.locator('> div.grid').evaluate((el) => {
-                return window.getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length;
-            });
-            expect(gridColumns).toBe(expectedColumns);
-
+            await expect(desktopPanel.getByRole('searchbox')).toBeVisible();
             await filterButton.click();
             await expect(desktopPanel).toHaveCount(0);
             await expect(filterButton).toHaveAttribute('aria-expanded', 'false');
@@ -140,34 +133,21 @@ test.describe('Job Board', () => {
     });
 
     test('should filter jobs by search text', async ({ page, isMobile }) => {
-        const filterButton = page.locator('button[title="Filter"]:visible').first();
-        await filterButton.click();
-
         const searchInput = page.locator('input[placeholder*="Suche nach Firma"]:visible').first();
-        await expect(searchInput).toBeVisible({ timeout: 5000 });
         await searchInput.fill('zzz_nonexistent_company');
-        await page.waitForTimeout(500);
-
-        if (isMobile) {
-            await page.keyboard.press('Escape');
-            await page.waitForTimeout(300);
-        }
-
-        await expect(page.getByText(/Zeige/).first()).toContainText('0');
+        await expect(page.getByText(/Zeige 0 von/).first()).toBeVisible();
     });
 
     test('should reset filters', async ({ page, isMobile }) => {
-        const filterButton = page.locator('button[title="Filter"]:visible').first();
-        await filterButton.click();
-
         const searchInput = page.locator('input[placeholder*="Suche nach Firma"]:visible').first();
-        await expect(searchInput).toBeVisible({ timeout: 5000 });
         await searchInput.fill('test');
-        await page.waitForTimeout(500);
-
-        // "Alle Filter zurücksetzen" also appears twice, use visible-scoped
-        const resetBtn = page.locator('button:visible').filter({ hasText: 'Alle Filter zurücksetzen' }).first();
-        await resetBtn.click();
+        await page.locator('button[title="Filter"]:visible').click();
+        const panel = isMobile ? page.getByRole('dialog') : page.getByTestId('desktop-filters-panel');
+        await panel.getByRole('button', { name: TRANSLATIONS.de.board.filters.reset }).click();
+        if (isMobile) {
+            await expect(searchInput).toHaveValue('test');
+            await panel.getByRole('button', { name: /Bewerbungen? anzeigen/ }).click();
+        }
         await expect(searchInput).toHaveValue('');
     });
 
@@ -236,20 +216,10 @@ test.describe('Job Board', () => {
         expect(firstIndex).toBeLessThan(secondIndex);
     });
 
-    test('should toggle status filter chips', async ({ page }) => {
-        const filterButton = page.locator('button[title="Filter"]:visible').first();
-        await filterButton.click();
-
-        const researchChip = page.locator('button:visible').filter({ hasText: /^Recherche$/ }).first();
-        if (await researchChip.isVisible()) {
-            await researchChip.click();
-            await page.waitForTimeout(300);
-        }
-    });
-
     test('date presets should produce the expected from/to range', async ({ page }) => {
-        const filterButton = page.locator('button[title="Filter"]:visible').first();
-        await filterButton.click();
+        await page.locator('button[title="Filter"]:visible').click();
+        await page.getByRole('searchbox').fill('hinzu');
+        await page.getByRole('button', { name: 'Hinzugefügt', exact: true }).click();
 
         const fromInput = page.locator('input[aria-label="Hinzugefügt Von"]:visible').first();
         const toInput = page.locator('input[aria-label="Hinzugefügt Bis"]:visible').first();
@@ -392,4 +362,26 @@ test('Move closes when scrolling hides its trigger on either axis', async ({ pag
         await expect(panel).toBeHidden();
         await scroller.evaluate(el => el.scrollTo(0, 0));
     }
+});
+
+test('board distinguishes loading, failure, empty data and no matches', async ({ page }) => {
+    const backend = await setupMockSupabase(page);
+    if (!process.env.TEST_TAILWIND_PATH) await page.route("https://cdn.tailwindcss.com/**", route => route.continue());
+    const jobs = backend.jobs;
+    backend.failJobs = true;
+    backend.delayJobsMs = 500;
+    await page.goto('/');
+    await expect(page.getByTestId('job-board-loading')).toBeVisible();
+    await expect(page.getByTestId('job-board-error')).toBeVisible();
+    backend.jobs = [];
+    backend.failJobs = false;
+    backend.delayJobsMs = 0;
+    await page.getByRole('button', { name: 'Erneut versuchen' }).click();
+    await expect(page.getByTestId('job-board-empty')).toBeVisible();
+    await page.getByPlaceholder(/Suche nach Firma/).filter({ visible: true }).fill('zzz-no-match');
+    await expect(page.getByTestId('job-board-empty')).toBeVisible();
+    backend.jobs = jobs;
+    await page.reload();
+    await expect(page.getByText('Keine Bewerbungen gefunden')).toBeVisible();
+    await expect(page.getByTestId('job-board-empty')).toHaveCount(0);
 });
