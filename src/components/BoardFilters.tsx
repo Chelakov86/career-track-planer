@@ -24,9 +24,9 @@ interface Props {
 const fields: Field[] = ['status', 'dateAdded', 'lastUpdated', 'search'];
 const shortcuts: Quick[] = ['toApply', 'offers', 'rejected'];
 const tabs: Quick[] = ['all', 'active'];
-const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-primary';
+const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:ring-2 focus:ring-primary/50';
 const selected = 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300';
-const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-900 dark:border-slate-600 focus:ring-2 focus:ring-primary';
+const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-900 dark:border-slate-600 focus:ring-2 focus:ring-primary/50';
 
 function clearField(value: BoardSelection, field: Field): BoardSelection {
   switch (field) {
@@ -106,7 +106,7 @@ export function BoardFilters(props: Props) {
     </div>
     {active.length > 0 && <div className="flex flex-wrap gap-2 items-center pt-2" data-testid="filter-chips">
       {active.slice(0, expanded ? undefined : 2).map(field => (
-        <div key={field} className={`inline-flex max-w-full items-center rounded-lg border border-blue-200 dark:border-blue-900 ${selected}`}>
+        <div key={field} className={`inline-flex max-w-full items-center rounded-lg border border-primary/30 bg-primary/10 text-primary dark:bg-primary/20 dark:text-blue-400`}>
           <button type="button" className={`${button} min-w-0 !pr-0`} aria-expanded={editor === field}
             onClick={() => open(field)}>
             <span className="truncate max-w-[14rem]">{names[field]} · {describe(field)}</span>
@@ -141,7 +141,6 @@ const Editor: React.FC<Props & {
   const [query, setQuery] = useState('');
   const [exclude, setExclude] = useState(Boolean(current.excludeStatuses));
   const panel = useRef<HTMLDivElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
   // Keep the original opener even when Strict Mode replays the focus effects.
   const [trigger] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => () => {
@@ -149,8 +148,8 @@ const Editor: React.FC<Props & {
       (trigger?.isConnected ? trigger : fallback.current)?.focus();
     }
   }, [fallback, trigger]);
-  useFocusTrap(panel, mobile, heading);
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [field]);
+  useFocusTrap(panel, mobile);
+  useEffect(() => { panel.current?.querySelector('button')?.focus({ preventScroll: true }); }, [field]);
   const count = mobile ? selectBoardJobs(jobs, current).length : 0;
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
   const quick = shortcuts.filter(key => matches(quickNames[key]));
@@ -166,7 +165,7 @@ const Editor: React.FC<Props & {
       : 'absolute right-0 top-full z-30 mt-1 w-96 max-h-[55vh]'}`}>
     <div className="flex items-center gap-2">
       {field !== 'menu' && <button type="button" className={button} onClick={() => { setQuery(''); setField('menu'); }}>← {f.status}</button>}
-      <h3 ref={heading} tabIndex={-1} id="filter-sheet-title" className="font-semibold focus:outline-none">{field === 'menu' ? f.status : names[field]}</h3>
+      <h3 id="filter-sheet-title" className="font-semibold">{field === 'menu' ? f.status : names[field]}</h3>
       <button type="button" aria-label={board.close} className={`${button} ml-auto`} onClick={() => open(null)}><X size={18} /></button>
     </div>
     <div className="overflow-y-auto overscroll-contain space-y-3 p-1">
@@ -227,7 +226,7 @@ const Editor: React.FC<Props & {
     }}>{f.reset}</button>
     {mobile && <div className="flex gap-2">
       <button type="button" className={button} onClick={() => open(null)}>{board.cancel}</button>
-      <button type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700`}
+      <button type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700 disabled:opacity-50`}
         onClick={() => { onChange(draft); open(null); }}>
         <span aria-live="polite">{unavailable ? '–' : count === 1 ? f.applyOne : f.apply.replace('{count}', String(count))}</span>
       </button>

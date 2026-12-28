@@ -195,7 +195,8 @@ const AppContent: React.FC = () => {
                 onJobDeleted={removeAssociationForJob}
                 language={language}
                 loading={loading}
-                loadFailed={loadFailed}
+                loadFailed={jobsSnapshotFailed}
+                roundsFailed={loadFailed && !jobsSnapshotFailed}
               />
             }
           />

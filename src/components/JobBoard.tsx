@@ -97,6 +97,7 @@ interface JobBoardProps {
   language: Language;
   loading?: boolean;
   loadFailed?: boolean;
+  roundsFailed?: boolean;
 }
 
 export const JobBoard: React.FC<JobBoardProps> = ({
@@ -124,6 +125,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   language,
   loading,
   loadFailed = false,
+  roundsFailed = false,
 }) => {
   const [restoredBoardState] = useState(() => readBoardState(userId));
   const hasRestoredMobileOpen = useRef((restoredBoardState.mobileOpenStatuses?.length ?? 0) > 0);
@@ -1876,6 +1878,18 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
       <BoardFilters language={language} jobs={jobs} unavailable={unavailable}
         mobile={isMobile} value={selection} onChange={setSelection} editor={editor} open={openEditor} />
+
+      {!loading && (roundsFailed || (loadFailed && jobs.length > 0)) && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
+          {roundsFailed ? t.board.roundsUnavailable : t.board.errorLoad}
+          {onRefetchJobs && (
+            <button type="button" className="rounded-lg px-3 py-2 underline focus:ring-2 focus:ring-primary/50"
+              onClick={() => { void onRefetchJobs(); }}>
+              {t.board.retry}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Results count & view switch */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-400 shrink-0">

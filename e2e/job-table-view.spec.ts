@@ -593,3 +593,29 @@ test('mobile dismissal always discards the status preview and restores focus', a
     await expect(page.getByTestId('filter-chips')).toHaveCount(0);
   }
 });
+
+test('status filters remain available when only interview rounds fail', async ({ page, isMobile }) => {
+  const backend = await mockBoardBackend(page, buildLargeDataset(6));
+  backend.failRounds = true;
+  await navigateTo(page, '/');
+  const alert = page.getByRole('alert').filter({ hasText: TRANSLATIONS.de.board.roundsUnavailable });
+  await expect(alert).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Aktiv 4' })).toBeVisible();
+  await page.locator('button[title="Filter"]:visible').click();
+  const panel = page.getByRole('dialog');
+  if (isMobile) {
+    await expect(panel.getByRole('button', { name: TRANSLATIONS.de.board.close })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(panel.getByRole('button', { name: '6 Bewerbungen anzeigen' })).toBeFocused();
+  }
+  await panel.getByRole('button', { name: 'Status', exact: true }).click();
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '1 Bewerbung anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
+  backend.failRounds = false;
+  await alert.getByRole('button', { name: TRANSLATIONS.de.board.retry }).click();
+  await expect.poll(() => backend.getCounts.interview_rounds).toBeGreaterThan(1);
+  await expect(alert).toBeHidden();
+  await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
+});
