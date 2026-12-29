@@ -17,7 +17,7 @@ import {
 } from '../types';
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
-import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, Search, X, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
+import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, X, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
 import { JobCard } from './JobCard';
 import { JobModal, JobModalSaveResult } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
@@ -27,7 +27,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
-import { BoardFilters, activeFields, FilterEditor } from './BoardFilters';
+import { BoardSearch, BoardFilters, activeFields, FilterEditor } from './BoardFilters';
 import { BoardSelection, emptySelection, selectBoardJobs } from '../lib/jobBoardSelection';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
@@ -132,8 +132,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   // Filters & sorting
   const [selection, setSelection] = useState(restoredBoardState.selection ?? emptySelection);
-  const { searchQuery } = selection;
-  const setSearchQuery = (text: string) => setSelection(prev => ({ ...prev, searchQuery: text }));
+
   const [sortField, setSortField] = useState<'dateAdded' | 'lastUpdated' | 'company' | 'position'>(restoredBoardState.sortField ?? 'dateAdded');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(restoredBoardState.sortDirection ?? 'desc');
   const [jobToDelete, setJobToDelete] = useState<JobApplication | null>(null);
@@ -1436,29 +1435,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   ];
 
-  const searchField = (
-    <div className="relative w-full sm:w-44 2xl:w-56">
-      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-      <input
-        type="text"
-        value={searchQuery}
-        onChange={(e) => setSearchQuery(e.target.value)}
-        placeholder={t.board.filters.searchPlaceholder}
-        className="w-full pl-10 pr-12 py-3 text-base rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-800 focus:border-transparent sm:py-2 sm:pl-9 sm:pr-8 sm:text-sm"
-        aria-label={t.board.filters.search}
-      />
-      {searchQuery && (
-        <button
-          type="button"
-          onClick={() => setSearchQuery('')}
-          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-w-8 sm:min-h-8"
-          aria-label={t.board.filters.searchClear}
-        >
-          <X className="w-4 h-4" />
-        </button>
-      )}
-    </div>
-  );
+  const searchField = <BoardSearch language={language} jobs={jobs} unavailable={unavailable}
+    value={selection} onChange={setSelection} />;
 
   return (
     <div className="gap-3 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">

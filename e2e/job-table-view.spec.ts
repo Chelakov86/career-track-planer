@@ -290,11 +290,12 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     const row2 = rows.filter({ hasText: 'Company 002' }).first();
     await expect(row2).toContainText('—');
 
-    // Filter by search -> resets to page 1 and matches across views (Company 002..009 = 8 jobs)
+    // Filter by search -> resets to page 1 and matches across views (Company 002..009 and 100 both contain the term 00)
     const searchInput = page.locator('input[placeholder*="Suche nach Firma"]:visible').first();
     await searchInput.fill('Company 00');
-    await expect(page.getByText(/Zeige 8 von 120 Bewerbungen/)).toBeVisible();
-    await expect(rows).toHaveCount(8);
+    await expect(page.getByText(/Zeige 9 von 120 Bewerbungen/)).toBeVisible();
+    await expect(rows).toHaveCount(9);
+    await expect(rows.filter({ hasText: 'Company 100' })).toHaveCount(1);
     await expect(page.getByTestId('table-pagination')).toHaveCount(0);
 
     await page.locator('button[title="Filter"]:visible').click();
@@ -305,9 +306,9 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(rows.first()).toContainText('Alpha Supercalifragilistic');
     await searchInput.fill('Company 00');
 
-    // Switch back to Board -> keeps search & sort state and shows exact same 8 matching results
+    // Switch back to Board -> keeps search & sort state and shows exact same 9 matching results
     await page.getByTestId('view-toggle-board').click();
-    await expect(page.getByText(/Zeige 8 von 120 Bewerbungen/)).toBeVisible();
+    await expect(page.getByText(/Zeige 9 von 120 Bewerbungen/)).toBeVisible();
     await expect(searchInput).toHaveValue('Company 00');
     await expect(page.getByTestId('job-board')).toBeVisible();
 
@@ -519,6 +520,14 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(page.getByRole('dialog').getByRole('button', { name: 'Is not' })).toBeVisible();
     await page.keyboard.press('Escape');
 
+    const search = page.getByRole('combobox', { name: 'Search' });
+    await search.fill('Muenchen');
+    const location = page.getByRole('option', { name: /Location/ });
+    if (isMobile) await location.tap();
+    else await location.click();
+    await expect(search).toHaveValue('');
+    await expect(page.getByTestId('filter-chips')).toContainText('Location · Contains · Muenchen');
+
     // Verify table/list still renders cleanly with no horizontal overflow in dark mode
     const darkOverflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
@@ -618,4 +627,52 @@ test('status filters remain available when only interview rounds fail', async ({
   await expect.poll(() => backend.getCounts.interview_rounds).toBeGreaterThan(1);
   await expect(alert).toBeHidden();
   await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
+});
+
+test('rapid local search converts a scoped suggestion into one editable field rule (#151)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(4);
+  Object.assign(data.jobs[0], { company: 'Siemens', position: 'Sales Manager', status: 'APPLIED' });
+  Object.assign(data.jobs[1], { notes: 'Berlin', status: 'APPLIED' });
+  Object.assign(data.jobs[2], { location: 'Hamburg' });
+  Object.assign(data.jobs[3], { location: 'Berlin' });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: 'Status', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '3 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  const search = page.getByRole('combobox', { name: 'Suche' });
+  const calls: string[] = [];
+  page.on('request', request => { if (request.url().includes('/rest/v1/')) calls.push(request.url()); });
+  await search.pressSequentially('Siemens Manager');
+  const rows = page.getByTestId(isMobile ? 'job-list-row' : 'job-table-row');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Siemens');
+  await search.fill('Muenchen');
+  await search.fill('Berlin');
+  await expect(page.getByRole('option', { name: 'Alle Felder 2' })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'Standort 1' })).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('Berlin');
+  await search.press('ArrowUp');
+  await search.press('ArrowUp');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Standort');
+  await search.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Siemens');
+  expect(calls).toEqual([]);
+  const chip = page.getByRole('button', { name: /Standort · Enthält · Berlin/ });
+  await chip.click();
+  await panel.getByRole('combobox', { name: 'Vergleich' }).selectOption('include');
+  await panel.getByRole('button', { name: 'Hamburg', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '1 Bewerbung anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Company 003');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Hamburg', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });

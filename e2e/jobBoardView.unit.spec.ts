@@ -197,13 +197,38 @@ test.describe('Existing board selection (#149)', () => {
     expect(result).toEqual(jobs);
   });
 
-  test('matches a single trimmed substring in company, position, location or notes', () => {
+  test('matches every query term in company, position, location or notes', () => {
     const jobs = ['company', 'position', 'location', 'notes', 'salary'].map(field =>
       makeJob({ id: field, location: undefined, [field]: 'A Remote Team in Berlin' })
     );
     const result = selectBoardJobs(jobs, { ...criteria, searchQuery: '  remote TEAM  ' });
     expect(result.map(job => job.id)).toEqual(['company', 'position', 'location', 'notes']);
-    expect(selectBoardJobs([makeJob()], { ...criteria, searchQuery: 'Acme Berlin' })).toEqual([]);
+    expect(selectBoardJobs([makeJob()], { ...criteria, searchQuery: 'Acme Berlin' })).toHaveLength(1);
+  });
+
+  test('searches German spellings across fields without approximate matches (#151)', () => {
+    const job = makeJob({ company: 'Siemens', position: 'Sales Manager', location: 'München', notes: 'Straße' });
+    for (const searchQuery of ['Siemens Manager', 'MUNCHEN', 'muenchen', 'strasse', 'siemens   Manager münchen STRASSE']) {
+      expect(selectBoardJobs([job], { ...criteria, searchQuery })).toEqual([job]);
+    }
+    for (const searchQuery of ['Siemans', 'Siemens Missing', 'Munchne']) {
+      expect(selectBoardJobs([job], { ...criteria, searchQuery })).toEqual([]);
+    }
+  });
+
+  test('combines multiple locations with status and excludes empty values by default (#151)', () => {
+    const jobs = ['Berlin', 'Hamburg', 'Berlin (Hybrid)', 'Köln', '  ', undefined].map(location =>
+      makeJob({ location, status: ApplicationStatus.APPLIED }));
+    jobs.push(makeJob({ location: 'Berlin' }));
+    const filter = (operator: 'include' | 'exclude' | 'contains' | 'notContains', includeEmpty = false) =>
+      selectBoardJobs(jobs, { ...criteria, statuses: [ApplicationStatus.APPLIED],
+        textRules: { location: { operator, values: ['Berlin', 'Hamburg'], includeEmpty } },
+      }).map(job => job.location);
+    expect(filter('include')).toEqual(['Berlin', 'Hamburg']);
+    expect(filter('contains')).toEqual(['Berlin', 'Hamburg', 'Berlin (Hybrid)']);
+    expect(filter('exclude')).toEqual(['Berlin (Hybrid)', 'Köln']);
+    expect(filter('notContains')).toEqual(['Köln']);
+    expect(filter('notContains', true)).toEqual(['Köln', '  ', undefined]);
   });
 
   test('combines alternative statuses with both inclusive date ranges using lastUpdated, not updatedAt', () => {
