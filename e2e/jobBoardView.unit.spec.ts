@@ -265,3 +265,20 @@ test('status exclusions reject every listed value and leave the Active preset in
   const all = jobs.reduce((criteria, job) => toggleStatus(criteria, job.status, false), emptySelection);
   expect(all.statuses).toBeUndefined();
 });
+
+test('mixed umlaut spellings work independently within words and field rules (#151)', () => {
+  const job = makeJob({ company: 'Müller-Lüdenscheidt', location: 'München Süd' });
+  for (const searchQuery of ['mueller-ludenscheidt', 'muller-luedenscheidt']) {
+    expect(selectBoardJobs([job], { ...emptySelection, searchQuery })).toEqual([job]);
+  }
+  for (const operator of ['include', 'contains', 'exclude', 'notContains'] as const) {
+    for (const text of ['Muenchen Sud', 'Munchen Sued']) {
+      const selection = { ...emptySelection, textRules: { location: { operator, values: [text] } } };
+      expect(selectBoardJobs([job], selection)).toEqual(['include', 'contains'].includes(operator) ? [job] : []);
+    }
+  }
+  const literal = makeJob({ company: 'Müller (A+B) [GmbH]' });
+  expect(selectBoardJobs([literal], { ...emptySelection, searchQuery: 'Mueller (A+B) [GmbH]' })).toEqual([literal]);
+  expect(selectBoardJobs([literal], { ...emptySelection, searchQuery: '.*' })).toEqual([]);
+  expect(selectBoardJobs([makeJob({ company: 'Blur' })], { ...emptySelection, searchQuery: 'Blue' })).toEqual([]);
+});

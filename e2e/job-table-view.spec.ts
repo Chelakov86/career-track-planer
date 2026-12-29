@@ -676,3 +676,55 @@ test('rapid local search converts a scoped suggestion into one editable field ru
   await page.getByRole('button', { name: 'Standort', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Hamburg', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('replacing a location keeps the other selected values and input focus (#151)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(3);
+  data.jobs.forEach((job, i) => { job.location = ['Berlin', 'Hamburg', 'Bonn'][i]; });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  for (const name of ['Berlin', 'Hamburg']) {
+    await panel.getByRole('button', { name, exact: true }).click();
+  }
+  const first = panel.getByRole('textbox', { name: 'Standort 1' });
+  await first.selectText();
+  await page.keyboard.press('Backspace');
+  await expect(first).toBeFocused();
+  await expect(first).toHaveValue('');
+  await page.keyboard.type('Bonn');
+  await expect(first).toHaveValue('Bonn');
+  await expect(panel.getByRole('textbox', { name: 'Standort 2' })).toHaveValue('Hamburg');
+  if (isMobile) await panel.getByRole('button', { name: '2 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-chips')).toContainText('Bonn, Hamburg');
+  await expect(page.getByText('Zeige 2 von 3 Bewerbungen')).toBeVisible();
+
+  const search = page.getByRole('combobox', { name: 'Suche' });
+  await search.fill('Company');
+  await expect(page.getByRole('option')).toHaveCount(4);
+  await search.press('Escape');
+  await search.press('ArrowUp');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Notizen');
+  await search.press('ArrowDown');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Alle Felder');
+});
+
+test('embedded search opens the suggested field and removes its rule (#151)', async ({ page, isMobile }) => {
+  await mockBoardBackend(page, buildLargeDataset(3));
+  await navigateTo(page, '/');
+  await page.locator('button[title="Filter"]:visible').click();
+  const panel = page.getByRole('dialog');
+  await panel.getByRole('button', { name: 'Suche', exact: true }).click();
+  await panel.getByRole('combobox').fill('Berlin');
+  const suggestion = panel.getByRole('option', { name: 'Standort 1' });
+  if (isMobile) await suggestion.tap();
+  else await suggestion.click();
+  await expect(panel).toHaveAccessibleName('Standort');
+  await expect(panel.getByRole('textbox', { name: 'Standort 1' })).toHaveValue('Berlin');
+  await panel.getByRole('button', { name: 'Filter entfernen', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '3 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-chips')).toHaveCount(0);
+  await expect(page.getByText('Zeige 3 von 3 Bewerbungen')).toBeVisible();
+});

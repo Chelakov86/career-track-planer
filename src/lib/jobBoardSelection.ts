@@ -22,19 +22,19 @@ export interface BoardSelection {
 // Always return a fresh array so the caller can sort without reordering the source.
 export function selectBoardJobs(jobs: readonly JobApplication[], criteria: BoardSelection): JobApplication[] {
   const { statuses, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo } = criteria;
-  const terms = criteria.searchQuery.trim().split(/\s+/).filter(Boolean).map(spellings);
+  const terms = criteria.searchQuery.trim().split(/\s+/).filter(Boolean).map(term => textMatcher(term));
   const rules = textFields.flatMap(field => {
     const rule = criteria.textRules?.[field];
     if (!rule) return [];
     const negative = rule.operator === 'exclude' || rule.operator === 'notContains';
     const exact = rule.operator === 'include' || rule.operator === 'exclude';
-    const values = rule.values.filter(value => value.trim()).map(spellings);
+    const values = rule.values.filter(value => value.trim()).map(value => textMatcher(value, exact));
     if (!values.length) return [];
     return [(job: JobApplication) => {
       const actual = job[field]?.trim();
       if (!actual) return negative && Boolean(rule.includeEmpty);
-      const variants = spellings(actual);
-      return negative !== values.some(value => compareText(variants, value, exact));
+      const normalized = normalizeText(actual);
+      return negative !== values.some(matches => matches(normalized));
     }];
   });
 
@@ -45,27 +45,34 @@ export function selectBoardJobs(jobs: readonly JobApplication[], criteria: Board
 
     if (!rules.every(matches => matches(job))) return false;
     if (!terms.length) return true;
-    const fields = textFields.map(field => spellings(job[field]));
-    return terms.every(term => fields.some(value => compareText(value, term)));
+    const fields = textFields.map(field => normalizeText(job[field]));
+    return terms.every(matches => fields.some(matches));
   });
 }
 
-// Expand actual umlauts only. Collapsing every "ue" would make "Blue" match "Blur".
-function spellings(value?: string) {
-  const lower = (value ?? '').trim().normalize('NFC').toLowerCase().replace(/ß/g, 'ss');
-  if (!/[äöü]/.test(lower)) return [lower];
-  return [
-    lower.replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u'),
-    lower.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue'),
-  ];
+function normalizeText(value?: string) {
+  return (value ?? '').trim().normalize('NFC').toLowerCase().replace(/ß/g, 'ss');
 }
 
-function compareText(actual: string[], query: string[], exact = false) {
-  return actual.some(text => query.some(term => exact ? text === term : text.includes(term)));
+// Match each umlaut independently without enumerating every spelling of a long note.
+// Only a real umlaut can bridge a plain vowel and a digraph ("Blue" never matches "Blur").
+const alternatives: Record<string, string> = {
+  a: '[aä]', o: '[oö]', u: '[uü]',
+  ae: '(?:ae|ä)', oe: '(?:oe|ö)', ue: '(?:ue|ü)',
+  ä: '(?:ä|ae?)', ö: '(?:ö|oe?)', ü: '(?:ü|ue?)',
+};
+
+function textMatcher(query: string, exact = false) {
+  const normalized = normalizeText(query);
+  const pattern = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/[aou]e?|[äöü]/g, token => alternatives[token]);
+  const regex = new RegExp(exact ? '^' + pattern + '$' : pattern);
+  return (actual: string) => regex.test(actual);
 }
 
-export function matchesText(actual: string, query: string) {
-  return compareText(spellings(actual), spellings(query));
+export function textFilter(query: string) {
+  const matches = textMatcher(query);
+  return (actual: string) => matches(normalizeText(actual));
 }
 
 export function withTextRule(selection: BoardSelection, field: TextField, rule?: TextRule): BoardSelection {

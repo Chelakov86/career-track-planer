@@ -3,7 +3,7 @@ import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { TRANSLATIONS } from '../constants';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { formatLocalDate, formatLocalizedDateOnly } from '../lib/date';
-import { BoardSelection, emptySelection, quickFilters, selectBoardJobs, toggleStatus, matchesText, textFields, TextField, TextRule, withTextRule } from '../lib/jobBoardSelection';
+import { BoardSelection, emptySelection, quickFilters, selectBoardJobs, toggleStatus, textFilter, textFields, TextField, TextRule, withTextRule } from '../lib/jobBoardSelection';
 import { ApplicationStatus, JobApplication, Language } from '../types';
 
 type Field = TextField | 'status' | 'dateAdded' | 'lastUpdated' | 'search';
@@ -161,7 +161,7 @@ const Editor: React.FC<Props & {
   useFocusTrap(panel, mobile);
   useEffect(() => { panel.current?.querySelector('button')?.focus({ preventScroll: true }); }, [field]);
   const count = mobile ? selectBoardJobs(jobs, current).length : 0;
-  const matches = (name: string) => matchesText(name, query);
+  const matches = textFilter(query);
   const quick = shortcuts.filter(key => matches(quickNames[key]));
   const groups = [
     { title: f.application, keys: ['status', 'search', ...textFields] as const },
@@ -222,7 +222,7 @@ const Editor: React.FC<Props & {
         </div>
       </>}
       {field === 'search' && <BoardSearch language={language} jobs={jobs} unavailable={unavailable}
-        value={current} onChange={update} embedded />}
+        value={current} onChange={update} onChooseField={setField} />}
       {textFields.some(key => field === key) && <TextEditor field={field as TextField} language={language}
         jobs={jobs} value={current} onChange={update} />}
       {(field === 'dateAdded' || field === 'lastUpdated') &&
@@ -283,7 +283,7 @@ function fieldNames(language: Language) {
 
 type SearchProps = Pick<Props, 'language' | 'jobs' | 'value' | 'onChange' | 'unavailable'>;
 
-export function BoardSearch({ language, jobs, value, onChange, unavailable, embedded }: SearchProps & { embedded?: boolean }) {
+export function BoardSearch({ language, jobs, value, onChange, unavailable, onChooseField }: SearchProps & { onChooseField?: (field: TextField) => void }) {
   const f = TRANSLATIONS[language].board.filters;
   const names = fieldNames(language);
   const id = React.useId();
@@ -292,6 +292,9 @@ export function BoardSearch({ language, jobs, value, onChange, unavailable, embe
   const [index, setIndex] = useState(-1);
   const query = value.searchQuery.trim();
   const expanded = open && Boolean(query);
+  const embedded = Boolean(onChooseField);
+  // Keep the option order available for arrow keys even when the list is closed.
+  const fields = React.useMemo(() => textFields.filter(field => !value.textRules?.[field]), [value.textRules]);
   // Closing on pointer-down or blur shifts the mobile controls before the click lands.
   useEffect(() => {
     if (!expanded) return;
@@ -307,14 +310,15 @@ export function BoardSearch({ language, jobs, value, onChange, unavailable, embe
   const options = React.useMemo(() => {
     if (!expanded) return [];
     // Preserve existing constraints, including any rule already set on this field.
-    const candidates = [{ label: f.freeText, selection: value },
-      ...textFields.filter(field => !value.textRules?.[field]).map(field => ({
+    const candidates = [{ field: undefined, label: f.freeText, selection: value },
+      ...fields.map(field => ({
+        field,
         label: names[field],
         selection: withTextRule({ ...value, searchQuery: '' }, field, { operator: 'contains', values: [query] }),
       }))];
     return candidates.map(option => ({ ...option,
       count: unavailable ? '–' : selectBoardJobs(jobs, option.selection).length }));
-  }, [expanded, jobs, value, language, unavailable]);
+  }, [expanded, jobs, value, language, unavailable, fields]);
   function change(searchQuery: string) {
     setIndex(-1);
     setOpen(Boolean(searchQuery));
@@ -323,7 +327,11 @@ export function BoardSearch({ language, jobs, value, onChange, unavailable, embe
   function choose(i: number) {
     setOpen(false);
     setIndex(-1);
-    if (i > 0) onChange(options[i].selection);
+    const option = options[i];
+    if (option?.field) {
+      onChange(option.selection);
+      onChooseField?.(option.field);
+    }
   }
   return <div className={embedded ? 'w-full' : 'relative w-full sm:w-44 2xl:w-56'}>
     <div className="relative">
@@ -343,7 +351,7 @@ export function BoardSearch({ language, jobs, value, onChange, unavailable, embe
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             setOpen(true);
-            const size = 1 + textFields.filter(field => !value.textRules?.[field]).length;
+            const size = 1 + fields.length;
             setIndex(e.key === 'ArrowDown' ? (index + 1) % size : index <= 0 ? size - 1 : index - 1);
           } else if (expanded && (e.key === 'Escape' || e.key === 'Enter')) {
             e.preventDefault();
@@ -379,7 +387,28 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
   function update(patch: Partial<TextRule>) {
     onChange(withTextRule(value, field, { ...rule, ...patch }));
   }
-  const values = rule.values.length ? rule.values : [''];
+  // A blank draft must keep its own input while adjacent values remain active.
+  const [rows, setRows] = useState(() => (rule.values.length ? rule.values : [''])
+    .map((text, id) => ({ id, text })));
+  const nextId = useRef(rows.length);
+  const hasRule = Boolean(value.textRules?.[field]);
+  useEffect(() => {
+    // The parent can clear the field or reset all filters without closing the editor.
+    if (!hasRule && rows.some(row => row.text.trim())) {
+      setRows([{ id: nextId.current++, text: '' }]);
+    }
+  }, [hasRule, rows]);
+  function editRows(next: { id: number; text: string }[]) {
+    setRows(next.length ? next : [{ id: nextId.current++, text: '' }]);
+    update({ values: next.map(row => row.text).filter(text => text.trim()) });
+  }
+  function toggleValue(text: string) {
+    if (rows.some(row => row.text === text)) {
+      editRows(rows.filter(row => row.text !== text));
+    } else {
+      editRows([...rows.filter(row => row.text.trim()), { id: nextId.current++, text }]);
+    }
+  }
   const negative = operator === 'exclude' || operator === 'notContains';
   return <>
     <select aria-label={f.comparison} className={input} value={operator} onChange={e => {
@@ -390,14 +419,12 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
       {(['include', 'exclude', 'contains', 'notContains'] as const).map(key =>
         <option key={key} value={key}>{f[key]}</option>)}
     </select>
-    {values.map((text, i) => <div key={i} className="flex items-center">
+    {rows.map(({ id, text }, i) => <div key={id} className="flex items-center">
       <input className={input} aria-label={name + ' ' + (i + 1)} value={text} onChange={e => {
-        const next = [...values];
-        next[i] = e.target.value;
-        update({ values: next.filter(item => item.trim()) });
+        editRows(rows.map(row => row.id === id ? { id, text: e.target.value } : row));
       }} />
       {text && <button type="button" className={button} aria-label={f.removeFilter + ': ' + text}
-        onClick={() => update({ values: values.filter((_, n) => n !== i) })}><X size={15} /></button>}
+        onClick={() => editRows(rows.filter(row => row.id !== id))}><X size={15} /></button>}
     </div>)}
     {negative && (field === 'location' || field === 'notes') && rule.values.length > 0 &&
       <label className="flex items-center gap-2 min-h-11">
@@ -409,11 +436,11 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
       <input type="search" className={input} aria-label={f.findValues} placeholder={f.findValues}
         value={query} onChange={e => setQuery(e.target.value)} />
       <div className="flex flex-wrap gap-1 mt-1 max-h-44 overflow-y-auto">
-        {existing.filter(item => matchesText(item, query)).map(item => {
+        {existing.filter(textFilter(query)).map(item => {
           const checked = rule.values.includes(item);
           return <button key={item} type="button" aria-pressed={checked}
             className={button + ' max-w-full break-all border dark:border-slate-600 ' + (checked ? selected : '')}
-            onClick={() => update({ values: checked ? rule.values.filter(v => v !== item) : [...rule.values, item] })}>
+            onClick={() => toggleValue(item)}>
             {checked && <Check size={14} />}{item}
           </button>;
         })}
