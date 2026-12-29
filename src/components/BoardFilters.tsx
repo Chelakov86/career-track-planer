@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, X } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { TRANSLATIONS } from '../constants';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { formatLocalDate, formatLocalizedDateOnly } from '../lib/date';
-import { BoardSelection, emptySelection, quickFilters, selectBoardJobs, toggleStatus } from '../lib/jobBoardSelection';
+import { BoardSelection, emptySelection, quickFilters, selectBoardJobs, toggleStatus, textFilter, textFields, TextField, TextRule, withTextRule } from '../lib/jobBoardSelection';
 import { ApplicationStatus, JobApplication, Language } from '../types';
 
-type Field = 'status' | 'dateAdded' | 'lastUpdated' | 'search';
+type Field = TextField | 'status' | 'dateAdded' | 'lastUpdated' | 'search';
 export type FilterEditor = Field | 'menu';
 type Quick = keyof typeof quickFilters;
 
@@ -21,7 +21,7 @@ interface Props {
   open: (field: FilterEditor | null) => void;
 }
 
-const fields: Field[] = ['status', 'dateAdded', 'lastUpdated', 'search'];
+const fields: Field[] = ['status', ...textFields, 'dateAdded', 'lastUpdated', 'search'];
 const shortcuts: Quick[] = ['toApply', 'offers', 'rejected'];
 const tabs: Quick[] = ['all', 'active'];
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:ring-2 focus:ring-primary/50';
@@ -30,6 +30,7 @@ const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py
 
 function clearField(value: BoardSelection, field: Field): BoardSelection {
   switch (field) {
+    default: return withTextRule(value, field);
     case 'status': return { ...value, statuses: undefined, excludeStatuses: false };
     case 'search': return { ...value, searchQuery: '' };
     case 'dateAdded': return { ...value, dateAddedFrom: '', dateAddedTo: '' };
@@ -40,6 +41,7 @@ function clearField(value: BoardSelection, field: Field): BoardSelection {
 export function activeFields(value: BoardSelection) {
   return fields.filter(field => {
     switch (field) {
+      default: return value.textRules?.[field];
       case 'status': return value.statuses?.length;
       case 'search': return value.searchQuery.trim();
       case 'dateAdded': return value.dateAddedFrom || value.dateAddedTo;
@@ -55,7 +57,7 @@ function preset(key: Quick): BoardSelection {
 export function BoardFilters(props: Props) {
   const { language, jobs, value, onChange, editor, open, mobile, unavailable } = props;
   const { filters: f, labels, status } = TRANSLATIONS[language].board;
-  const names = { ...labels, search: f.search };
+  const names = fieldNames(language);
   const quickNames = { all: f.allStatuses, active: f.active, toApply: status.TO_APPLY, offers: f.offers, rejected: status.REJECTED };
   const active = activeFields(value);
   const activeCount = React.useMemo(() => selectBoardJobs(jobs, preset('active')).length, [jobs]);
@@ -80,12 +82,16 @@ export function BoardFilters(props: Props) {
   function describe(field: Field) {
     if (field === 'search') return value.searchQuery.trim();
     if (field === 'status') return [value.excludeStatuses && f.exclude, value.statuses?.map(s => status[s]).join(', ')].filter(Boolean).join(' · ');
+    if (field !== 'dateAdded' && field !== 'lastUpdated') {
+      const rule = value.textRules[field];
+      return [f[rule.operator], rule.values.join(', ')].join(' · ');
+    }
     const date = (day: string) => day ? formatLocalizedDateOnly(day, language) : '…';
     return date(value[`${field}From`]) + ' – ' + date(value[`${field}To`]);
   }
 
   return <div ref={root} className="relative shrink-0 text-sm text-slate-700 dark:text-slate-200">
-    <div role="group" aria-label={f.quick} className="flex items-center gap-2 border-b border-gray-200 dark:border-slate-700">
+    <div role="group" aria-label={f.quick} className="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-gray-200 dark:border-slate-700">
       {tabs.map(key => {
         const statuses = quickFilters[key];
         const pressed = key === 'all' ? !active.length : active.length === 1 && !value.excludeStatuses &&
@@ -102,6 +108,10 @@ export function BoardFilters(props: Props) {
       <button type="button" className={`${button} ml-auto`} aria-expanded={editor === 'status'}
         onClick={() => open(editor === 'status' ? null : 'status')}>
         {labels.status} <ChevronDown size={15} />
+      </button>
+      <button type="button" className={button} aria-expanded={editor === 'location'}
+        onClick={() => open(editor === 'location' ? null : 'location')}>
+        {names.location} <ChevronDown size={15} />
       </button>
     </div>
     {active.length > 0 && <div className="flex flex-wrap gap-2 items-center pt-2" data-testid="filter-chips">
@@ -133,11 +143,13 @@ const Editor: React.FC<Props & {
 }) => {
   const board = TRANSLATIONS[language].board;
   const { filters: f, labels, status } = board;
-  const names = { ...labels, search: f.search };
+  const names = fieldNames(language);
   const [draft, setDraft] = useState(value);
   const current = mobile ? draft : value;
   const update = mobile ? setDraft : onChange;
   const [field, setField] = useState(initial);
+  // Only an explicit reset should discard the text editor's in-progress options.
+  const [textEditorRevision, resetTextEditor] = React.useReducer(n => n + 1, 0);
   const [query, setQuery] = useState('');
   const [exclude, setExclude] = useState(Boolean(current.excludeStatuses));
   const panel = useRef<HTMLDivElement>(null);
@@ -151,10 +163,10 @@ const Editor: React.FC<Props & {
   useFocusTrap(panel, mobile);
   useEffect(() => { panel.current?.querySelector('button')?.focus({ preventScroll: true }); }, [field]);
   const count = mobile ? selectBoardJobs(jobs, current).length : 0;
-  const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
+  const matches = textFilter(query);
   const quick = shortcuts.filter(key => matches(quickNames[key]));
   const groups = [
-    { title: f.application, keys: ['status', 'search'] as const },
+    { title: f.application, keys: ['status', 'search', ...textFields] as const },
     { title: f.period, keys: ['dateAdded', 'lastUpdated'] as const },
   ].map(group => ({ ...group, keys: group.keys.filter(key => matches(names[key])) }));
 
@@ -211,17 +223,22 @@ const Editor: React.FC<Props & {
           })}
         </div>
       </>}
-      {field === 'search' && <input className={input} aria-label={f.search} value={current.searchQuery}
-        onChange={e => update({ ...current, searchQuery: e.target.value })} />}
+      {field === 'search' && <BoardSearch language={language} jobs={jobs} unavailable={unavailable}
+        value={current} onChange={update} onChooseField={setField} />}
+      {textFields.some(key => field === key) && <React.Fragment key={textEditorRevision}>
+        <TextEditor field={field as TextField} language={language} jobs={jobs} value={current} onChange={update} />
+      </React.Fragment>}
       {(field === 'dateAdded' || field === 'lastUpdated') &&
         <DateEditor field={field} language={language} value={current} onChange={update} />}
       {field !== 'menu' && <button type="button" className={button} onClick={() => {
         update(clearField(current, field));
+        resetTextEditor();
         if (field === 'status') setExclude(false);
       }}>{f.removeFilter}</button>}
     </div>
     <button type="button" className={`${button} text-primary dark:text-blue-300`} onClick={() => {
       update(emptySelection);
+      resetTextEditor();
       setExclude(false);
     }}>{f.reset}</button>
     {mobile && <div className="flex gap-2">
@@ -260,5 +277,175 @@ function DateEditor({ field, language, value, onChange }: Pick<Props, 'language'
         range(formatLocalDate(start), formatLocalDate(today));
       }}>{days === 7 ? f.last7Days : days === 30 ? f.last30Days : f.thisMonth}</button>)}
     </div>
+  </>;
+}
+
+function fieldNames(language: Language) {
+  const { labels, filters, table } = TRANSLATIONS[language].board;
+  return { ...labels, company: table.columns.company, position: table.columns.position,
+    location: filters.location, search: filters.search };
+}
+
+type SearchProps = Pick<Props, 'language' | 'jobs' | 'value' | 'onChange' | 'unavailable'>;
+
+export function BoardSearch({ language, jobs, value, onChange, unavailable, onChooseField }: SearchProps & { onChooseField?: (field: TextField) => void }) {
+  const f = TRANSLATIONS[language].board.filters;
+  const names = fieldNames(language);
+  const id = React.useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [index, setIndex] = useState(-1);
+  const query = value.searchQuery.trim();
+  const expanded = open && Boolean(query);
+  const embedded = Boolean(onChooseField);
+  // Keep the option order available for arrow keys even when the list is closed.
+  const fields = React.useMemo(() => textFields.filter(field => !value.textRules?.[field]), [value.textRules]);
+  // Closing on pointer-down or blur shifts the mobile controls before the click lands.
+  useEffect(() => {
+    if (!expanded) return;
+    const dismiss = (event: MouseEvent) => {
+      if (event.target !== inputRef.current) {
+        setOpen(false);
+        setIndex(-1);
+      }
+    };
+    document.addEventListener('click', dismiss);
+    return () => document.removeEventListener('click', dismiss);
+  }, [expanded]);
+  const options = React.useMemo(() => {
+    if (!expanded) return [];
+    // Preserve existing constraints, including any rule already set on this field.
+    const candidates = [{ field: undefined, label: f.freeText, selection: value },
+      ...fields.map(field => ({
+        field,
+        label: names[field],
+        selection: withTextRule({ ...value, searchQuery: '' }, field, { operator: 'contains', values: [query] }),
+      }))];
+    return candidates.map(option => ({ ...option,
+      count: unavailable ? '–' : selectBoardJobs(jobs, option.selection).length }));
+  }, [expanded, jobs, value, language, unavailable, fields]);
+  function change(searchQuery: string) {
+    setIndex(-1);
+    setOpen(Boolean(searchQuery));
+    onChange({ ...value, searchQuery });
+  }
+  function choose(i: number) {
+    setOpen(false);
+    setIndex(-1);
+    const option = options[i];
+    if (option?.field) {
+      onChange(option.selection);
+      onChooseField?.(option.field);
+    }
+  }
+  return <div className={embedded ? 'w-full' : 'relative w-full sm:w-44 2xl:w-56'}>
+    <div className="relative">
+      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+      <input ref={inputRef} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined} aria-activedescendant={expanded && index >= 0 ? id + index : undefined}
+        value={value.searchQuery} aria-label={f.search} placeholder={f.searchPlaceholder}
+        className={input + ' pl-10 pr-12 min-h-11 sm:min-h-9 sm:pr-9 text-base sm:text-sm text-gray-800 dark:text-gray-100'}
+        onChange={e => change(e.target.value)} onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
+        onKeyDown={e => {
+          if (e.key === 'Tab') {
+            setOpen(false);
+            setIndex(-1);
+            return;
+          }
+          if (e.nativeEvent.isComposing || !query) return;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            setOpen(true);
+            const size = 1 + fields.length;
+            setIndex(e.key === 'ArrowDown' ? (index + 1) % size : index <= 0 ? size - 1 : index - 1);
+          } else if (expanded && (e.key === 'Escape' || e.key === 'Enter')) {
+            e.preventDefault();
+            e.stopPropagation();
+            choose(e.key === 'Escape' ? -1 : index);
+          }
+        }} />
+      {value.searchQuery && <button type="button" aria-label={f.searchClear}
+        className={button + ' absolute right-0 top-1/2 -translate-y-1/2'}
+        onClick={() => { inputRef.current?.focus(); change(''); }}><X size={16} /></button>}
+    </div>
+    {expanded && <div role="listbox" id={id} aria-label={f.search}
+      className={'mt-1 flex flex-wrap gap-1 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 ' +
+        (embedded ? '' : 'sm:absolute sm:z-40 sm:w-56 sm:shadow-xl sm:border dark:border-slate-600 sm:p-1 sm:flex-col')}>
+      {options.map(({ label, count }, i) => <div key={label} id={id + i} role="option" aria-selected={index === i}
+        className={button + ' cursor-pointer sm:!justify-between ' + (index === i ? selected : '')}
+        onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}>
+        {label} <span className="tabular-nums text-xs">{count}</span>
+      </div>)}
+    </div>}
+  </div>;
+}
+
+function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps, 'unavailable'> & { field: TextField }) {
+  const f = TRANSLATIONS[language].board.filters;
+  const name = fieldNames(language)[field];
+  const [rule, setRule] = useState<TextRule>(() => value.textRules?.[field] ?? { operator: 'include', values: [] });
+  const { operator } = rule;
+  const [query, setQuery] = useState('');
+  const existing = React.useMemo(() => field === 'notes' ? [] :
+    [...new Set(jobs.map(job => job[field]?.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, language)),
+    [field, jobs, language]);
+  function update(patch: Partial<TextRule>) {
+    // The board ignores a blank rule while the editor retains the comparison and empty-value choice.
+    const next = { ...rule, ...patch };
+    setRule(next);
+    onChange(withTextRule(value, field, next));
+  }
+  // A blank draft must keep its own input while adjacent values remain active.
+  const [rows, setRows] = useState(() => (rule.values.length ? rule.values : [''])
+    .map((text, id) => ({ id, text })));
+  const nextId = useRef(rows.length);
+  function editRows(next: { id: number; text: string }[]) {
+    setRows(next.length ? next : [{ id: nextId.current++, text: '' }]);
+    const values = next.map(row => row.text).filter(text => text.trim());
+    update({ values, includeEmpty: next.length ? rule.includeEmpty : false });
+  }
+  function toggleValue(text: string) {
+    if (rows.some(row => row.text === text)) {
+      editRows(rows.filter(row => row.text !== text));
+    } else {
+      editRows([...rows.filter(row => row.text.trim()), { id: nextId.current++, text }]);
+    }
+  }
+  const negative = operator === 'exclude' || operator === 'notContains';
+  return <>
+    <select aria-label={f.comparison} className={input} value={operator} onChange={e => {
+      const next = e.target.value as TextRule['operator'];
+      update({ operator: next });
+    }}>
+      {(['include', 'exclude', 'contains', 'notContains'] as const).map(key =>
+        <option key={key} value={key}>{f[key]}</option>)}
+    </select>
+    {rows.map(({ id, text }, i) => <div key={id} className="flex items-center">
+      <input className={input} aria-label={name + ' ' + (i + 1)} value={text} onChange={e => {
+        editRows(rows.map(row => row.id === id ? { id, text: e.target.value } : row));
+      }} />
+      {text && <button type="button" className={button} aria-label={f.removeFilter + ': ' + text}
+        onClick={() => editRows(rows.filter(row => row.id !== id))}><X size={15} /></button>}
+    </div>)}
+    {negative && (field === 'location' || field === 'notes') && rule.values.length > 0 &&
+      <label className="flex items-center gap-2 min-h-11">
+        <input type="checkbox" checked={Boolean(rule.includeEmpty)} onChange={e => update({ includeEmpty: e.target.checked })} />
+        {f.includeEmpty}
+      </label>}
+    {existing.length > 0 && <fieldset>
+      <legend className="font-semibold mb-1">{f.existing}</legend>
+      <input type="search" className={input} aria-label={f.findValues} placeholder={f.findValues}
+        value={query} onChange={e => setQuery(e.target.value)} />
+      <div className="flex flex-wrap gap-1 mt-1 max-h-44 overflow-y-auto">
+        {existing.filter(textFilter(query)).map(item => {
+          const checked = rule.values.includes(item);
+          return <button key={item} type="button" aria-pressed={checked}
+            className={button + ' max-w-full break-all border dark:border-slate-600 ' + (checked ? selected : '')}
+            onClick={() => toggleValue(item)}>
+            {checked && <Check size={14} />}{item}
+          </button>;
+        })}
+      </div>
+    </fieldset>}
   </>;
 }

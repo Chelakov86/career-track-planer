@@ -290,11 +290,12 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     const row2 = rows.filter({ hasText: 'Company 002' }).first();
     await expect(row2).toContainText('—');
 
-    // Filter by search -> resets to page 1 and matches across views (Company 002..009 = 8 jobs)
+    // Filter by search -> resets to page 1 and matches across views (Company 002..009 and 100 both contain the term 00)
     const searchInput = page.locator('input[placeholder*="Suche nach Firma"]:visible').first();
     await searchInput.fill('Company 00');
-    await expect(page.getByText(/Zeige 8 von 120 Bewerbungen/)).toBeVisible();
-    await expect(rows).toHaveCount(8);
+    await expect(page.getByText(/Zeige 9 von 120 Bewerbungen/)).toBeVisible();
+    await expect(rows).toHaveCount(9);
+    await expect(rows.filter({ hasText: 'Company 100' })).toHaveCount(1);
     await expect(page.getByTestId('table-pagination')).toHaveCount(0);
 
     await page.locator('button[title="Filter"]:visible').click();
@@ -305,9 +306,9 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(rows.first()).toContainText('Alpha Supercalifragilistic');
     await searchInput.fill('Company 00');
 
-    // Switch back to Board -> keeps search & sort state and shows exact same 8 matching results
+    // Switch back to Board -> keeps search & sort state and shows exact same 9 matching results
     await page.getByTestId('view-toggle-board').click();
-    await expect(page.getByText(/Zeige 8 von 120 Bewerbungen/)).toBeVisible();
+    await expect(page.getByText(/Zeige 9 von 120 Bewerbungen/)).toBeVisible();
     await expect(searchInput).toHaveValue('Company 00');
     await expect(page.getByTestId('job-board')).toBeVisible();
 
@@ -519,6 +520,14 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     await expect(page.getByRole('dialog').getByRole('button', { name: 'Is not' })).toBeVisible();
     await page.keyboard.press('Escape');
 
+    const search = page.getByRole('combobox', { name: 'Search' });
+    await search.fill('Muenchen');
+    const location = page.getByRole('option', { name: /Location/ });
+    if (isMobile) await location.tap();
+    else await location.click();
+    await expect(search).toHaveValue('');
+    await expect(page.getByTestId('filter-chips')).toContainText('Location · Contains · Muenchen');
+
     // Verify table/list still renders cleanly with no horizontal overflow in dark mode
     const darkOverflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
@@ -618,4 +627,140 @@ test('status filters remain available when only interview rounds fail', async ({
   await expect.poll(() => backend.getCounts.interview_rounds).toBeGreaterThan(1);
   await expect(alert).toBeHidden();
   await expect(page.getByText('Zeige 1 von 6 Bewerbungen')).toBeVisible();
+});
+
+test('rapid local search converts a scoped suggestion into one editable field rule (#151)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(4);
+  Object.assign(data.jobs[0], { company: 'Siemens', position: 'Sales Manager', status: 'APPLIED' });
+  Object.assign(data.jobs[1], { notes: 'Berlin', status: 'APPLIED' });
+  Object.assign(data.jobs[2], { location: 'Hamburg' });
+  Object.assign(data.jobs[3], { location: 'Berlin' });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: 'Status', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  await panel.getByRole('button', { name: 'Beworben', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '3 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  const search = page.getByRole('combobox', { name: 'Suche' });
+  const calls: string[] = [];
+  page.on('request', request => { if (request.url().includes('/rest/v1/')) calls.push(request.url()); });
+  await search.pressSequentially('Siemens Manager');
+  const rows = page.getByTestId(isMobile ? 'job-list-row' : 'job-table-row');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Siemens');
+  await search.fill('Muenchen');
+  await search.fill('Berlin');
+  await expect(page.getByRole('option', { name: 'Alle Felder 2' })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'Standort 1' })).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('Berlin');
+  await search.press('ArrowUp');
+  await search.press('ArrowUp');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Standort');
+  await search.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Siemens');
+  expect(calls).toEqual([]);
+  const chip = page.getByRole('button', { name: /Standort · Enthält · Berlin/ });
+  await chip.click();
+  await panel.getByRole('combobox', { name: 'Vergleich' }).selectOption('include');
+  await panel.getByRole('button', { name: 'Hamburg', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '1 Bewerbung anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Company 003');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Hamburg', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('replacing a location keeps the other selected values and input focus (#151)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(3);
+  data.jobs.forEach((job, i) => { job.location = ['Berlin', 'Hamburg', 'Bonn'][i]; });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  for (const name of ['Berlin', 'Hamburg']) {
+    await panel.getByRole('button', { name, exact: true }).click();
+  }
+  const first = panel.getByRole('textbox', { name: 'Standort 1' });
+  await first.selectText();
+  await page.keyboard.press('Backspace');
+  await expect(first).toBeFocused();
+  await expect(first).toHaveValue('');
+  await page.keyboard.type('Bonn');
+  await expect(first).toHaveValue('Bonn');
+  await expect(panel.getByRole('textbox', { name: 'Standort 2' })).toHaveValue('Hamburg');
+  if (isMobile) await panel.getByRole('button', { name: '2 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-chips')).toContainText('Bonn, Hamburg');
+  await expect(page.getByText('Zeige 2 von 3 Bewerbungen')).toBeVisible();
+
+  const search = page.getByRole('combobox', { name: 'Suche' });
+  await search.fill('Company');
+  await expect(page.getByRole('option')).toHaveCount(4);
+  await search.press('Escape');
+  await search.press('ArrowUp');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Notizen');
+  await search.press('ArrowDown');
+  await expect(page.getByRole('option', { selected: true })).toContainText('Alle Felder');
+});
+
+test('embedded search opens the suggested field and removes its rule (#151)', async ({ page, isMobile }) => {
+  await mockBoardBackend(page, buildLargeDataset(3));
+  await navigateTo(page, '/');
+  await page.locator('button[title="Filter"]:visible').click();
+  const panel = page.getByRole('dialog');
+  await panel.getByRole('button', { name: 'Suche', exact: true }).click();
+  await panel.getByRole('combobox').fill('Berlin');
+  const suggestion = panel.getByRole('option', { name: 'Standort 1' });
+  if (isMobile) await suggestion.tap();
+  else await suggestion.click();
+  await expect(panel).toHaveAccessibleName('Standort');
+  await expect(panel.getByRole('textbox', { name: 'Standort 1' })).toHaveValue('Berlin');
+  await panel.getByRole('button', { name: 'Filter entfernen', exact: true }).click();
+  if (isMobile) await panel.getByRole('button', { name: '3 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByTestId('filter-chips')).toHaveCount(0);
+  await expect(page.getByText('Zeige 3 von 3 Bewerbungen')).toBeVisible();
+});
+
+test('replacing the only excluded location preserves Include empty until removal (#173)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(3);
+  data.jobs.forEach((job, i) => { job.location = ['Berlin', 'Bonn', null][i]; });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  const comparison = panel.getByRole('combobox', { name: 'Vergleich' });
+  await comparison.selectOption('exclude');
+  const field = panel.getByRole('textbox', { name: 'Standort 1' });
+  await field.fill('Berlin');
+  const includeEmpty = panel.getByRole('checkbox', { name: 'Leere Werte einschließen' });
+  await includeEmpty.check();
+  const twoMatches = isMobile
+    ? panel.getByRole('button', { name: '2 Bewerbungen anzeigen' })
+    : page.getByText('Zeige 2 von 3 Bewerbungen');
+  await expect(twoMatches).toBeVisible();
+
+  await field.selectText();
+  await page.keyboard.press('Backspace');
+  await expect(field).toHaveValue('');
+  await page.keyboard.type('Bonn');
+  await expect(includeEmpty).toBeChecked();
+  await expect(twoMatches).toBeVisible();
+  if (isMobile) await panel.getByRole('button', { name: '2 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByText('Zeige 2 von 3 Bewerbungen')).toBeVisible();
+
+  await page.getByTestId('filter-chips').getByRole('button', { name: /Standort · Ist nicht · Bonn/ }).click();
+  await expect(includeEmpty).toBeChecked();
+  await panel.getByRole('button', { name: 'Filter entfernen', exact: true }).click();
+  await comparison.selectOption('notContains');
+  await field.fill('Berlin');
+  await expect(includeEmpty).not.toBeChecked();
 });
