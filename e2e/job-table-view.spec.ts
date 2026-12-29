@@ -728,3 +728,39 @@ test('embedded search opens the suggested field and removes its rule (#151)', as
   await expect(page.getByTestId('filter-chips')).toHaveCount(0);
   await expect(page.getByText('Zeige 3 von 3 Bewerbungen')).toBeVisible();
 });
+
+test('replacing the only excluded location preserves Include empty until removal (#173)', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(3);
+  data.jobs.forEach((job, i) => { job.location = ['Berlin', 'Bonn', null][i]; });
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  await page.getByRole('button', { name: 'Standort', exact: true }).click();
+  const panel = page.getByRole('dialog');
+  const comparison = panel.getByRole('combobox', { name: 'Vergleich' });
+  await comparison.selectOption('exclude');
+  const field = panel.getByRole('textbox', { name: 'Standort 1' });
+  await field.fill('Berlin');
+  const includeEmpty = panel.getByRole('checkbox', { name: 'Leere Werte einschließen' });
+  await includeEmpty.check();
+  const twoMatches = isMobile
+    ? panel.getByRole('button', { name: '2 Bewerbungen anzeigen' })
+    : page.getByText('Zeige 2 von 3 Bewerbungen');
+  await expect(twoMatches).toBeVisible();
+
+  await field.selectText();
+  await page.keyboard.press('Backspace');
+  await expect(field).toHaveValue('');
+  await page.keyboard.type('Bonn');
+  await expect(includeEmpty).toBeChecked();
+  await expect(twoMatches).toBeVisible();
+  if (isMobile) await panel.getByRole('button', { name: '2 Bewerbungen anzeigen' }).click();
+  else await page.keyboard.press('Escape');
+  await expect(page.getByText('Zeige 2 von 3 Bewerbungen')).toBeVisible();
+
+  await page.getByTestId('filter-chips').getByRole('button', { name: /Standort · Ist nicht · Bonn/ }).click();
+  await expect(includeEmpty).toBeChecked();
+  await panel.getByRole('button', { name: 'Filter entfernen', exact: true }).click();
+  await comparison.selectOption('notContains');
+  await field.fill('Berlin');
+  await expect(includeEmpty).not.toBeChecked();
+});

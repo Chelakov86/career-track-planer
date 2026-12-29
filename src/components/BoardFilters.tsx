@@ -148,6 +148,8 @@ const Editor: React.FC<Props & {
   const current = mobile ? draft : value;
   const update = mobile ? setDraft : onChange;
   const [field, setField] = useState(initial);
+  // Only an explicit reset should discard the text editor's in-progress options.
+  const [textEditorRevision, resetTextEditor] = React.useReducer(n => n + 1, 0);
   const [query, setQuery] = useState('');
   const [exclude, setExclude] = useState(Boolean(current.excludeStatuses));
   const panel = useRef<HTMLDivElement>(null);
@@ -223,17 +225,20 @@ const Editor: React.FC<Props & {
       </>}
       {field === 'search' && <BoardSearch language={language} jobs={jobs} unavailable={unavailable}
         value={current} onChange={update} onChooseField={setField} />}
-      {textFields.some(key => field === key) && <TextEditor field={field as TextField} language={language}
-        jobs={jobs} value={current} onChange={update} />}
+      {textFields.some(key => field === key) && <React.Fragment key={textEditorRevision}>
+        <TextEditor field={field as TextField} language={language} jobs={jobs} value={current} onChange={update} />
+      </React.Fragment>}
       {(field === 'dateAdded' || field === 'lastUpdated') &&
         <DateEditor field={field} language={language} value={current} onChange={update} />}
       {field !== 'menu' && <button type="button" className={button} onClick={() => {
         update(clearField(current, field));
+        resetTextEditor();
         if (field === 'status') setExclude(false);
       }}>{f.removeFilter}</button>}
     </div>
     <button type="button" className={`${button} text-primary dark:text-blue-300`} onClick={() => {
       update(emptySelection);
+      resetTextEditor();
       setExclude(false);
     }}>{f.reset}</button>
     {mobile && <div className="flex gap-2">
@@ -378,29 +383,26 @@ export function BoardSearch({ language, jobs, value, onChange, unavailable, onCh
 function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps, 'unavailable'> & { field: TextField }) {
   const f = TRANSLATIONS[language].board.filters;
   const name = fieldNames(language)[field];
-  const [operator, setOperator] = useState<TextRule['operator']>(value.textRules?.[field]?.operator ?? 'include');
+  const [rule, setRule] = useState<TextRule>(() => value.textRules?.[field] ?? { operator: 'include', values: [] });
+  const { operator } = rule;
   const [query, setQuery] = useState('');
-  const rule: TextRule = value.textRules?.[field] ?? { operator, values: [] };
   const existing = React.useMemo(() => field === 'notes' ? [] :
     [...new Set(jobs.map(job => job[field]?.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, language)),
     [field, jobs, language]);
   function update(patch: Partial<TextRule>) {
-    onChange(withTextRule(value, field, { ...rule, ...patch }));
+    // The board ignores a blank rule while the editor retains the comparison and empty-value choice.
+    const next = { ...rule, ...patch };
+    setRule(next);
+    onChange(withTextRule(value, field, next));
   }
   // A blank draft must keep its own input while adjacent values remain active.
   const [rows, setRows] = useState(() => (rule.values.length ? rule.values : [''])
     .map((text, id) => ({ id, text })));
   const nextId = useRef(rows.length);
-  const hasRule = Boolean(value.textRules?.[field]);
-  useEffect(() => {
-    // The parent can clear the field or reset all filters without closing the editor.
-    if (!hasRule && rows.some(row => row.text.trim())) {
-      setRows([{ id: nextId.current++, text: '' }]);
-    }
-  }, [hasRule, rows]);
   function editRows(next: { id: number; text: string }[]) {
     setRows(next.length ? next : [{ id: nextId.current++, text: '' }]);
-    update({ values: next.map(row => row.text).filter(text => text.trim()) });
+    const values = next.map(row => row.text).filter(text => text.trim());
+    update({ values, includeEmpty: next.length ? rule.includeEmpty : false });
   }
   function toggleValue(text: string) {
     if (rows.some(row => row.text === text)) {
@@ -413,7 +415,6 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
   return <>
     <select aria-label={f.comparison} className={input} value={operator} onChange={e => {
       const next = e.target.value as TextRule['operator'];
-      setOperator(next);
       update({ operator: next });
     }}>
       {(['include', 'exclude', 'contains', 'notContains'] as const).map(key =>
