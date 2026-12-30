@@ -18,6 +18,7 @@ import {
 import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { Plus, Download, Filter, ChevronDown, ChevronUp, ArrowUpDown, X, SearchX, Inbox, Check, Columns3, Table2, List, AlertCircle, RefreshCw } from 'lucide-react';
+import { BoardExportDialog } from './BoardExportDialog';
 import { JobCard } from './JobCard';
 import { JobModal, JobModalSaveResult } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
@@ -31,9 +32,22 @@ import { historyScope } from '../lib/boardDates';
 import { useBoardDates } from '../hooks/useBoardDates';
 import { HistoryNotice, BoardSearch, BoardFilters, activeFields, FilterEditor } from './BoardFilters';
 import { BoardSelection, emptySelection, evaluateBoard, needsRounds, restoreSelection } from '../lib/jobBoardSelection';
-import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
+import { boardScrollBehavior, BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { isConfirmedDomainProvenance } from '../lib/companyDomain';
+
+// Keep only an inert visual copy while React removes the card and possibly its column.
+function fadeMovedCard(card: HTMLElement) {
+  if (!card.isConnected || !card.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const { top, left, width, height } = card.getBoundingClientRect();
+  if (!width || !height || top >= window.innerHeight || top + height <= 0) return;
+  const copy = card.cloneNode(true) as HTMLElement;
+  copy.inert = true;
+  Object.assign(copy.style, { position: 'fixed', top: top + 'px', left: left + 'px', width: width + 'px', height: height + 'px', pointerEvents: 'none' });
+  document.body.append(copy);
+  const animation = copy.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-6px)' }], 150);
+  animation.onfinish = animation.oncancel = () => copy.remove();
+}
 
 function useIsMobile(): boolean {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 639px)').matches);
@@ -137,6 +151,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   // Filters & sorting
   const [selection, setSelection] = useState<BoardSelection>(() => restoreSelection(restoredBoardState.selection ?? emptySelection));
 
+  const activeFilterCount = activeFields(selection).length;
+  const hasActiveFilters = activeFilterCount > 0;
   const [sortField, setSortField] = useState<'dateAdded' | 'lastUpdated' | 'company' | 'position'>(restoredBoardState.sortField ?? 'dateAdded');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(restoredBoardState.sortDirection ?? 'desc');
   const [jobToDelete, setJobToDelete] = useState<JobApplication | null>(null);
@@ -153,7 +169,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [showSort, setShowSort] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [showMobileSort, setShowMobileSort] = useState(false);
-  const [showEmptyColumns, setShowEmptyColumns] = useState(true);
+  const [showExport, setShowExport] = useState(false);
+  const [showEmptyColumns, setShowEmptyColumns] = useState(!hasActiveFilters);
+  function changeSelection(next: BoardSelection) {
+    setSelection(next);
+    setShowEmptyColumns(!activeFields(next).length);
+  }
+  const resultsRef = useRef<HTMLSpanElement>(null);
+  const moving = useRef(new Set<string>());
   const [mobileOpenStatuses, setMobileOpenStatuses] = useState<ApplicationStatus[]>(
     hasRestoredMobileOpen.current ? restoredBoardState.mobileOpenStatuses! : []
   );
@@ -229,8 +252,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [toast, setToast] = useState<{
     kind: 'info' | 'error';
     text: string;
-    actionLabel?: string;
-    onAction?: () => void;
+    undo?: { jobId: string; from: ApplicationStatus };
   } | null>(null);
   const [pendingAssociationRetries, setPendingAssociationRetries] = useState<Record<string, PendingAssociationRetry>>({});
   const associationAttempts = useRef(new Map<string, { expectedCompanyName: string }>());
@@ -296,7 +318,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   // Touch specific state
   const [isTouchDragging, setIsTouchDragging] = useState(false);
   const [touchPos, setTouchPos] = useState<{ x: number, y: number } | null>(null);
-  const dragItemTimer = useRef<any>(null);
+  const dragItemTimer = useRef<number | null>(null);
   const sortRef = useRef<HTMLDivElement>(null);
   const didInitMobileOpen = useRef(false);
 
@@ -344,19 +366,23 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         return;
       }
 
-      const { left, right } = container.getBoundingClientRect();
-      const { x } = pointerRef.current;
-      const zone = 100; // Activation zone in pixels from edge
-      const maxSpeed = 15; // Max pixels per frame
-
-      const rect = container.getBoundingClientRect();
+      const { x, y } = pointerRef.current;
       const speed = 15;
-      const threshold = 100;
-
-      if (x < rect.left + threshold) {
-        container.scrollLeft -= speed;
-      } else if (x > rect.right - threshold) {
-        container.scrollLeft += speed;
+      if (isMobile) {
+        const main = getScrollOwner();
+        if (main) {
+          const { top, bottom } = main.getBoundingClientRect();
+          const delta = y < top + 100 ? -speed : y > bottom - 80 ? speed : 0;
+          if (delta) {
+            main.scrollTop += delta;
+            const target = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-column-id]');
+            setDragOverColumn((target?.dataset.columnId as ApplicationStatus) ?? null);
+          }
+        }
+      } else {
+        const { left, right } = container.getBoundingClientRect();
+        if (x < left + 100) container.scrollLeft -= speed;
+        else if (x > right - 100) container.scrollLeft += speed;
       }
 
       animationFrameId = requestAnimationFrame(scrollLoop);
@@ -364,7 +390,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
     animationFrameId = requestAnimationFrame(scrollLoop);
     return () => cancelAnimationFrame(animationFrameId);
-  }, [draggedItemId]);
+  }, [draggedItemId, isMobile, getScrollOwner]);
 
   // Handle outside clicks for sort dropdown
   useEffect(() => {
@@ -1061,39 +1087,45 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   };
 
-  const undoLastMove = useCallback((move: { jobId: string; from: ApplicationStatus }) => {
-    setToast(null);
-    onUpdateStatus(move.jobId, move.from).catch(() => {
-      setToast({ kind: 'error', text: t.board.errorStatusUpdate });
-    });
-  }, [onUpdateStatus, t]);
+  useLayoutEffect(() => {
+    // The row or card that opened the move menu may no longer be mounted.
+    if (toast?.undo && document.activeElement === document.body) {
+      resultsRef.current?.focus();
+    }
+  }, [toast]);
 
-  const recordMove = useCallback(async (jobId: string, to: ApplicationStatus) => {
+  // Store the move in the toast, so Undo runs against the latest status and refreshes history.
+  const recordMove = useCallback(async (jobId: string, to: ApplicationStatus, undo = false) => {
+    if (undo) {
+      resultsRef.current?.focus();
+      setToast(null);
+    }
     const job = jobs.find(j => j.id === jobId);
-    if (!job || job.status === to) return;
+    if (!job || job.status === to || moving.current.has(jobId)) return;
+    const card = hasActiveFilters && scrollContainerRef.current?.querySelector<HTMLElement>(`[data-job-id="${CSS.escape(jobId)}"]`);
+    moving.current.add(jobId);
     try {
       await onUpdateStatus(jobId, to);
-      const move = { jobId, from: job.status, to, company: job.company };
-      setToast({
+      if (!undo) setToast({
         kind: 'info',
         text: `${job.company} → ${t.board.status[to]}`,
-        actionLabel: t.board.undo,
-        onAction: () => undoLastMove(move)
+        undo: { jobId, from: job.status },
       });
     } catch {
       setToast({ kind: 'error', text: t.board.errorStatusUpdate });
+      return;
+    } finally {
+      moving.current.delete(jobId);
     }
-  }, [jobs, onUpdateStatus, t, undoLastMove]);
-
-  const handleExportCSV = () => {
-    const csvContent = generateJobsCSV(jobs, language);
-    const filename = `career_track_jobs_${new Date().toISOString().split('T')[0]}.csv`;
-    downloadFile(csvContent, filename, 'text/csv;charset=utf-8;');
-  };
+    if (card) fadeMovedCard(card);
+  }, [jobs, onUpdateStatus, t, hasActiveFilters]);
 
   // --- Mouse Drag Handlers ---
+  const dragStartFrame = useRef<number>();
+  useEffect(() => () => cancelAnimationFrame(dragStartFrame.current), []);
   const handleDragStart = useCallback((e: React.DragEvent, jobId: string) => {
-    setDraggedItemId(jobId);
+    // Inserting columns during dragstart can make Chromium cancel the native drag.
+    dragStartFrame.current = requestAnimationFrame(() => setDraggedItemId(jobId));
     e.dataTransfer.setData('jobId', jobId);
     e.dataTransfer.effectAllowed = 'move';
     // Set transparent image to avoid default ghost blocking view
@@ -1103,6 +1135,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   }, []);
 
   const handleDragEnd = useCallback(() => {
+    cancelAnimationFrame(dragStartFrame.current);
     setDraggedItemId(null);
     setDragOverColumn(null);
     pointerRef.current = null;
@@ -1132,9 +1165,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const handleDrop = (e: React.DragEvent, status: ApplicationStatus) => {
     e.preventDefault();
-    setDragOverColumn(null);
-    setDraggedItemId(null);
-    pointerRef.current = null;
+    handleDragEnd();
     const jobId = e.dataTransfer.getData('jobId');
     if (jobId) {
       const job = jobs.find(j => j.id === jobId);
@@ -1144,6 +1175,18 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   };
 
+  // React touch listeners are passive. Suppress native scrolling only after long press.
+  useEffect(() => {
+    if (!isTouchDragging) return;
+    const preventScroll = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    document.addEventListener('touchmove', preventScroll, { passive: false });
+    return () => document.removeEventListener('touchmove', preventScroll);
+  }, [isTouchDragging]);
+
+  useEffect(() => () => clearTimeout(dragItemTimer.current), []);
+
   // --- Touch Drag Handlers ---
   const handleTouchStart = useCallback((e: React.TouchEvent, job: JobApplication) => {
     const touch = e.touches[0];
@@ -1151,12 +1194,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     const y = touch.clientY;
 
     // Start a timer for long press
-    dragItemTimer.current = setTimeout(() => {
+    dragItemTimer.current = window.setTimeout(() => {
       setDraggedItemId(job.id);
       setIsTouchDragging(true);
       setTouchPos({ x, y });
-      pointerRef.current = { x, y }; // Init pointer ref for scroll
-      document.body.style.overflow = 'hidden'; // Lock scroll
+      pointerRef.current = null; // Wait for finger movement before scrolling or selecting a target.
       // Try to vibrate for feedback
       if (navigator.vibrate) navigator.vibrate(50);
     }, 300); // 300ms long press to activate drag
@@ -1171,9 +1213,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       }
       return;
     }
-
-    // If dragging, prevent default processing (scrolling)
-    if (e.cancelable) e.preventDefault();
 
     const touch = e.touches[0];
     setTouchPos({ x: touch.clientX, y: touch.clientY });
@@ -1191,26 +1230,19 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   }, [isTouchDragging, dragOverColumn]);
 
-  const handleTouchEnd = useCallback(() => {
-    // Clear timer if it's pending
-    if (dragItemTimer.current) {
-      clearTimeout(dragItemTimer.current);
-      dragItemTimer.current = null;
-    }
+  const cancelTouchDrag = useCallback(() => {
+    clearTimeout(dragItemTimer.current);
+    dragItemTimer.current = null;
+    if (!isTouchDragging) return;
+    setIsTouchDragging(false);
+    setTouchPos(null);
+    handleDragEnd();
+  }, [isTouchDragging, handleDragEnd]);
 
-    if (isTouchDragging) {
-      if (draggedItemId && dragOverColumn) {
-        recordMove(draggedItemId, dragOverColumn);
-      }
-      // Reset
-      document.body.style.overflow = '';
-      setIsTouchDragging(false);
-      setTouchPos(null);
-      setDraggedItemId(null);
-      setDragOverColumn(null);
-      pointerRef.current = null;
-    }
-  }, [isTouchDragging, draggedItemId, dragOverColumn, recordMove]);
+  const handleTouchEnd = useCallback(() => {
+    if (isTouchDragging && draggedItemId && dragOverColumn) recordMove(draggedItemId, dragOverColumn);
+    cancelTouchDrag();
+  }, [isTouchDragging, draggedItemId, dragOverColumn, recordMove, cancelTouchDrag]);
 
   const getNextStatus = useCallback((current: ApplicationStatus): ApplicationStatus | null => {
     const idx = columns.indexOf(current);
@@ -1232,38 +1264,35 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const currentTime = clock.now;
   const roundsUnavailable = roundsFailed || loadFailed;
   const blocked = clock.pending || (roundsUnavailable && needsRounds(selection));
+  const compareJobs = useCallback((a: JobApplication, b: JobApplication) => {
+    const dir = sortDirection === 'asc' ? 1 : -1;
+    let cmp = 0;
+
+    switch (sortField) {
+      case 'company':
+        cmp = a.company.localeCompare(b.company);
+        break;
+      case 'position':
+        cmp = a.position.localeCompare(b.position);
+        break;
+      case 'lastUpdated':
+        cmp = getLastUpdatedTimestamp(a.updatedAt, a.lastUpdated)
+          - getLastUpdatedTimestamp(b.updatedAt, b.lastUpdated);
+        break;
+      case 'dateAdded':
+      default:
+        if (a.dateAdded === b.dateAdded) cmp = 0;
+        else cmp = a.dateAdded < b.dateAdded ? -1 : 1;
+        break;
+    }
+
+    // Resolve ties consistently even when a refetch changes the input order.
+    return cmp * dir || a.id.localeCompare(b.id);
+  }, [sortField, sortDirection]);
   const { visibleJobs, evidence } = useMemo(() => {
-    const { items: result, evidence } = evaluateBoard(jobs, selection, clock.context);
-
-    // Sorting
-    result.sort((a, b) => {
-      const dir = sortDirection === 'asc' ? 1 : -1;
-      let cmp = 0;
-
-      switch (sortField) {
-        case 'company':
-          cmp = a.company.localeCompare(b.company);
-          break;
-        case 'position':
-          cmp = a.position.localeCompare(b.position);
-          break;
-        case 'lastUpdated':
-          cmp = getLastUpdatedTimestamp(a.updatedAt, a.lastUpdated)
-            - getLastUpdatedTimestamp(b.updatedAt, b.lastUpdated);
-          break;
-        case 'dateAdded':
-        default:
-          if (a.dateAdded === b.dateAdded) cmp = 0;
-          else cmp = a.dateAdded < b.dateAdded ? -1 : 1;
-          break;
-      }
-
-      // Resolve ties consistently even when a refetch changes the input order.
-      return cmp * dir || a.id.localeCompare(b.id);
-    });
-
-    return { visibleJobs: result, evidence };
-  }, [jobs, selection, sortField, sortDirection, clock.context]);
+    const { items, evidence } = evaluateBoard(jobs, selection, clock.context);
+    return { visibleJobs: items.sort(compareJobs), evidence };
+  }, [jobs, selection, compareJobs, clock.context]);
 
   const { statusCounts, jobsByStatus } = useMemo(() => {
     const counts = {} as Record<ApplicationStatus, number>;
@@ -1293,10 +1322,12 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     setTablePage(1);
   }, [selection, sortField, sortDirection]);
 
+  const unavailable = Boolean(loading || loadFailed || blocked);
   const totalTablePages = Math.max(1, Math.ceil(visibleJobs.length / TABLE_PAGE_SIZE));
   useEffect(() => {
-    setTablePage((prev) => (prev > totalTablePages ? totalTablePages : prev));
-  }, [totalTablePages]);
+    // A history refresh has no count yet. Only clamp against a complete result.
+    if (!unavailable) setTablePage(prev => Math.min(prev, totalTablePages));
+  }, [totalTablePages, unavailable]);
 
   const showNextJobs = useCallback((status: ApplicationStatus, total: number) => {
     setVisibleCounts((prev) => ({
@@ -1316,14 +1347,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       document.getElementById(`column-${status}`)?.scrollTo({ top: 0 });
       return;
     }
-    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    section?.scrollIntoView({ behavior: boardScrollBehavior(), block: 'start' });
   }, [isMobile]);
 
-  const hasEmptyColumns = columns.some((status) => statusCounts[status] === 0);
-  const columnsForDesktop = useMemo(() => {
-    if (showEmptyColumns || visibleJobs.length === 0) return columns;
-    return columns.filter((status) => statusCounts[status] > 0);
-  }, [columns, showEmptyColumns, statusCounts, visibleJobs.length]);
+  const hasEmptyColumns = columns.some(status => statusCounts[status] === 0);
+  const visibleColumns = useMemo(() => {
+    if (showEmptyColumns || draggedItemId || !jobs.length) return columns;
+    return columns.filter(status => statusCounts[status] > 0);
+  }, [columns, showEmptyColumns, draggedItemId, statusCounts, jobs.length]);
 
   // Re-measure scroll affordance whenever the board layout changes
   useEffect(() => {
@@ -1332,7 +1363,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     const observer = new ResizeObserver(updateScrollFades);
     if (scrollContainerRef.current) observer.observe(scrollContainerRef.current);
     return () => observer.disconnect();
-  }, [updateScrollFades, visibleJobs, columnsForDesktop, viewMode]);
+  }, [updateScrollFades, visibleJobs, visibleColumns, viewMode]);
 
   useEffect(() => {
     const main = getScrollOwner();
@@ -1358,12 +1389,20 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     setMobileOpenStatuses([firstWithJobs]);
   }, [columns, statusCounts, visibleJobs.length]);
 
-  const activeFilterCount = activeFields(selection).length;
-  const hasActiveFilters = activeFilterCount > 0;
-  const unavailable = Boolean(loading || loadFailed || blocked);
   const noMatches = !blocked && jobs.length > 0 && visibleJobs.length === 0;
+  function exportCSV(all: boolean) {
+    const rows = all ? [...jobs].sort(compareJobs) : visibleJobs;
+    const filename = `career_track_jobs_${new Date().toISOString().split('T')[0]}.csv`;
+    downloadFile(generateJobsCSV(rows, language), filename, 'text/csv;charset=utf-8;');
+  }
+
+  function handleExportCSV() {
+    if (hasActiveFilters || roundsUnavailable || loading) setShowExport(true);
+    else exportCSV(true);
+  }
+
   const resetFilters = () => {
-    setSelection(emptySelection);
+    changeSelection(emptySelection);
     setEditor(null);
   };
 
@@ -1392,10 +1431,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const scrollToTop = useCallback(() => {
     const main = getScrollOwner();
     if (main instanceof HTMLElement && main.scrollTop > 0) {
-      main.scrollTo({ top: 0, behavior: 'smooth' });
+      main.scrollTo({ top: 0, behavior: boardScrollBehavior() });
       return;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: boardScrollBehavior() });
   }, [getScrollOwner]);
 
   const sortGroups = [
@@ -1430,7 +1469,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   ];
 
   const searchField = <BoardSearch context={clock.context} language={language} jobs={jobs} unavailable={unavailable}
-    value={selection} onChange={setSelection} />;
+    value={selection} onChange={changeSelection} />;
 
   return (
     <div className="gap-3 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
@@ -1484,6 +1523,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           onCancel={() => setJobToDelete(null)}
         />
       )}
+
+      {showExport && <BoardExportDialog language={language}
+        total={loading || loadFailed ? '–' : jobs.length}
+        matches={hasActiveFilters ? unavailable ? '–' : visibleJobs.length : undefined}
+        loading={!!loading} history={clock}
+        error={loadFailed ? t.board.errorLoad : roundsFailed ? t.board.csvRoundsError : undefined}
+        onRetry={() => onRefetchJobs?.('retry')}
+        onExport={exportCSV} onClose={() => setShowExport(false)} />}
 
       {/* Move to... status sheet */}
       {moveToJob && (
@@ -1678,12 +1725,12 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           className="fixed left-1/2 -translate-x-1/2 bottom-24 sm:bottom-6 z-[60] flex items-center gap-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl px-4 py-3 max-w-[calc(100vw-2rem)] sm:max-w-md"
         >
           <span className="text-sm text-gray-700 dark:text-gray-200 truncate">{toast.text}</span>
-          {toast.kind === 'info' && toast.onAction && (
+          {toast.kind === 'info' && toast.undo && (
             <button
-              onClick={toast.onAction}
+              onClick={() => recordMove(toast.undo.jobId, toast.undo.from, true)}
               className="text-sm font-medium text-primary dark:text-blue-400 hover:underline shrink-0"
             >
-              {toast.actionLabel}
+              {t.board.undo}
             </button>
           )}
           <button
@@ -1850,7 +1897,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
       <BoardFilters clock={clock} roundsUnavailable={roundsUnavailable} retryRounds={() => onRefetchJobs?.('retry')}
         evidence={evidence} language={language} jobs={jobs} unavailable={Boolean(loading || loadFailed)}
-        mobile={isMobile} value={selection} onChange={setSelection} editor={editor} open={openEditor} />
+        mobile={isMobile} value={selection} onChange={changeSelection} editor={editor} open={openEditor} />
 
       {!loading && !editor && <HistoryNotice clock={clock} evidence={evidence} language={language} />}
       {!loading && (roundsFailed || (loadFailed && jobs.length > 0)) && (
@@ -1867,15 +1914,15 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
       {/* Results count & view switch */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600 dark:text-gray-400 shrink-0">
-        <span role="status" aria-live="polite" aria-atomic="true">
+        <span ref={resultsRef} tabIndex={-1} role="status" aria-live="polite" aria-atomic="true">
           {t.board.filters.showing} <span className="font-semibold text-gray-700 dark:text-gray-200">{unavailable ? '–' : visibleJobs.length}</span> {t.board.filters.of} <span className="font-semibold text-gray-700 dark:text-gray-200">{unavailable ? '–' : jobs.length}</span> {t.board.filters.applications}
         </span>
         <div className="flex flex-wrap items-center gap-3">
-          {viewMode === 'board' && hasEmptyColumns && (
+          {viewMode === 'board' && hasEmptyColumns && visibleJobs.length > 0 && !blocked && (
             <button
               type="button"
               onClick={() => setShowEmptyColumns(!showEmptyColumns)}
-              className="hidden sm:inline text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              className="min-h-11 sm:min-h-0 text-xs text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-blue-400 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
               {showEmptyColumns ? t.board.filters.hideEmptyColumns : t.board.filters.showEmptyColumns}
             </button>
@@ -2069,7 +2116,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           onDragOver={handleContainerDragOver} // Track drag over globally in container
         >
           <div className="flex flex-col sm:flex-row gap-4 min-w-full pb-32 sm:h-full sm:pb-2">
-          {columnsForDesktop.map(status => {
+          {visibleColumns.map(status => {
             const isOpen = mobileOpenStatuses.includes(status);
             const visibleCount = Math.min(visibleCounts[status] ?? pageSize, jobsByStatus[status].length);
             const jobsToRender = jobsByStatus[status].slice(0, visibleCount);
@@ -2153,6 +2200,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                           onTouchStart={handleTouchStart}
                           onTouchMove={handleTouchMove}
                           onTouchEnd={handleTouchEnd}
+                          onTouchCancel={cancelTouchDrag}
                         />
                         );
                       })}

@@ -371,12 +371,10 @@ export const useJobs = (user: User | null) => {
         const ownerId = userId;
         if (!ownerId || activeUserIdRef.current !== ownerId) return;
 
-        const previousJobs = [...jobs];
         const existingJob = jobs.find(job => job.id === id);
         const statusChanged = existingJob ? existingJob.status !== status : true;
         const date = formatLocalDate();
         const timezoneOffsetMinutes = new Date().getTimezoneOffset();
-        setJobs(prev => prev.map(j => j.id === id ? { ...j, status, lastUpdated: date } : j));
 
         const { data, error } = await supabase
             .from('jobs')
@@ -393,12 +391,12 @@ export const useJobs = (user: User | null) => {
 
         if (error) {
             console.error('Error updating status:', error);
-            if (isMountedRef.current && activeUserIdRef.current === ownerId) {
-                setJobs(previousJobs);
-            }
             throw new Error(error.message);
         } else if (isMountedRef.current && activeUserIdRef.current === ownerId) {
-            applyServerUpdatedAt(id, data?.updated_at);
+            // Only a confirmed move may remove the final match and clamp the user's page.
+            setJobs(prev => prev.map(job => job.id === id
+                ? { ...job, status, lastUpdated: date, updatedAt: data?.updated_at ?? job.updatedAt }
+                : job));
             if (statusChanged) {
                 markJobsPersisted();
             }

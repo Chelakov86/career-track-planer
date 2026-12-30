@@ -3,6 +3,10 @@ import { formatLocalDate, formatLocalizedDateOnly, lastUpdatedDay } from './date
 
 export type BoardViewMode = 'board' | 'table';
 
+export function boardScrollBehavior(): ScrollBehavior {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+}
+
 export const TABLE_PAGE_SIZE = 25;
 export const MISSING_VALUE_PLACEHOLDER = '—';
 
