@@ -936,3 +936,66 @@ test('Undo refreshes days since applying from the reverse Application Event', as
   await page.getByRole('button', { name: 'Rückgängig', exact: true }).click();
   await expect(page.getByText('Zeige 0 von 1 Bewerbungen')).toBeVisible();
 });
+
+for (const editStatus of [false, true]) {
+  const scenario = editStatus ? 'an explicit status edit' : 'a notes-only edit';
+  test('saving ' + scenario + ' after a pending move', async ({ page }) => {
+    const backend = await mockBoardBackend(page, { jobs: buildLargeDataset(1).jobs, rounds: [] });
+    const board = TRANSLATIONS.de.board;
+    await page.goto('/');
+    const card = page.locator('.job-card');
+    let releaseMove: () => void;
+    const pending = new Promise<void>(resolve => { releaseMove = resolve; });
+    await page.route('**/rest/v1/jobs?*', async route => {
+      if (route.request().method() === 'PATCH') await pending;
+      await route.fallback();
+    });
+    await card.getByRole('button', { name: board.moveTo }).click();
+    await page.getByRole('dialog').getByRole('button', { name: board.status.APPLIED, exact: true }).click();
+    try {
+      await card.getByRole('button', { name: board.editJob }).click();
+      await page.locator('#job-notes').fill('Updated while moving');
+    } finally {
+      releaseMove();
+    }
+    await expect(page.getByText(/→ Beworben/)).toBeVisible();
+    if (editStatus) await page.locator('#job-status').selectOption('OFFER');
+    const save = page.waitForRequest(request => request.method() === 'PATCH' && request.url().includes('/rest/v1/jobs?'));
+    await page.getByRole('button', { name: board.save, exact: true }).click();
+    const payload = (await save).postDataJSON();
+    await expect.poll(() => backend.jobs[0].notes).toBe('Updated while moving');
+    expect(backend.jobs[0].status).toBe(editStatus ? 'OFFER' : 'APPLIED');
+    if (editStatus) expect(payload.status).toBe('OFFER');
+    else expect(payload).not.toHaveProperty('status');
+    expect(backend.events.map(event => event.to_status)).toEqual(editStatus ? ['APPLIED', 'OFFER'] : ['APPLIED']);
+  });
+}
+
+test('focused Undo survives the timeout and closing restores results focus', async ({ page }) => {
+  await mockBoardBackend(page, buildLargeDataset(1));
+  await page.clock.install();
+  await page.goto('/');
+  const board = TRANSLATIONS.de.board;
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: /Verschieben nach/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: board.status.APPLIED, exact: true }).click();
+  const undo = page.getByRole('button', { name: board.undo, exact: true });
+  await undo.focus();
+  await page.clock.fastForward(7000);
+  await expect(undo).toBeFocused();
+  await page.keyboard.press('Tab');
+  const close = page.getByRole('status').getByRole('button', { name: board.close, exact: true });
+  await page.clock.fastForward(7000);
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(undo).toBeHidden();
+  await expect(page.getByRole('status').filter({ hasText: 'Zeige 1 von 1' })).toBeFocused();
+
+  await page.getByRole('button', { name: /Verschieben nach/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: board.status.OFFER, exact: true }).click();
+  await undo.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(undo).not.toBeFocused();
+  await page.clock.fastForward(7000);
+  await expect(undo).toBeHidden();
+});

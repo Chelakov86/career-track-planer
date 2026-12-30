@@ -327,12 +327,12 @@ export const useJobs = (user: User | null) => {
             company: updatedJob.company,
             position: updatedJob.position,
             location: updatedJob.location,
-            status: updatedJob.status,
             last_updated: date,
             notes: updatedJob.notes,
             salary: updatedJob.salary,
             link: updatedJob.link,
             ...(statusChanged ? {
+                status: updatedJob.status,
                 status_changed_on: date,
                 status_change_token: crypto.randomUUID(),
                 status_timezone_offset_minutes: timezoneOffsetMinutes

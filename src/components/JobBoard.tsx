@@ -249,6 +249,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
 
   // Toast + undo for status moves
+  const [toastFocused, setToastFocused] = useState(false);
   const [toast, setToast] = useState<{
     kind: 'info' | 'error';
     text: string;
@@ -269,10 +270,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toastFocused) return;
     const timer = setTimeout(() => setToast(null), 6000);
     return () => clearTimeout(timer);
-  }, [toast]);
+  }, [toast, toastFocused]);
 
   useEffect(() => {
     setViewMode(readBoardViewMode(userId));
@@ -985,11 +986,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
     try {
       if (data.id) {
-        const previousCompany = jobs.find((candidate) => candidate.id === data.id)?.company;
+        const currentJob = jobs.find(candidate => candidate.id === data.id);
+        const previousCompany = currentJob?.company;
         // Edit existing job fields first
         setSavingJobId(data.id);
         const savedJob = await onEditJob({
           ...data,
+          // A move may have completed since this form opened. Keep it unless the user edited status.
+          status: currentJob && data.status === formData.status ? currentJob.status : data.status,
           lastUpdated: today,
           // Preserve link field - convert empty string to undefined for optional field
           link: data.link && data.link.trim() ? data.link.trim() : undefined
@@ -1722,6 +1726,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         <div
           role="status"
           aria-live="polite"
+          onFocus={() => setToastFocused(true)}
+          onBlur={() => setToastFocused(false)}
           className="fixed left-1/2 -translate-x-1/2 bottom-24 sm:bottom-6 z-[60] flex items-center gap-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl px-4 py-3 max-w-[calc(100vw-2rem)] sm:max-w-md"
         >
           <span className="text-sm text-gray-700 dark:text-gray-200 truncate">{toast.text}</span>
@@ -1734,7 +1740,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             </button>
           )}
           <button
-            onClick={() => setToast(null)}
+            onClick={() => {
+              resultsRef.current?.focus();
+              setToast(null);
+            }}
             aria-label={t.board.close}
             className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0 p-1"
           >
