@@ -14,6 +14,8 @@ type Quick = keyof typeof quickFilters | 'interviews' | 'feedback';
 const roundStatuses = ['scheduled', 'completed', 'awaiting_feedback'] as const;
 
 interface Props {
+  shortcutsEnabled: boolean;
+  onShortcutsChange: (enabled: boolean) => void;
   clock: BoardClock;
   roundsUnavailable: boolean;
   retryRounds: () => void;
@@ -32,8 +34,9 @@ const fields: Field[] = ['status', ...ruleFields, 'roundCount', 'roundStatuses',
 const shortcuts: (keyof typeof quickFilters)[] = ['toApply', 'offers', 'rejected'];
 const tabs = ['all', 'active', 'interviews', 'feedback'] as const;
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:ring-2 focus:ring-primary/50';
+const iconButton = button + ' min-w-11 sm:min-w-0 shrink-0';
 const selected = 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300';
-const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-800 dark:border-slate-600 focus:border-transparent dark:focus:border-transparent focus:ring-2 focus:ring-primary/50';
+const input = 'min-h-11 sm:min-h-0 min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-800 dark:border-slate-600 focus:border-transparent dark:focus:border-transparent focus:ring-2 focus:ring-primary/50';
 
 function isDateField(field: FilterEditor): field is DateField {
   return dateFields.some(key => field === key);
@@ -152,7 +155,7 @@ export function BoardFilters(props: Props) {
             <span className="truncate max-w-[14rem]">{names[field]} · {describe(field)}</span>
             <ChevronDown size={14} className="shrink-0" />
           </button>
-          <button type="button" className={button} aria-label={f.removeFilter + ': ' + names[field]}
+          <button type="button" className={iconButton} aria-label={f.removeFilter + ': ' + names[field]}
             onClick={() => { onChange(clearField(value, field)); open(null); all.current?.focus(); }}><X size={15} /></button>
         </div>
       ))}
@@ -169,7 +172,7 @@ const Editor: React.FC<Props & {
   fallback: { current: HTMLButtonElement | null };
   quickNames: Record<Quick, string>;
 }> = ({
-  value, onChange, jobs, language, mobile, unavailable: jobsUnavailable, roundsUnavailable, retryRounds, clock, evidence, open, initial, fallback, quickNames,
+  value, onChange, jobs, language, mobile, unavailable: jobsUnavailable, roundsUnavailable, retryRounds, clock, evidence, open, initial, fallback, quickNames, shortcutsEnabled, onShortcutsChange,
 }) => {
   const board = TRANSLATIONS[language].board;
   const { filters: f, status } = board;
@@ -183,14 +186,7 @@ const Editor: React.FC<Props & {
   const [query, setQuery] = useState('');
   const [exclude, setExclude] = useState(Boolean(current.excludeStatuses));
   const panel = useRef<HTMLDivElement>(null);
-  // Keep the original opener even when Strict Mode replays the focus effects.
-  const [trigger] = useState(() => document.activeElement as HTMLElement | null);
-  useEffect(() => () => {
-    if (document.activeElement === document.body) {
-      (trigger?.isConnected ? trigger : fallback.current)?.focus();
-    }
-  }, [fallback, trigger]);
-  useFocusTrap(panel, mobile);
+  useFocusTrap(panel, true, undefined, fallback);
   useEffect(() => { panel.current?.querySelector('button')?.focus({ preventScroll: true }); }, [field]);
   const scope = mobile ? historyScope(current, jobs) : clock.scope;
   const preview = useBoardHistory(clock, scope === clock.scope ? '' : scope);
@@ -225,7 +221,7 @@ const Editor: React.FC<Props & {
     <div className="flex items-center gap-2">
       {field !== 'menu' && <button type="button" className={button} onClick={() => { setQuery(''); setField('menu'); }}>← {f.status}</button>}
       <h3 id="filter-sheet-title" className="font-semibold">{field === 'menu' ? f.status : names[field]}</h3>
-      <button type="button" aria-label={board.close} className={`${button} ml-auto`} onClick={() => open(null)}><X size={18} /></button>
+      <button type="button" aria-label={board.close} className={`${iconButton} ml-auto`} onClick={() => open(null)}><X size={18} /></button>
     </div>
     <div className="overflow-y-auto overscroll-contain space-y-3 p-1">
       {field === 'menu' && <>
@@ -244,6 +240,10 @@ const Editor: React.FC<Props & {
             {activeFields(current).includes(key) && <Check size={14} />}{names[key]}
           </button>)}
         </fieldset>)}
+        <label className="flex items-center gap-2 min-h-11 sm:min-h-9 cursor-pointer">
+          <input type="checkbox" className="focus:ring-2 focus:ring-primary/50" checked={shortcutsEnabled} onChange={event => onShortcutsChange(event.target.checked)} />
+          {f.keyboardShortcuts}
+        </label>
         {!quick.length && groups.every(group => !group.keys.length) && <p role="status">{f.noFields}</p>}
       </>}
       {field === 'status' && <>
@@ -430,7 +430,7 @@ function fieldNames(language: Language) {
 
 type SearchProps = Pick<Props, 'language' | 'jobs' | 'value' | 'onChange' | 'unavailable'> & { context?: DateContext };
 
-export function BoardSearch({ context, language, jobs, value, onChange, unavailable, onChooseField }: SearchProps & { onChooseField?: (field: TextField) => void }) {
+export function BoardSearch({ context, language, jobs, value, onChange, unavailable, onChooseField, shortcutsEnabled }: SearchProps & { shortcutsEnabled?: boolean; onChooseField?: (field: TextField) => void }) {
   const f = TRANSLATIONS[language].board.filters;
   const names = fieldNames(language);
   const id = React.useId();
@@ -483,7 +483,7 @@ export function BoardSearch({ context, language, jobs, value, onChange, unavaila
   return <div className={embedded ? 'w-full' : 'relative w-full sm:w-44 2xl:w-56'}>
     <div className="relative">
       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-      <input ref={inputRef} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
+      <input ref={inputRef} aria-keyshortcuts={shortcutsEnabled ? "/" : undefined} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
         aria-controls={expanded ? id : undefined} aria-activedescendant={expanded && index >= 0 ? id + index : undefined}
         value={value.searchQuery} aria-label={f.search} placeholder={f.searchPlaceholder}
         className={input + ' pl-10 pr-12 min-h-11 sm:min-h-9 sm:pr-9 text-base sm:text-sm text-gray-800 dark:text-gray-100'}
@@ -507,7 +507,7 @@ export function BoardSearch({ context, language, jobs, value, onChange, unavaila
           }
         }} />
       {value.searchQuery && <button type="button" aria-label={f.searchClear}
-        className={button + ' absolute right-0 top-1/2 -translate-y-1/2'}
+        className={iconButton + ' absolute right-0 top-1/2 -translate-y-1/2'}
         onClick={() => { inputRef.current?.focus(); change(''); }}><X size={16} /></button>}
     </div>
     {expanded && <div role="listbox" id={id} aria-label={f.search}
@@ -542,6 +542,7 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
   const [rows, setRows] = useState(() => (rule.values.length ? rule.values : [''])
     .map((text, id) => ({ id, text })));
   const nextId = useRef(rows.length);
+  const focusRow = useRef<number | null>(null);
   function editRows(next: { id: number; text: string }[]) {
     setRows(next.length ? next : [{ id: nextId.current++, text: '' }]);
     const values = next.map(row => row.text).filter(text => text.trim());
@@ -569,11 +570,19 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
       </>}
     </select>
     {!presence && rows.map(({ id, text }, i) => <div key={id} className="flex items-center">
-      <input className={input} aria-label={name + ' ' + (i + 1)} value={text} onChange={e => {
+      <input ref={element => {
+        if (element && focusRow.current === i) {
+          focusRow.current = null;
+          element.focus();
+        }
+      }} className={input} aria-label={name + ' ' + (i + 1)} value={text} onChange={e => {
         editRows(rows.map(row => row.id === id ? { id, text: e.target.value } : row));
       }} />
-      {text && <button type="button" className={button} aria-label={f.removeFilter + ': ' + text}
-        onClick={() => editRows(rows.filter(row => row.id !== id))}><X size={15} /></button>}
+      {text && <button type="button" className={iconButton} aria-label={f.removeFilter + ': ' + text}
+        onClick={() => {
+          focusRow.current = Math.max(0, Math.min(i, rows.length - 2));
+          editRows(rows.filter(row => row.id !== id));
+        }}><X size={15} /></button>}
     </div>)}
     {negative && (field === 'location' || field === 'notes') && rule.values.length > 0 &&
       <label className="flex items-center gap-2 min-h-11">

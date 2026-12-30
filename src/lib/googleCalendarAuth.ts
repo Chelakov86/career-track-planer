@@ -68,21 +68,21 @@ export const savePendingCalendarImport = (jobId: string) => {
 };
 
 export const readPendingCalendarImport = (): PendingCalendarImport | null => {
-  const raw = sessionStorage.getItem(PENDING_CALENDAR_IMPORT_KEY);
-  if (!raw) return null;
-
   try {
+    const raw = sessionStorage.getItem(PENDING_CALENDAR_IMPORT_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed?.jobId && parsed.resumeImport === true) {
       return parsed;
     }
-  } catch (error) {
-    console.error('Error reading pending calendar import:', error);
+  } catch {
+    // The board can still open without a readable session.
   }
 
   return null;
 };
 
 export const clearPendingCalendarImport = () => {
-  sessionStorage.removeItem(PENDING_CALENDAR_IMPORT_KEY);
+  try { sessionStorage.removeItem(PENDING_CALENDAR_IMPORT_KEY); }
+  catch { /* Session storage may have become unavailable. */ }
 };
