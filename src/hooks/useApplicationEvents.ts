@@ -14,7 +14,7 @@ interface DbApplicationEvent {
   backfilled: boolean;
 }
 
-export type EventSnapshot = { key: string; events: ApplicationEvent[] };
+export type EventSnapshot = { key: string; byStatus: Map<string, ApplicationEvent[]> };
 
 interface UseApplicationEventsOptions {
   enabled?: boolean;
@@ -50,8 +50,8 @@ export const useApplicationEvents = (
   const [error, setError] = useState<string | null>(null);
 
   const [attempt, retry] = React.useReducer(n => n + 1, 0);
-  const snapshotKey = JSON.stringify([userId, jobsRevision, scope]);
-  const key = snapshotKey + ':' + attempt;
+  const snapshotKey = JSON.stringify([userId, jobsRevision]);
+  const key = JSON.stringify([snapshotKey, scope, attempt]);
   const lastUserIdRef = useRef<string | null>(null);
   const lastFetchedRef = useRef<string | null>(null);
   const inFlightRef = useRef<{
@@ -80,9 +80,14 @@ export const useApplicationEvents = (
       return;
     }
 
-    if (snapshot?.current?.key === snapshotKey) {
+    // An empty bucket is also complete evidence for this revision.
+    const requested = scope ? scope.split(',') : [];
+    const cached = snapshot?.current?.key === snapshotKey ? snapshot.current.byStatus : new Map<string, ApplicationEvent[]>();
+    const missing = requested.filter(status => !cached.has(status));
+    const selected = () => requested.flatMap(status => cached.get(status) ?? []);
+    if (scope && !missing.length) {
       lastFetchedRef.current = key;
-      setEvents(snapshot.current.events);
+      setEvents(selected());
       setError(null);
       setLoading(false);
       return;
@@ -102,7 +107,7 @@ export const useApplicationEvents = (
               .from('application_events')
               .select('id, job_id, user_id, from_status, to_status, occurred_on, created_at, backfilled', { count: 'exact' })
               .eq('user_id', userId);
-            if (scope) query.in('to_status', scope.split(','));
+            if (scope) query.in('to_status', missing);
             return query
               .order('occurred_on')
               .order('created_at')
@@ -141,8 +146,13 @@ export const useApplicationEvents = (
         setError(result.error);
       } else {
         const rows = result.events ?? [];
-        if (snapshot) snapshot.current = { key: snapshotKey, events: rows };
-        setEvents(rows);
+        if (scope && snapshot) {
+          for (const status of missing) cached.set(status, rows.filter(row => row.toStatus === status));
+          snapshot.current = { key: snapshotKey, byStatus: cached };
+          setEvents(selected());
+        } else {
+          setEvents(rows);
+        }
         lastFetchedRef.current = key;
       }
 

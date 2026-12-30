@@ -30,25 +30,29 @@ const shortcuts: Quick[] = ['toApply', 'offers', 'rejected'];
 const tabs: Quick[] = ['all', 'active'];
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:ring-2 focus:ring-primary/50';
 const selected = 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300';
-const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-900 dark:border-slate-600 focus:ring-2 focus:ring-primary/50';
+const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-800 dark:border-slate-600 focus:border-transparent dark:focus:border-transparent focus:ring-2 focus:ring-primary/50';
+
+function isDateField(field: FilterEditor): field is DateField {
+  return dateFields.some(key => field === key);
+}
 
 function clearField(value: BoardSelection, field: Field): BoardSelection {
+  if (isDateField(field)) return { ...value, dates: { ...value.dates, [field]: undefined } };
   switch (field) {
     default: return withTextRule(value, field);
     case 'status': return { ...value, statuses: undefined, excludeStatuses: false };
     case 'search': return { ...value, searchQuery: '' };
-    case 'dateAdded': case 'lastUpdated': case 'appliedOn': case 'rejectedOn': return { ...value, dates: { ...value.dates, [field]: undefined } };
     case 'statusDays': case 'appliedDays': return { ...value, [field]: undefined };
   }
 }
 
 export function activeFields(value: BoardSelection) {
   return fields.filter(field => {
+    if (isDateField(field)) return value.dates?.[field];
     switch (field) {
       default: return value.textRules?.[field];
       case 'status': return value.statuses?.length;
       case 'search': return value.searchQuery.trim();
-      case 'dateAdded': case 'lastUpdated': case 'appliedOn': case 'rejectedOn': return value.dates?.[field];
       case 'statusDays': case 'appliedDays': return value[field];
     }
   });
@@ -90,7 +94,7 @@ export function BoardFilters(props: Props) {
       const { min, max } = value[field];
       return min == null ? f.atMost + ' ' + max : max == null ? f.atLeast + ' ' + min : min + ' – ' + max;
     }
-    if (field !== 'dateAdded' && field !== 'lastUpdated' && field !== 'appliedOn' && field !== 'rejectedOn') {
+    if (!isDateField(field)) {
       const rule = value.textRules[field];
       return [f[rule.operator], rule.values.join(', ')].join(' · ');
     }
@@ -248,7 +252,7 @@ const Editor: React.FC<Props & {
       {textFields.some(key => field === key) && <React.Fragment key={editorRevision}>
         <TextEditor field={field as TextField} language={language} jobs={jobs} value={current} onChange={update} />
       </React.Fragment>}
-      {(field === 'dateAdded' || field === 'lastUpdated' || field === 'appliedOn' || field === 'rejectedOn') &&
+      {isDateField(field) &&
         <React.Fragment key={editorRevision}><DateEditor today={source.context.today} field={field} language={language} value={current} onChange={update} /></React.Fragment>}
       {(field === 'statusDays' || field === 'appliedDays') &&
         <React.Fragment key={editorRevision}><DurationEditor field={field} language={language} value={current} onChange={update} /></React.Fragment>}

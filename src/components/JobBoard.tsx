@@ -82,7 +82,7 @@ interface JobBoardProps {
   onEditJob: (job: JobApplication) => Promise<JobApplication>;
   onUpdateStatus: (id: string, status: ApplicationStatus) => Promise<void>;
   onDeleteJob: (id: string) => Promise<void>;
-  onRefetchJobs?: () => void | Promise<void>;
+  onRefetchJobs?: (reason?: 'retry') => void | Promise<void>;
   resolveCompanyForJob?: (job: JobApplication) => ResolvedJobCompany;
   companies?: Company[];
   companyUsageCounts?: Record<string, number>;
@@ -1868,7 +1868,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
           {roundsFailed ? t.board.roundsUnavailable : t.board.errorLoad}
           {onRefetchJobs && (
             <button type="button" className="rounded-lg px-3 py-2 underline focus:ring-2 focus:ring-primary/50"
-              onClick={() => { void onRefetchJobs(); }}>
+              onClick={() => { void onRefetchJobs('retry'); }}>
               {t.board.retry}
             </button>
           )}
@@ -2035,7 +2035,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             {onRefetchJobs && (
               <button
                 type="button"
-                onClick={() => { void onRefetchJobs(); }}
+                onClick={() => { void onRefetchJobs('retry'); }}
                 className="inline-flex items-center justify-center min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium shadow-sm hover:bg-blue-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
               >
                 {t.board.retry}

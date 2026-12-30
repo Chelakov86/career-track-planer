@@ -113,3 +113,22 @@ test('zero-day duration and invalid upper bounds keep the previous match', async
   await expect(dialog.getByRole('alert')).toHaveText(TRANSLATIONS.de.board.filters.invalidDays);
   await expect(matches).toBeVisible();
 });
+
+test('removing a history rule reuses events until a manual reload changes the revision', async ({ page }) => {
+  const backend = await setupMockSupabase(page);
+  backend.failRounds = true;
+  backend.events[0].to_status = 'APPLIED';
+  await page.addInitScript(id => sessionStorage.setItem('careertrack.boardState.' + id, JSON.stringify({
+    selection: { searchQuery: '', dates: { appliedOn: 'today', rejectedOn: 'today' } },
+  })), backend.userId);
+  await page.goto('/');
+  await expect(page.getByText('Zeige 0 von 1 Bewerbungen')).toBeVisible();
+  await page.getByRole('button', { name: 'Filter entfernen: Abgelehnt am' }).click();
+  await expect(page.getByText('Zeige 1 von 1 Bewerbungen')).toBeVisible();
+  expect(backend.getCounts.application_events).toBe(1);
+  backend.failRounds = false;
+  backend.events = [];
+  await page.getByRole('button', { name: TRANSLATIONS.de.board.retry }).click();
+  await expect(page.getByText('Zeige 0 von 1 Bewerbungen')).toBeVisible();
+  expect(backend.getCounts.application_events).toBe(2);
+});

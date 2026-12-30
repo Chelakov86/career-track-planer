@@ -223,7 +223,7 @@ const AppContent: React.FC = () => {
                 jobs={jobs}
                 jobsLoading={loading}
                 jobsError={loadFailed}
-                onRetryJobs={refetchJobs}
+                onRetryJobs={() => refetchJobs('retry')}
                 userId={user.id}
               />
             }
