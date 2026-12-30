@@ -1,7 +1,7 @@
 import { ApplicationEvent, ApplicationStatus as Status, JobApplication } from '../types';
 import { calendarDaysBetween, formatLocalDate, lastUpdatedDay } from './date';
 
-export const dateFields = ['dateAdded', 'lastUpdated', 'appliedOn', 'rejectedOn'] as const;
+export const dateFields = ['dateAdded', 'lastUpdated', 'appliedOn', 'rejectedOn', 'nextInterview'] as const;
 export type DateField = typeof dateFields[number];
 export const periods = ['today', 'yesterday', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth'] as const;
 export type Period = typeof periods[number] | number;
@@ -16,7 +16,7 @@ export interface BoardDates {
   appliedDays?: Duration;
 }
 
-export function resolveDates(rule: DateRule, today: string): Bounds {
+export function resolveDates(rule: DateRule, today: string, future = false): Bounds {
   if (typeof rule === 'object') return rule;
   const anchor = new Date(today + 'T12:00:00');
   const shift = (days: number) => {
@@ -24,7 +24,7 @@ export function resolveDates(rule: DateRule, today: string): Bounds {
     day.setDate(day.getDate() + days);
     return formatLocalDate(day);
   };
-  if (typeof rule === 'number') return { from: shift(1 - rule), to: today };
+  if (typeof rule === 'number') return future ? { from: today, to: shift(rule - 1) } : { from: shift(1 - rule), to: today };
   switch (rule) {
     case 'today': return { from: today, to: today };
     case 'yesterday': return { from: shift(-1), to: shift(-1) };
@@ -59,7 +59,7 @@ export function indexEvents(events: ApplicationEvent[]) {
   return index;
 }
 
-export type DateContext = { today: string; history?: ReturnType<typeof indexEvents> };
+export type DateContext = { today: string; now?: Date; history?: ReturnType<typeof indexEvents> };
 
 export function datePredicate(criteria: BoardDates, { today, history }: DateContext) {
   const { dates = {}, appliedDays, statusDays } = criteria;

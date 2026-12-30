@@ -5,15 +5,18 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { BoardClock, useBoardHistory } from '../hooks/useBoardDates';
 import { Age, ages, Bounds, DateContext, DateField, dateFields, DateRule, historyScope, periods, resolveDates } from '../lib/boardDates';
 import { calendarDaysBetween, formatLocalizedDateOnly } from '../lib/date';
-import { BoardSelection, emptySelection, quickFilters, evaluateBoard, selectBoardJobs, toggleStatus, textFilter, textFields, TextField, TextRule, withTextRule } from '../lib/jobBoardSelection';
+import { BoardSelection, emptySelection, quickFilters, evaluateBoard, selectBoardJobs, toggleStatus, needsRounds, ruleFields, RuleField, textFilter, textFields, TextField, TextRule, withTextRule } from '../lib/jobBoardSelection';
 import { ApplicationStatus, JobApplication, Language } from '../types';
 
-type Field = TextField | 'status' | DateField | Age | 'search';
+type Field = RuleField | 'roundCount' | 'roundStatuses' | 'status' | DateField | Age | 'search';
 export type FilterEditor = Field | 'menu';
-type Quick = keyof typeof quickFilters;
+type Quick = keyof typeof quickFilters | 'interviews' | 'feedback';
+const roundStatuses = ['scheduled', 'completed', 'awaiting_feedback'] as const;
 
 interface Props {
   clock: BoardClock;
+  roundsUnavailable: boolean;
+  retryRounds: () => void;
   evidence: { approximate: number; unknown: number };
   language: Language;
   jobs: JobApplication[];
@@ -25,9 +28,9 @@ interface Props {
   open: (field: FilterEditor | null) => void;
 }
 
-const fields: Field[] = ['status', ...textFields, ...dateFields, ...ages, 'search'];
-const shortcuts: Quick[] = ['toApply', 'offers', 'rejected'];
-const tabs: Quick[] = ['all', 'active'];
+const fields: Field[] = ['status', ...ruleFields, 'roundCount', 'roundStatuses', ...dateFields, ...ages, 'search'];
+const shortcuts: (keyof typeof quickFilters)[] = ['toApply', 'offers', 'rejected'];
+const tabs = ['all', 'active', 'interviews', 'feedback'] as const;
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 min-h-11 sm:min-h-9 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 focus:ring-2 focus:ring-primary/50';
 const selected = 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300';
 const input = 'min-w-0 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 dark:bg-slate-800 dark:border-slate-600 focus:border-transparent dark:focus:border-transparent focus:ring-2 focus:ring-primary/50';
@@ -42,7 +45,7 @@ function clearField(value: BoardSelection, field: Field): BoardSelection {
     default: return withTextRule(value, field);
     case 'status': return { ...value, statuses: undefined, excludeStatuses: false };
     case 'search': return { ...value, searchQuery: '' };
-    case 'statusDays': case 'appliedDays': return { ...value, [field]: undefined };
+    case 'roundCount': case 'roundStatuses': case 'statusDays': case 'appliedDays': return { ...value, [field]: undefined };
   }
 }
 
@@ -53,22 +56,29 @@ export function activeFields(value: BoardSelection) {
       default: return value.textRules?.[field];
       case 'status': return value.statuses?.length;
       case 'search': return value.searchQuery.trim();
-      case 'statusDays': case 'appliedDays': return value[field];
+      case 'roundCount': case 'roundStatuses': case 'statusDays': case 'appliedDays': return value[field];
     }
   });
 }
 
 function preset(key: Quick): BoardSelection {
+  if (key === 'interviews') return { ...emptySelection, dates: { nextInterview: { from: '', to: '' } } };
+  if (key === 'feedback') return { ...emptySelection, roundStatuses: ['awaiting_feedback'] };
   return { ...emptySelection, statuses: quickFilters[key] };
 }
 
 export function BoardFilters(props: Props) {
   const { language, jobs, value, onChange, editor, open, mobile, unavailable } = props;
-  const { filters: f, labels, status } = TRANSLATIONS[language].board;
+  const { filters: f, status } = TRANSLATIONS[language].board;
   const names = fieldNames(language);
-  const quickNames = { all: f.allStatuses, active: f.active, toApply: status.TO_APPLY, offers: f.offers, rejected: status.REJECTED };
+  const quickNames = { interviews: f.interviews, feedback: f.feedback, all: f.allStatuses, active: f.active, toApply: status.TO_APPLY, offers: f.offers, rejected: status.REJECTED };
   const active = activeFields(value);
-  const activeCount = React.useMemo(() => selectBoardJobs(jobs, preset('active')).length, [jobs]);
+  const counts = React.useMemo(() => ({
+    all: jobs.length,
+    active: selectBoardJobs(jobs, preset('active')).length,
+    interviews: selectBoardJobs(jobs, preset('interviews'), props.clock.context).length,
+    feedback: selectBoardJobs(jobs, preset('feedback')).length,
+  }), [jobs, props.clock.context]);
   const [expanded, setExpanded] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLButtonElement>(null);
@@ -90,48 +100,49 @@ export function BoardFilters(props: Props) {
   function describe(field: Field) {
     if (field === 'search') return value.searchQuery.trim();
     if (field === 'status') return [value.excludeStatuses && f.exclude, value.statuses?.map(s => status[s]).join(', ')].filter(Boolean).join(' · ');
-    if (field === 'statusDays' || field === 'appliedDays') {
+    if (field === 'roundStatuses') return value.roundStatuses.map(s => TRANSLATIONS[language].interviewRound.statuses[s]).join(', ');
+    if (field === 'roundCount' || field === 'statusDays' || field === 'appliedDays') {
       const { min, max } = value[field];
       return min == null ? f.atMost + ' ' + max : max == null ? f.atLeast + ' ' + min : min + ' – ' + max;
     }
     if (!isDateField(field)) {
       const rule = value.textRules[field];
-      return [f[rule.operator], rule.values.join(', ')].join(' · ');
+      if (rule.operator === 'empty' || rule.operator === 'present') return f[rule.operator];
+      return [f[rule.operator], rule.values.join(', ')].filter(Boolean).join(' · ');
     }
     const date = (day: string) => day ? formatLocalizedDateOnly(day, language) : '…';
     const range = value.dates[field];
-    if (typeof range === 'number') return f.rolling.replace('{count}', String(range));
+    if (typeof range === 'number') return (field === 'nextInterview' ? f.future : f.rolling).replace('{count}', String(range));
     if (typeof range === 'string') return f[range];
+    if (!range.from && !range.to) return f.upcoming;
     return date(range.from) + ' – ' + date(range.to);
   }
 
   return <div ref={root} className="relative shrink-0 text-sm text-slate-700 dark:text-slate-200">
     <div role="group" aria-label={f.quick} className="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-gray-200 dark:border-slate-700">
       {tabs.map(key => {
-        const statuses = quickFilters[key];
-        const pressed = key === 'all' ? !active.length : active.length === 1 && !value.excludeStatuses &&
-          value.statuses?.length === statuses.length && statuses.every(s => value.statuses?.includes(s));
-        return <button key={key} ref={key === 'all' ? all : undefined} type="button" aria-pressed={pressed}
+        const next = value.dates?.nextInterview;
+        const pressed = key === 'all' ? !active.length : active.length === 1 && (
+          key === 'interviews' ? Boolean(next && typeof next === 'object' && !next.from && !next.to) :
+          key === 'feedback' ? value.roundStatuses?.length === 1 && value.roundStatuses[0] === 'awaiting_feedback' :
+          !value.excludeStatuses && value.statuses?.length === quickFilters.active.length &&
+            quickFilters.active.every(s => value.statuses?.includes(s))
+        );
+        const unknown = unavailable || (props.roundsUnavailable && needsRounds(preset(key)));
+        return <button key={key} title={key === 'interviews' ? f.upcoming : undefined} ref={key === 'all' ? all : undefined} type="button" aria-pressed={pressed}
           className={`${button} !rounded-none border-b-2 ${pressed ? 'border-primary text-primary dark:text-blue-400' : 'border-transparent'}`}
           onClick={() => { onChange(preset(key)); open(null); }}>
           {quickNames[key]}
           <span className={`rounded-full px-2 py-0.5 text-xs tabular-nums ${pressed ? selected : 'bg-gray-100 dark:bg-slate-800'}`}>
-            {unavailable ? '–' : key === 'all' ? jobs.length : activeCount}
+            {unknown ? '–' : counts[key]}
           </span>
         </button>;
       })}
-      <button type="button" className={`${button} ml-auto`} aria-expanded={editor === 'status'}
-        onClick={() => open(editor === 'status' ? null : 'status')}>
-        {labels.status} <ChevronDown size={15} />
-      </button>
-      <button type="button" className={button} aria-expanded={editor === 'appliedOn'}
-        onClick={() => open(editor === 'appliedOn' ? null : 'appliedOn')}>
-        {names.appliedOn} <ChevronDown size={15} />
-      </button>
-      <button type="button" className={button} aria-expanded={editor === 'location'}
-        onClick={() => open(editor === 'location' ? null : 'location')}>
-        {names.location} <ChevronDown size={15} />
-      </button>
+      {(['status', 'location', 'appliedOn', 'nextInterview'] as const).map(field =>
+        <button key={field} type="button" className={button + (field === 'status' ? ' ml-auto' : '')}
+          aria-expanded={editor === field} onClick={() => open(editor === field ? null : field)}>
+          {names[field]} <ChevronDown size={15} />
+        </button>)}
     </div>
     {active.length > 0 && <div className="flex flex-wrap gap-2 items-center pt-2" data-testid="filter-chips">
       {active.slice(0, expanded ? undefined : 2).map(field => (
@@ -158,10 +169,10 @@ const Editor: React.FC<Props & {
   fallback: { current: HTMLButtonElement | null };
   quickNames: Record<Quick, string>;
 }> = ({
-  value, onChange, jobs, language, mobile, unavailable: jobsUnavailable, clock, evidence, open, initial, fallback, quickNames,
+  value, onChange, jobs, language, mobile, unavailable: jobsUnavailable, roundsUnavailable, retryRounds, clock, evidence, open, initial, fallback, quickNames,
 }) => {
   const board = TRANSLATIONS[language].board;
-  const { filters: f, labels, status } = board;
+  const { filters: f, status } = board;
   const names = fieldNames(language);
   const [draft, setDraft] = useState(value);
   const current = mobile ? draft : value;
@@ -184,14 +195,26 @@ const Editor: React.FC<Props & {
   const scope = mobile ? historyScope(current, jobs) : clock.scope;
   const preview = useBoardHistory(clock, scope === clock.scope ? '' : scope);
   const source = scope === clock.scope ? clock : preview;
-  const unavailable = jobsUnavailable || source.pending;
+  const missingRounds = roundsUnavailable && needsRounds(current);
+  const unavailable = jobsUnavailable || source.pending || missingRounds;
+  const applyButton = useRef<HTMLButtonElement>(null);
+  const hadRetry = useRef(false);
+  React.useLayoutEffect(() => {
+    // Removing the focused retry button can leave keyboard focus on the page body.
+    if (mobile && hadRetry.current && !missingRounds && document.activeElement === document.body) {
+      const target = unavailable ? panel.current?.querySelector('button') : applyButton.current;
+      target?.focus();
+    }
+    hadRetry.current = mobile && missingRounds;
+  }, [mobile, missingRounds, unavailable]);
   const result = mobile && !unavailable ? evaluateBoard(jobs, current, source.context) : null;
   const count = result?.items.length ?? 0;
   const matches = textFilter(query);
   const quick = shortcuts.filter(key => matches(quickNames[key]));
   const groups = [
-    { title: f.application, keys: ['status', 'search', ...textFields] as const },
-    { title: f.period, keys: [...dateFields, ...ages] as const },
+    { title: f.application, keys: ['status', 'search', ...ruleFields] as const },
+    { title: f.period, keys: [...dateFields.filter(key => key !== 'nextInterview'), ...ages] as const },
+    { title: f.interviews, keys: ['nextInterview', 'roundCount', 'roundStatuses'] as const },
   ].map(group => ({ ...group, keys: group.keys.filter(key => matches(names[key])) }));
 
   const content = <div ref={panel} role="dialog" aria-modal={mobile || undefined} aria-labelledby="filter-sheet-title"
@@ -252,9 +275,22 @@ const Editor: React.FC<Props & {
       {textFields.some(key => field === key) && <React.Fragment key={editorRevision}>
         <TextEditor field={field as TextField} language={language} jobs={jobs} value={current} onChange={update} />
       </React.Fragment>}
+      {(field === 'salary' || field === 'link') && (['empty', 'present'] as const).map(operator =>
+        <button key={operator} type="button" className={button + (current.textRules?.[field]?.operator === operator ? ' ' + selected : '')}
+          aria-pressed={current.textRules?.[field]?.operator === operator}
+          onClick={() => update(withTextRule(current, field, { operator, values: [] }))}>{f[operator]}</button>)}
+      {field === 'roundStatuses' && roundStatuses.map(s => {
+        const existing = current.roundStatuses ?? [];
+        const checked = existing.includes(s);
+        const next = checked ? existing.filter(item => item !== s) : [...existing, s];
+        return <button key={s} type="button" className={button + (checked ? ' ' + selected : '')}
+          aria-pressed={checked} onClick={() => update({ ...current, roundStatuses: next.length ? next : undefined })}>
+          {checked && <Check size={15} />}{TRANSLATIONS[language].interviewRound.statuses[s]}
+        </button>;
+      })}
       {isDateField(field) &&
         <React.Fragment key={editorRevision}><DateEditor today={source.context.today} field={field} language={language} value={current} onChange={update} /></React.Fragment>}
-      {(field === 'statusDays' || field === 'appliedDays') &&
+      {(field === 'roundCount' || field === 'statusDays' || field === 'appliedDays') &&
         <React.Fragment key={editorRevision}><DurationEditor field={field} language={language} value={current} onChange={update} /></React.Fragment>}
       {field !== 'menu' && <button type="button" className={button} onClick={() => {
         update(clearField(current, field));
@@ -267,10 +303,13 @@ const Editor: React.FC<Props & {
       resetEditor();
       setExclude(false);
     }}>{f.reset}</button>
+    {mobile && missingRounds && <div role="alert">{board.roundsUnavailable}
+      <button type="button" className={button + ' underline'} onClick={retryRounds}>{board.retry}</button>
+    </div>}
     <HistoryNotice clock={source} evidence={result?.evidence ?? evidence} language={language} />
     {mobile && <div className="flex gap-2">
       <button type="button" className={button} onClick={() => open(null)}>{board.cancel}</button>
-      <button type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700 disabled:opacity-50`}
+      <button ref={applyButton} type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700 disabled:opacity-50`}
         onClick={() => { onChange(draft); open(null); }}>
         <span aria-live="polite">{unavailable ? '–' : count === 1 ? f.applyOne : f.apply.replace('{count}', String(count))}</span>
       </button>
@@ -305,7 +344,9 @@ function DateEditor({ field, language, value, onChange, today }: RuleProps & { f
   const [draft, setDraft] = useState<Bounds>();
   const [custom, setCustom] = useState<string>();
   const [error, setError] = useState('');
-  const bounds = draft ?? (rule ? resolveDates(rule, today) : { from: '', to: '' });
+  const future = field === 'nextInterview';
+  const options = future ? ['today', 'thisWeek', 'thisMonth'] as const : periods;
+  const bounds = draft ?? (rule ? resolveDates(rule, today, future) : { from: '', to: '' });
   function commit(next?: DateRule) {
     setError('');
     setDraft(undefined);
@@ -326,17 +367,19 @@ function DateEditor({ field, language, value, onChange, today }: RuleProps & { f
       </label>)}
     </div>
     <div className="flex flex-wrap gap-1">
-      {[...periods, 7, 14, 30, 90].map(period =>
+      {future && <button type="button" className={button} aria-pressed={Boolean(rule && !bounds.from && !bounds.to)}
+        onClick={() => commit({ from: '', to: '' })}>{f.upcoming}</button>}
+      {[...options, 7, 14, 30, 90].map(period =>
         <button key={period} type="button" className={button + (period === rule ? ' ' + selected : '')}
           aria-pressed={period === rule} onClick={() => commit(period)}>
-          {typeof period === 'number' ? f.rolling.replace('{count}', String(period)) : f[period]}
+          {typeof period === 'number' ? (future ? f.future : f.rolling).replace('{count}', String(period)) : f[period]}
         </button>)}
     </div>
-    <label className="flex items-center gap-2">{f.customDays}
+    <label className="flex items-center gap-2">{future ? f.futureDays : f.customDays}
       <input type="number" min={1} className={input + ' max-w-28'} value={custom ?? (typeof rule === 'number' ? rule : '')}
         onChange={({ target }) => {
           const n = target.valueAsNumber;
-          if (!Number.isSafeInteger(n) || n < 1 || n > calendarDaysBetween('0100-01-01', today) + 1) {
+          if (!Number.isSafeInteger(n) || n < 1 || n > (future ? calendarDaysBetween(today, '9999-12-31') : calendarDaysBetween('0100-01-01', today)) + 1) {
             setCustom(target.value);
             setError(f.invalidWindow);
           } else commit(n);
@@ -346,7 +389,7 @@ function DateEditor({ field, language, value, onChange, today }: RuleProps & { f
   </>;
 }
 
-function DurationEditor({ field, language, value, onChange }: RuleProps & { field: Age }) {
+function DurationEditor({ field, language, value, onChange }: RuleProps & { field: Age | 'roundCount' }) {
   const f = TRANSLATIONS[language].board.filters;
   const rule = value[field];
   const [mode, setMode] = useState(rule?.max == null ? 'atLeast' : rule.min == null ? 'atMost' : 'between');
@@ -373,13 +416,14 @@ function DurationEditor({ field, language, value, onChange }: RuleProps & { fiel
       onChange={e => update(mode, e.target.value, max)} /></label>}
     {mode !== 'atLeast' && <label>{f.atMost}<input className={input} type="number" min={0} value={max}
       onChange={e => update(mode, min, e.target.value)} /></label>}
-    {invalid && <p role="alert" className="text-red-700 dark:text-red-300">{f.invalidDays}</p>}
+    {invalid && <p role="alert" className="text-red-700 dark:text-red-300">{field === 'roundCount' ? f.invalidCount : f.invalidDays}</p>}
   </>;
 }
 
 function fieldNames(language: Language) {
   const { labels, filters, table } = TRANSLATIONS[language].board;
-  return { ...labels, appliedOn: filters.appliedOn, rejectedOn: filters.rejectedOn,
+  return { ...labels, nextInterview: filters.nextInterview, roundCount: filters.roundCount,
+    roundStatuses: filters.roundStatuses, appliedOn: filters.appliedOn, rejectedOn: filters.rejectedOn,
     statusDays: filters.statusDays, appliedDays: filters.appliedDays, company: table.columns.company, position: table.columns.position,
     location: filters.location, search: filters.search };
 }
@@ -491,7 +535,8 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
     // The board ignores a blank rule while the editor retains the comparison and empty-value choice.
     const next = { ...rule, ...patch };
     setRule(next);
-    onChange(withTextRule(value, field, next));
+    const presenceOnly = next.operator === 'empty' || next.operator === 'present';
+    onChange(withTextRule(value, field, presenceOnly ? { operator: next.operator, values: [] } : next));
   }
   // A blank draft must keep its own input while adjacent values remain active.
   const [rows, setRows] = useState(() => (rule.values.length ? rule.values : [''])
@@ -509,6 +554,7 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
       editRows([...rows.filter(row => row.text.trim()), { id: nextId.current++, text }]);
     }
   }
+  const presence = operator === 'empty' || operator === 'present';
   const negative = operator === 'exclude' || operator === 'notContains';
   return <>
     <select aria-label={f.comparison} className={input} value={operator} onChange={e => {
@@ -517,8 +563,12 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
     }}>
       {(['include', 'exclude', 'contains', 'notContains'] as const).map(key =>
         <option key={key} value={key}>{f[key]}</option>)}
+      {(field === 'location' || field === 'notes') && <>
+        <option value="empty">{f.empty}</option>
+        <option value="present">{f.present}</option>
+      </>}
     </select>
-    {rows.map(({ id, text }, i) => <div key={id} className="flex items-center">
+    {!presence && rows.map(({ id, text }, i) => <div key={id} className="flex items-center">
       <input className={input} aria-label={name + ' ' + (i + 1)} value={text} onChange={e => {
         editRows(rows.map(row => row.id === id ? { id, text: e.target.value } : row));
       }} />
@@ -530,7 +580,7 @@ function TextEditor({ language, jobs, value, onChange, field }: Omit<SearchProps
         <input type="checkbox" checked={Boolean(rule.includeEmpty)} onChange={e => update({ includeEmpty: e.target.checked })} />
         {f.includeEmpty}
       </label>}
-    {existing.length > 0 && <fieldset>
+    {!presence && existing.length > 0 && <fieldset>
       <legend className="font-semibold mb-1">{f.existing}</legend>
       <input type="search" className={input} aria-label={f.findValues} placeholder={f.findValues}
         value={query} onChange={e => setQuery(e.target.value)} />
