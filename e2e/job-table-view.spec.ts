@@ -323,7 +323,8 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     const { jobs } = buildLargeDataset(26);
     // Put all 26 jobs in RESEARCH so filtering to RESEARCH has 26 items (2 pages: 25 + 1)
     const allResearch = jobs.map((job) => ({ ...job, status: 'RESEARCH' as const }));
-    await mockBoardBackend(page, { jobs: allResearch, rounds: [] });
+    const backend = await mockBoardBackend(page, { jobs: allResearch, rounds: [] });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
 
     await navigateTo(page, '/');
     await page.getByTestId('view-toggle-table').click();
@@ -352,7 +353,15 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
 
     // Use Move on the sole row on page 2 to move it from RESEARCH -> APPLIED
     const lastRow = page.getByTestId(rowTestId).first();
-    await lastRow.getByRole('button', { name: /Verschieben/ }).click();
+    const move = lastRow.getByRole('button', { name: /Verschieben/ });
+    await page.route('**/rest/v1/jobs?*', route => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 400, json: { message: 'Rejected' } }) : route.fallback(), { times: 1 });
+    await move.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Beworben', exact: true }).click();
+    await expect(page.getByText(TRANSLATIONS.de.board.errorStatusUpdate)).toBeVisible();
+    await expect(page.getByTestId('table-pagination-page')).toContainText('Seite 2 von 2');
+    await expect(move).toBeFocused();
+    await page.keyboard.press('Enter');
 
     const moveDialog = page.getByRole('dialog', { name: /Verschieben nach/ });
     await expect(moveDialog).toBeVisible();
@@ -367,7 +376,12 @@ test.describe('Job Board Table & Mobile List views (#92)', () => {
     // Undo toast restores it to RESEARCH -> 26 items again
     const undoBtn = page.getByRole('button', { name: 'Rückgängig', exact: true });
     await expect(undoBtn).toBeVisible();
+    await expect(page.getByText(/→ Beworben/)).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Zeige 25 von 26' })).toBeFocused();
     await undoBtn.click();
+    await expect.poll(() => backend.events.map(event => [event.from_status, event.to_status])).toEqual([
+      ['RESEARCH', 'APPLIED'], ['APPLIED', 'RESEARCH'],
+    ]);
     await expect(page.getByText(/Zeige 26 von 26 Bewerbungen/)).toBeVisible();
     await expect(page.getByTestId('table-pagination-page')).toContainText('Seite 1 von 2');
 
@@ -763,4 +777,225 @@ test('replacing the only excluded location preserves Include empty until removal
   await comparison.selectOption('notContains');
   await field.fill('Berlin');
   await expect(includeEmpty).not.toBeChecked();
+});
+
+test('CSV scope counts applications and exports ordered matches across pages with all rounds', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(27);
+  data.jobs.forEach((job, i) => { job.status = i === 26 ? 'REJECTED' : 'APPLIED'; });
+  await mockBoardBackend(page, data);
+  const board = TRANSLATIONS.de.board;
+  await navigateTo(page, '/');
+  await page.getByRole('button', { name: 'Aktiv 26' }).click();
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: 'Weiter', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: board.exportCSV });
+  for (const all of [false, true]) {
+    if (isMobile) await page.getByTitle(board.filters.moreActionsTitle).click();
+    await page.getByRole('button', { name: board.exportCSV, exact: true }).click();
+    await expect(dialog.getByRole('radio', { name: /26/ })).toBeChecked();
+    const entire = dialog.getByRole('radio', { name: /27/ });
+    await expect(entire).toBeVisible();
+    if (all) await entire.check();
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: board.exportCSV }).click();
+    const csv = await (await download).createReadStream();
+    const chunks = [];
+    for await (const chunk of csv) chunks.push(chunk);
+    const rows = Buffer.concat(chunks).toString('utf8').split('\n').slice(1);
+    expect(rows).toHaveLength(all ? 28 : 27);
+    expect(rows[0]).toContain(all ? 'Company 027' : 'Company 026');
+    expect(rows.at(-2)).toContain('Recruiter Screen');
+    expect(rows.at(-1)).toContain('Technical Deep Dive');
+    await expect(isMobile ? page.getByTitle(board.filters.moreActionsTitle) : page.getByTitle(board.exportCSV)).toBeFocused();
+  }
+});
+
+test('CSV retry blocks missing rounds for both scopes and missing history only for matches', async ({ page, isMobile }) => {
+  const backend = await mockBoardBackend(page, buildLargeDataset(2));
+  backend.failRounds = true;
+  backend.failAt = 0;
+  await page.addInitScript(id => {
+    localStorage.setItem('career_track_language', 'en');
+    localStorage.setItem('career_track_theme', 'dark');
+    sessionStorage.setItem('careertrack.boardState.' + id, JSON.stringify({
+      selection: { searchQuery: '', dates: { appliedOn: 'today' } },
+    }));
+  }, backend.userId);
+  const board = TRANSLATIONS.en.board;
+  await navigateTo(page, '/');
+  await expect(page.getByText(board.filters.historyError, { exact: false })).toBeVisible();
+  const opener = isMobile ? page.getByTitle(board.filters.moreActionsTitle) : page.getByTitle(board.exportCSV);
+  if (isMobile) await opener.click();
+  await page.getByRole('button', { name: board.exportCSV, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: board.exportCSV });
+  const submit = dialog.getByRole('button', { name: board.exportCSV });
+  const retry = dialog.getByRole('button', { name: board.retry });
+  await expect(dialog.getByRole('alert')).toContainText(board.csvRoundsError);
+  await expect(submit).toBeDisabled();
+  await dialog.getByRole('radio', { name: /All applications/ }).check();
+  await expect(submit).toBeDisabled();
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => backend.getCounts.interview_rounds).toBeGreaterThan(1);
+  await expect(retry).toBeFocused();
+  backend.failRounds = false;
+  await page.keyboard.press('Enter');
+  await expect(submit).toBeEnabled();
+  await dialog.getByRole('radio', { name: /Matching applications/ }).check();
+  await expect(dialog.getByRole('alert')).toContainText(board.filters.historyError);
+  await expect(submit).toBeDisabled();
+  backend.failAt = -1;
+  await retry.click();
+  await expect(submit).toBeEnabled();
+  await expect(submit).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(opener).toBeFocused();
+});
+
+test('filtered board exposes every move destination during drag and from the keyboard', async ({ page, isMobile }) => {
+  const data = buildLargeDataset(1);
+  data.jobs[0].status = 'APPLIED';
+  await mockBoardBackend(page, data);
+  await navigateTo(page, '/');
+  const board = TRANSLATIONS.de.board;
+  await page.getByRole('button', { name: 'Aktiv 1' }).click();
+  const columns = page.getByTestId('job-board').locator('[data-column-id]');
+  await expect(columns).toHaveCount(1);
+  await page.getByRole('button', { name: board.filters.showEmptyColumns }).click();
+  await expect(columns).toHaveCount(6);
+  await page.getByRole('button', { name: board.filters.hideEmptyColumns }).click();
+  await expect(columns).toHaveCount(1);
+  const card = page.locator('#column-APPLIED .job-card');
+  if (isMobile) {
+    await card.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 100, clientY: 400 }] });
+    await expect(columns).toHaveCount(6);
+    await card.dispatchEvent('touchcancel');
+  } else {
+    const transfer = await page.evaluateHandle(() => new DataTransfer());
+    await card.dispatchEvent('dragstart', { dataTransfer: transfer });
+    await expect(columns).toHaveCount(6);
+    await card.dispatchEvent('dragend', { dataTransfer: transfer });
+    await transfer.dispose();
+  }
+  await expect(columns).toHaveCount(1);
+  await card.getByRole('button', { name: board.moveTo, exact: true }).focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  for (const status of STATUSES) {
+    const target = dialog.getByRole('button', { name: board.status[status], exact: true });
+    if (status === 'APPLIED') await expect(target).toBeDisabled();
+    else await expect(target).toBeEnabled();
+  }
+  await dialog.getByRole('button', { name: board.status.REJECTED, exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: board.filters.noResults })).toBeVisible();
+  await page.getByRole('button', { name: board.undo, exact: true }).click();
+  await expect(card).toBeVisible();
+
+  // Drop on a previously hidden column.
+  const destination = page.locator('[data-column-id="REJECTED"]');
+  if (isMobile) {
+    await card.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 100, clientY: 400 }] });
+    await destination.scrollIntoViewIfNeeded();
+    const box = await destination.boundingBox();
+    await card.dispatchEvent('touchmove', {
+      touches: [{ identifier: 1, clientX: box.x + 30, clientY: box.y + 25 }],
+    });
+    await card.dispatchEvent('touchend');
+  } else {
+    // Move past the browser drag threshold before resolving the hidden target.
+    await card.hover();
+    const source = await card.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(source.x + 200, source.y + 30);
+    await expect(columns).toHaveCount(6);
+    const target = await page.locator('[data-column-id="RESEARCH"]').boundingBox();
+    await page.mouse.move(target.x + 120, target.y + 80, { steps: 6 });
+    await page.mouse.move(target.x + 120, target.y + 100);
+    await page.mouse.up();
+  }
+  await expect(page.getByRole('heading', { name: board.filters.noResults })).toBeVisible();
+});
+
+test('Undo refreshes days since applying from the reverse Application Event', async ({ page }) => {
+  const backend = await setupMockSupabase(page);
+  if (!process.env.TEST_TAILWIND_PATH) await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
+  backend.jobs[0].status = 'APPLIED';
+  backend.events[0].to_status = 'APPLIED';
+  backend.events[0].occurred_on = '2020-01-01';
+  await page.addInitScript(id => sessionStorage.setItem('careertrack.boardState.' + id, JSON.stringify({
+    selection: { searchQuery: '', appliedDays: { min: 1 } },
+  })), backend.userId);
+  await page.goto('/');
+  await expect(page.getByText('Zeige 1 von 1 Bewerbungen')).toBeVisible();
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: /Verschieben nach/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Recherche', exact: true }).click();
+  await expect.poll(() => backend.getCounts.application_events).toBe(2);
+  await expect(page.getByText('Zeige 1 von 1 Bewerbungen')).toBeVisible();
+  await page.getByRole('button', { name: 'Rückgängig', exact: true }).click();
+  await expect(page.getByText('Zeige 0 von 1 Bewerbungen')).toBeVisible();
+});
+
+for (const editStatus of [false, true]) {
+  const scenario = editStatus ? 'an explicit status edit' : 'a notes-only edit';
+  test('saving ' + scenario + ' after a pending move', async ({ page }) => {
+    const backend = await mockBoardBackend(page, { jobs: buildLargeDataset(1).jobs, rounds: [] });
+    const board = TRANSLATIONS.de.board;
+    await page.goto('/');
+    const card = page.locator('.job-card');
+    let releaseMove: () => void;
+    const pending = new Promise<void>(resolve => { releaseMove = resolve; });
+    await page.route('**/rest/v1/jobs?*', async route => {
+      if (route.request().method() === 'PATCH') await pending;
+      await route.fallback();
+    });
+    await card.getByRole('button', { name: board.moveTo }).click();
+    await page.getByRole('dialog').getByRole('button', { name: board.status.APPLIED, exact: true }).click();
+    try {
+      await card.getByRole('button', { name: board.editJob }).click();
+      await page.locator('#job-notes').fill('Updated while moving');
+    } finally {
+      releaseMove();
+    }
+    await expect(page.getByText(/→ Beworben/)).toBeVisible();
+    if (editStatus) await page.locator('#job-status').selectOption('OFFER');
+    const save = page.waitForRequest(request => request.method() === 'PATCH' && request.url().includes('/rest/v1/jobs?'));
+    await page.getByRole('button', { name: board.save, exact: true }).click();
+    const payload = (await save).postDataJSON();
+    await expect.poll(() => backend.jobs[0].notes).toBe('Updated while moving');
+    expect(backend.jobs[0].status).toBe(editStatus ? 'OFFER' : 'APPLIED');
+    if (editStatus) expect(payload.status).toBe('OFFER');
+    else expect(payload).not.toHaveProperty('status');
+    expect(backend.events.map(event => event.to_status)).toEqual(editStatus ? ['APPLIED', 'OFFER'] : ['APPLIED']);
+  });
+}
+
+test('focused Undo survives the timeout and closing restores results focus', async ({ page }) => {
+  await mockBoardBackend(page, buildLargeDataset(1));
+  await page.clock.install();
+  await page.goto('/');
+  const board = TRANSLATIONS.de.board;
+  await page.getByTestId('view-toggle-table').click();
+  await page.getByRole('button', { name: /Verschieben nach/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: board.status.APPLIED, exact: true }).click();
+  const undo = page.getByRole('button', { name: board.undo, exact: true });
+  await undo.focus();
+  await page.clock.fastForward(7000);
+  await expect(undo).toBeFocused();
+  await page.keyboard.press('Tab');
+  const close = page.getByRole('status').getByRole('button', { name: board.close, exact: true });
+  await page.clock.fastForward(7000);
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(undo).toBeHidden();
+  await expect(page.getByRole('status').filter({ hasText: 'Zeige 1 von 1' })).toBeFocused();
+
+  await page.getByRole('button', { name: /Verschieben nach/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: board.status.OFFER, exact: true }).click();
+  await undo.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(undo).not.toBeFocused();
+  await page.clock.fastForward(7000);
+  await expect(undo).toBeHidden();
 });

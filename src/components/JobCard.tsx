@@ -33,6 +33,7 @@ interface JobCardProps {
     onTouchStart: (e: React.TouchEvent, job: JobApplication) => void;
     onTouchMove?: (e: React.TouchEvent) => void;
     onTouchEnd?: () => void;
+    onTouchCancel?: () => void;
 }
 
 export const JobCard: React.FC<JobCardProps> = React.memo(({
@@ -56,7 +57,8 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     onDragEnd,
     onTouchStart,
     onTouchMove,
-    onTouchEnd
+    onTouchEnd,
+    onTouchCancel
 }) => {
     const t = TRANSLATIONS[language];
     const cardRef = useRef<HTMLDivElement | null>(null);
@@ -133,6 +135,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
     return (
         <div
             ref={cardRef}
+            data-job-id={isGhost ? undefined : job.id}
             data-company-id={companyIdentity?.id ?? undefined}
             data-company-stale={companyStale ? 'true' : undefined}
             data-company-discovery-eligible={companyDiscoveryEligible ? 'true' : 'false'}
@@ -149,6 +152,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             onTouchStart={(e) => !isGhost && onTouchStart(e, job)}
             onTouchMove={!isGhost ? onTouchMove : undefined}
             onTouchEnd={!isGhost ? onTouchEnd : undefined}
+            onTouchCancel={!isGhost ? onTouchCancel : undefined}
         >
             {accentBar && (
                 <div aria-hidden="true" className={`absolute left-0 top-0 bottom-0 w-1 rounded-l-xl ${accentBar}`} />

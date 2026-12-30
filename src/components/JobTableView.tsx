@@ -15,6 +15,7 @@ import { TRANSLATIONS } from '../constants';
 import { APPLICATION_STATUS_THEME } from '../lib/statusTheme';
 import { formatUpdatedAt } from '../lib/date';
 import {
+  boardScrollBehavior,
   formatLastUpdatedDate,
   formatNextScheduledInterview,
   getNextScheduledInterviewRound,
@@ -88,7 +89,7 @@ export const JobTableView: React.FC<JobTableViewProps> = ({
     onPageChange(clamped);
 
     if (isMobile) {
-      mobileTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      mobileTopRef.current?.scrollIntoView({ behavior: boardScrollBehavior(), block: 'start' });
     } else {
       tableScrollRef.current?.scrollTo({ top: 0 });
     }
