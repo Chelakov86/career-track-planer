@@ -59,3 +59,9 @@ test.describe('Localized date formatting', () => {
         expect(formatRelativeTime(twoDaysAgo, '2026-08-05', 'de', now)).toBe('05.08.2026');
     });
 });
+
+test('relative labels use calendar boundaries after daylight saving changes', () => {
+    const now = new Date(2026, 2, 30, 0, 30);
+    const previousDay = new Date(2026, 2, 29, 18).toISOString();
+    expect(formatRelativeTime(previousDay, '', 'en', now)).toBe('yesterday');
+});

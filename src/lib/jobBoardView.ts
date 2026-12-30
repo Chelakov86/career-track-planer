@@ -1,5 +1,5 @@
 import { InterviewRound, JobApplication, Language } from '../types';
-import { formatLocalDate, formatLocalizedDateOnly } from './date';
+import { formatLocalDate, formatLocalizedDateOnly, lastUpdatedDay } from './date';
 
 export type BoardViewMode = 'board' | 'table';
 
@@ -78,15 +78,8 @@ export const formatLastUpdatedDate = (
   job: JobApplication,
   language: Language
 ): string => {
-  if (job.updatedAt) {
-    const parsed = new Date(job.updatedAt);
-    if (!Number.isNaN(parsed.getTime())) {
-      const formatted = formatLocalizedDateOnly(formatLocalDate(parsed), language);
-      if (formatted) return formatted;
-    }
-  }
-
-  return formatLocalizedDateOnly(job.lastUpdated, language) || job.lastUpdated || MISSING_VALUE_PLACEHOLDER;
+  const day = lastUpdatedDay(job.updatedAt, job.lastUpdated);
+  return formatLocalizedDateOnly(day, language) || day || MISSING_VALUE_PLACEHOLDER;
 };
 
 export interface PaginatedResult<T> {

@@ -172,6 +172,8 @@ const AppContent: React.FC = () => {
             path="/"
             element={
               <JobBoard
+                key={user.id}
+                jobsRevision={jobsRevision}
                 jobs={jobs}
                 userId={user.id}
                 onAddJob={addJob}
@@ -221,7 +223,7 @@ const AppContent: React.FC = () => {
                 jobs={jobs}
                 jobsLoading={loading}
                 jobsError={loadFailed}
-                onRetryJobs={refetchJobs}
+                onRetryJobs={() => refetchJobs('retry')}
                 userId={user.id}
               />
             }

@@ -241,9 +241,9 @@ export const useJobs = (user: User | null) => {
         };
     }, [userId, fetchJobs]);
 
-    const refetchJobs = useCallback(async () => {
+    const refetchJobs = useCallback(async (reason?: 'retry') => {
         if (userId && activeUserIdRef.current === userId) {
-            await fetchJobs(userId, { force: true, source: 'manual' });
+            await fetchJobs(userId, { force: true, bumpRevisionOnSuccess: reason === 'retry', source: 'manual' });
         }
     }, [userId, fetchJobs]);
 

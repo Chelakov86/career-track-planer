@@ -182,13 +182,7 @@ test.describe('Job Board table/list view utilities', () => {
 });
 
 test.describe('Existing board selection (#149)', () => {
-  const criteria: BoardSelection = {
-    searchQuery: '',
-    dateAddedFrom: '',
-    dateAddedTo: '',
-    lastUpdatedFrom: '',
-    lastUpdatedTo: '',
-  };
+  const criteria: BoardSelection = emptySelection;
 
   test('returns a separate array in source order even without filters', () => {
     const jobs = Object.freeze([makeJob({ id: 'b' }), makeJob({ id: 'a' })]);
@@ -231,7 +225,7 @@ test.describe('Existing board selection (#149)', () => {
     expect(filter('notContains', true)).toEqual(['Köln', '  ', undefined]);
   });
 
-  test('combines alternative statuses with both inclusive date ranges using lastUpdated, not updatedAt', () => {
+  test('combines alternative statuses with both inclusive date ranges with fallback dates', () => {
     const jobs = [
       makeJob({ id: 'start', lastUpdated: '2026-05-03' }),
       makeJob({ id: 'end', status: ApplicationStatus.OFFER, dateAdded: '2026-05-02', lastUpdated: '2026-05-04' }),
@@ -240,13 +234,13 @@ test.describe('Existing board selection (#149)', () => {
       makeJob({ lastUpdated: '2026-05-05' }),
       makeJob({ dateAdded: '2026-05-03', lastUpdated: '2026-05-03' }),
     ];
-    const result = selectBoardJobs(jobs, {
+    const result = selectBoardJobs(jobs.map(job => ({ ...job, updatedAt: 'invalid' })), {
       statuses: [ApplicationStatus.RESEARCH, ApplicationStatus.OFFER],
       searchQuery: 'acme',
-      dateAddedFrom: '2026-05-01',
-      dateAddedTo: '2026-05-02',
-      lastUpdatedFrom: '2026-05-03',
-      lastUpdatedTo: '2026-05-04',
+      dates: {
+        dateAdded: { from: '2026-05-01', to: '2026-05-02' },
+        lastUpdated: { from: '2026-05-03', to: '2026-05-04' },
+      },
     });
     expect(result.map(job => job.id)).toEqual(['start', 'end']);
   });

@@ -1,5 +1,5 @@
 import { fetchAllRows } from '../lib/fetchAllRows';
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ApplicationEvent, ApplicationStatus, User } from '../types';
 import { supabase } from '../lib/supabase';
 
@@ -14,8 +14,13 @@ interface DbApplicationEvent {
   backfilled: boolean;
 }
 
+export type EventSnapshot = { key: string; byStatus: Map<string, ApplicationEvent[]> };
+
 interface UseApplicationEventsOptions {
   enabled?: boolean;
+  scope?: string;
+  // Share one successful snapshot between the mobile preview and committed board.
+  snapshot?: { current: EventSnapshot | null };
 }
 
 interface FetchResult {
@@ -34,21 +39,23 @@ const mapDbToUi = (event: DbApplicationEvent): ApplicationEvent => ({
 });
 
 export const useApplicationEvents = (
-  user: User | null,
+  user: Pick<User, 'id'> | null,
   jobsRevision: number,
   options: UseApplicationEventsOptions = {}
 ) => {
-  const { enabled = true } = options;
+  const { enabled = true, scope = '', snapshot } = options;
   const userId = user?.id ?? null;
   const [events, setEvents] = useState<ApplicationEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [attempt, retry] = React.useReducer(n => n + 1, 0);
+  const snapshotKey = JSON.stringify([userId, jobsRevision]);
+  const key = JSON.stringify([snapshotKey, scope, attempt]);
   const lastUserIdRef = useRef<string | null>(null);
-  const lastFetchedRef = useRef<{ userId: string; revision: number } | null>(null);
+  const lastFetchedRef = useRef<string | null>(null);
   const inFlightRef = useRef<{
-    userId: string;
-    revision: number;
+    key: string;
     promise: Promise<FetchResult>;
   } | null>(null);
 
@@ -67,33 +74,46 @@ export const useApplicationEvents = (
       return;
     }
 
-    if (
-      lastFetchedRef.current?.userId === userId &&
-      lastFetchedRef.current.revision === jobsRevision
-    ) {
+    if (lastFetchedRef.current === key) {
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    // An empty bucket is also complete evidence for this revision.
+    const requested = scope ? scope.split(',') : [];
+    const cached = snapshot?.current?.key === snapshotKey ? snapshot.current.byStatus : new Map<string, ApplicationEvent[]>();
+    const missing = requested.filter(status => !cached.has(status));
+    const selected = () => requested.flatMap(status => cached.get(status) ?? []);
+    if (scope && !missing.length) {
+      lastFetchedRef.current = key;
+      setEvents(selected());
+      setError(null);
+      setLoading(false);
       return;
     }
 
     let cancelled = false;
 
     const loadEvents = (): Promise<FetchResult> => {
-      if (
-        inFlightRef.current?.userId === userId &&
-        inFlightRef.current.revision === jobsRevision
-      ) {
+      if (inFlightRef.current?.key === key) {
         return inFlightRef.current.promise;
       }
 
       const promise: Promise<FetchResult> = (async () => {
         try {
-          const data = await fetchAllRows<DbApplicationEvent>((from, to) => supabase
-            .from('application_events')
-            .select('id, job_id, user_id, from_status, to_status, occurred_on, created_at, backfilled', { count: 'exact' })
-            .eq('user_id', userId)
-            .order('occurred_on')
-            .order('created_at')
-            .order('id')
-            .range(from, to));
+          const data = await fetchAllRows<DbApplicationEvent>((from, to) => {
+            const query = supabase
+              .from('application_events')
+              .select('id, job_id, user_id, from_status, to_status, occurred_on, created_at, backfilled', { count: 'exact' })
+              .eq('user_id', userId);
+            if (scope) query.in('to_status', missing);
+            return query
+              .order('occurred_on')
+              .order('created_at')
+              .order('id')
+              .range(from, to);
+          });
           return { events: data.map(mapDbToUi), error: null };
         } catch (err) {
           console.error('Error fetching application events:', err);
@@ -108,7 +128,7 @@ export const useApplicationEvents = (
         }
       });
 
-      inFlightRef.current = { userId, revision: jobsRevision, promise };
+      inFlightRef.current = { key, promise };
       return promise;
     };
 
@@ -121,11 +141,19 @@ export const useApplicationEvents = (
       if (cancelled) return;
 
       if (result.error) {
+        lastFetchedRef.current = null;
         setEvents([]);
         setError(result.error);
       } else {
-        setEvents(result.events || []);
-        lastFetchedRef.current = { userId, revision: jobsRevision };
+        const rows = result.events ?? [];
+        if (scope && snapshot) {
+          for (const status of missing) cached.set(status, rows.filter(row => row.toStatus === status));
+          snapshot.current = { key: snapshotKey, byStatus: cached };
+          setEvents(selected());
+        } else {
+          setEvents(rows);
+        }
+        lastFetchedRef.current = key;
       }
 
       setLoading(false);
@@ -136,10 +164,8 @@ export const useApplicationEvents = (
     return () => {
       cancelled = true;
     };
-  }, [userId, jobsRevision, enabled]);
+  }, [userId, key, scope, enabled, snapshot, snapshotKey]);
 
-  const pending = enabled && userId && !error && (
-    lastFetchedRef.current?.userId !== userId || lastFetchedRef.current.revision !== jobsRevision
-  );
-  return { events, loading: loading || Boolean(pending), error };
+  const pending = enabled && userId && !error && lastFetchedRef.current !== key;
+  return { events, loading: loading || Boolean(pending), error, retry };
 };

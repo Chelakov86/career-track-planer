@@ -101,6 +101,17 @@ export const getLastUpdatedTimestamp = (
   return Number.isNaN(fallbackTimestamp) ? 0 : fallbackTimestamp;
 };
 
+export function lastUpdatedDay(updatedAt: string | null | undefined, fallback: string) {
+  const stamp = updatedAt && new Date(updatedAt);
+  return stamp && Number.isFinite(stamp.getTime()) ? formatLocalDate(stamp) : fallback;
+}
+
+// ISO date-only strings are UTC coordinates. Subtracting these counts local
+// calendar boundaries even when the intervening day had 23 or 25 hours.
+export function calendarDaysBetween(from: string, to: string) {
+  return (Date.parse(to) - Date.parse(from)) / 86400000;
+}
+
 export const formatRelativeTime = (
   updatedAt: string | null | undefined,
   fallbackDate: string,
@@ -120,13 +131,7 @@ export const formatRelativeTime = (
   if (elapsedMinutes < 60) return labels.minutes(elapsedMinutes);
 
   const elapsedHours = Math.floor(elapsedMinutes / 60);
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfUpdatedDay = new Date(updatedDate);
-  startOfUpdatedDay.setHours(0, 0, 0, 0);
-  const calendarDays = Math.floor(
-    (startOfToday.getTime() - startOfUpdatedDay.getTime()) / (24 * 60 * 60 * 1000)
-  );
+  const calendarDays = calendarDaysBetween(formatLocalDate(updatedDate), formatLocalDate(now));
 
   if (calendarDays === 0 && elapsedHours < 24) return labels.hours(elapsedHours);
   if (calendarDays === 1) return labels.yesterday;
