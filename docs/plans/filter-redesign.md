@@ -146,7 +146,7 @@ Bei aktiver Filterung bietet der CSV-Dialog alle Treffer über sämtliche Seiten
 | Wechsel zwischen geladenen Ansichten bis zur Darstellung | unter 200 ms |
 | Weitere Datenabrufe allein durch lokale Filterung | 0 |
 
-Für die Abnahme 1.000 Bewerbungen und 10.000 Ereignisse mit verteilten Status, Terminen und fehlenden Werten verwenden. Auf Desktop und Mobilprofil in einem Produktionsbuild messen. Als Messprotokoll nach dem Aufwärmen 30 Wiederholungen je Aktion, das 95. Perzentil, Gerät, Browser und Datenumfang festhalten. Initialabruf, notwendiges Nachladen und ausdrückliches Speichern separat ausweisen. Größere Datenbestände auf Vollständigkeit prüfen. Die Ziele sind noch nicht gemessen.
+Für die Abnahme 1.000 Bewerbungen und 10.000 Ereignisse mit verteilten Status, Terminen und fehlenden Werten verwenden. Auf Desktop und Mobilprofil in einem Produktionsbuild messen. Als Messprotokoll nach dem Aufwärmen 30 Wiederholungen je Aktion, das 95. Perzentil, Gerät, Browser und Datenumfang festhalten. Initialabruf, notwendiges Nachladen und ausdrückliches Speichern separat ausweisen. Größere Datenbestände auf Vollständigkeit prüfen. Die [Messwerte für R1](../board-performance.md) dokumentieren Board, Tabelle und mobile Liste.
 
 ## 7. Releases und Abnahmekriterien
 

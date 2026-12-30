@@ -24,7 +24,7 @@ import { JobModal, JobModalSaveResult } from './JobModal';
 import { JobTableView, TableSortableField } from './JobTableView';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { MobileStageDock } from './MobileStageDock';
-import { useFocusTrap } from '../hooks/useFocusTrap';
+import { canFocus, useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
@@ -148,6 +148,24 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [restoredBoardState] = useState(() => readBoardState(userId));
   const hasRestoredMobileOpen = useRef((restoredBoardState.mobileOpenStatuses?.length ?? 0) > 0);
 
+  const shortcutKey = 'careertrack.boardShortcuts.' + userId;
+  const [shortcutsEnabled, setShortcutsEnabled] = useState(() => {
+    try { return localStorage.getItem(shortcutKey) !== 'off'; }
+    catch { return true; }
+  });
+  function changeShortcuts(enabled: boolean) {
+    setShortcutsEnabled(enabled);
+    try { localStorage.setItem(shortcutKey, enabled ? 'on' : 'off'); }
+    catch { /* Keep the preference in memory. */ }
+  }
+
+  const boardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try { sessionStorage.removeItem(BOARD_STATE_KEY); }
+    catch { /* Storage may be disabled. Never import unowned filters. */ }
+  }, []);
+
   // Filters & sorting
   const [selection, setSelection] = useState<BoardSelection>(() => restoreSelection(restoredBoardState.selection ?? emptySelection));
 
@@ -185,7 +203,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [tablePage, setTablePage] = useState(1);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const isMobile = useIsMobile();
-  useEffect(() => setEditor(null), [isMobile]);
+  useEffect(() => {
+    setEditor(null);
+    setShowSort(false);
+  }, [isMobile]);
   const moveSheetRef = useRef<HTMLDivElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const mobileSortSheetRef = useRef<HTMLDivElement>(null);
@@ -408,24 +429,37 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     };
   }, [showSort]);
 
-  // Handle Escape key to dismiss board overlays.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !['Escape', '/', 'f', 'F'].includes(event.key) ||
+          document.querySelector('header [aria-controls="app-sidebar"][aria-expanded="true"]')) return;
       if (event.key === 'Escape') {
-        if (showSort) setShowSort(false);
-        if (showFilters) setEditor(null);
-        if (showMobileActions) setShowMobileActions(false);
-        if (showMobileSort) setShowMobileSort(false);
         if (moveToJob) setMoveToJob(null);
+        else if (showMobileSort) setShowMobileSort(false);
+        else if (showMobileActions) setShowMobileActions(false);
+        else if (showFilters) setEditor(null);
+        else if (showSort) {
+          setShowSort(false);
+          sortRef.current?.querySelector('button')?.focus();
+        }
+        return;
       }
+      if (!shortcutsEnabled || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable ||
+          target.closest('input, textarea, select, [role="textbox"], [role="searchbox"], [role="combobox"]'))) return;
+      if (showSort || document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
+
+      const control = boardRef.current?.querySelector<HTMLElement>(key === '/' ? '[aria-keyshortcuts="/"]' : '[aria-keyshortcuts="F"]');
+      if (!canFocus(control)) return;
+      event.preventDefault();
+      control.focus();
+      if (key === 'f') setEditor('menu');
     };
-    if (showSort || showFilters || showMobileActions || showMobileSort || moveToJob) {
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [showSort, showFilters, showMobileActions, showMobileSort, moveToJob]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [shortcutsEnabled, showSort, showFilters, showMobileActions, showMobileSort, moveToJob]);
 
   const openAddModal = () => {
     setResumeCalendarImport(false);
@@ -1406,6 +1440,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   }
 
   const resetFilters = () => {
+    resultsRef.current?.focus();
     changeSelection(emptySelection);
     setEditor(null);
   };
@@ -1472,11 +1507,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   ];
 
-  const searchField = <BoardSearch context={clock.context} language={language} jobs={jobs} unavailable={unavailable}
+  const searchField = <BoardSearch shortcutsEnabled={shortcutsEnabled} context={clock.context} language={language} jobs={jobs} unavailable={unavailable}
     value={selection} onChange={changeSelection} />;
 
   return (
-    <div className="gap-3 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
+    <div ref={boardRef} className="gap-3 min-h-full sm:min-h-0 sm:h-full flex flex-col relative">
 
       {/* Ghost Element for both Mouse (via state if needed, but using browser default for now) and Touch Drag */}
       {isTouchDragging && touchPos && draggedItemId && (
@@ -1795,9 +1830,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         </div>
 
         <div className="hidden sm:flex sm:flex-wrap sm:justify-end gap-2 w-full sm:w-auto sm:flex-1 sm:basis-[36rem] min-w-0">
-          {searchField}
+          {!isMobile && searchField}
           <button
             type="button"
+            aria-keyshortcuts={!isMobile && shortcutsEnabled ? 'F' : undefined}
             onClick={toggleFilters}
             className={`min-h-[44px] flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium shadow-sm border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-0 sm:w-auto sm:justify-start sm:py-2 ${showFilters || hasActiveFilters
               ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 border-primary/30 dark:border-primary/30'
@@ -1817,8 +1853,11 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             {showFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
 
-          <div className="relative" ref={sortRef}>
+          <div className="relative" ref={sortRef} onBlur={event => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setShowSort(false);
+          }}>
             <button
+              aria-expanded={showSort}
               type="button"
               onClick={() => {
                 setShowSort(!showSort);
@@ -1845,12 +1884,14 @@ export const JobBoard: React.FC<JobBoardProps> = ({
                     {group.options.map((opt) => (
                       <button
                         key={opt.value}
+                        aria-pressed={`${sortField}_${sortDirection}` === opt.value}
                         type="button"
                         onClick={() => {
                           const [field, dir] = opt.value.split('_') as [typeof sortField, typeof sortDirection];
                           setSortField(field);
                           setSortDirection(dir);
                           setShowSort(false);
+                          sortRef.current?.querySelector('button')?.focus();
                         }}
                         className={`w-full text-left px-4 py-1.5 text-sm transition-colors flex items-center justify-between ${`${sortField}_${sortDirection}` === opt.value
                           ? 'bg-primary/10 dark:bg-primary/20 text-primary dark:text-blue-400 font-medium'
@@ -1891,7 +1932,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       </div>
 
       <MobileStageDock
-        searchField={searchField}
+        shortcutsEnabled={isMobile && shortcutsEnabled}
+        searchField={isMobile && searchField}
         showFilters={showFilters}
         hasActiveFilters={hasActiveFilters}
         activeFilterCount={activeFilterCount}
@@ -1904,7 +1946,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         clearFilters={resetFilters}
       />
 
-      <BoardFilters clock={clock} roundsUnavailable={roundsUnavailable} retryRounds={() => onRefetchJobs?.('retry')}
+      <BoardFilters shortcutsEnabled={shortcutsEnabled} onShortcutsChange={changeShortcuts}
+        clock={clock} roundsUnavailable={roundsUnavailable} retryRounds={() => onRefetchJobs?.('retry')}
         evidence={evidence} language={language} jobs={jobs} unavailable={Boolean(loading || loadFailed)}
         mobile={isMobile} value={selection} onChange={changeSelection} editor={editor} open={openEditor} />
 
@@ -1940,7 +1983,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             <button
               type="button"
               onClick={resetFilters}
-              className="text-primary dark:text-blue-400 hover:underline text-xs rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              className="min-h-11 sm:min-h-0 text-primary dark:text-blue-400 hover:underline text-xs rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
             >
               {t.board.filters.clearAll}
             </button>
