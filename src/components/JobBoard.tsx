@@ -27,8 +27,10 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { generateJobsCSV, downloadFile } from '../lib/csvExport';
 import { clearPendingCalendarImport, readPendingCalendarImport } from '../lib/googleCalendarAuth';
 import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
-import { BoardSearch, BoardFilters, activeFields, FilterEditor } from './BoardFilters';
-import { BoardSelection, emptySelection, selectBoardJobs } from '../lib/jobBoardSelection';
+import { historyScope } from '../lib/boardDates';
+import { useBoardDates } from '../hooks/useBoardDates';
+import { HistoryNotice, BoardSearch, BoardFilters, activeFields, FilterEditor } from './BoardFilters';
+import { BoardSelection, emptySelection, evaluateBoard, restoreSelection } from '../lib/jobBoardSelection';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { isConfirmedDomainProvenance } from '../lib/companyDomain';
@@ -74,7 +76,8 @@ interface PendingAssociationRetry {
 
 interface JobBoardProps {
   jobs: JobApplication[];
-  userId?: string;
+  userId: string;
+  jobsRevision: number;
   onAddJob: (job: JobApplication) => Promise<JobApplication>;
   onEditJob: (job: JobApplication) => Promise<JobApplication>;
   onUpdateStatus: (id: string, status: ApplicationStatus) => Promise<void>;
@@ -103,6 +106,7 @@ interface JobBoardProps {
 export const JobBoard: React.FC<JobBoardProps> = ({
   jobs,
   userId,
+  jobsRevision,
   onAddJob,
   onEditJob,
   onUpdateStatus,
@@ -131,7 +135,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const hasRestoredMobileOpen = useRef((restoredBoardState.mobileOpenStatuses?.length ?? 0) > 0);
 
   // Filters & sorting
-  const [selection, setSelection] = useState(restoredBoardState.selection ?? emptySelection);
+  const [selection, setSelection] = useState<BoardSelection>(() => restoreSelection(restoredBoardState.selection ?? emptySelection));
 
   const [sortField, setSortField] = useState<'dateAdded' | 'lastUpdated' | 'company' | 'position'>(restoredBoardState.sortField ?? 'dateAdded');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(restoredBoardState.sortDirection ?? 'desc');
@@ -1238,8 +1242,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       recordMove(job.id, next);
     }
   }, [getNextStatus, recordMove]);
-  const visibleJobs = useMemo(() => {
-    const result = selectBoardJobs(jobs, selection);
+  const clock = useBoardDates(userId, jobsRevision, historyScope(selection, jobs));
+  const { visibleJobs, evidence } = useMemo(() => {
+    const { items: result, evidence } = evaluateBoard(jobs, selection, clock.context);
 
     // Sorting
     result.sort((a, b) => {
@@ -1268,8 +1273,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
       return cmp * dir || a.id.localeCompare(b.id);
     });
 
-    return result;
-  }, [jobs, selection, sortField, sortDirection]);
+    return { visibleJobs: result, evidence };
+  }, [jobs, selection, sortField, sortDirection, clock.context]);
 
   const { statusCounts, jobsByStatus } = useMemo(() => {
     const counts = {} as Record<ApplicationStatus, number>;
@@ -1366,8 +1371,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const activeFilterCount = activeFields(selection).length;
   const hasActiveFilters = activeFilterCount > 0;
-  const unavailable = Boolean(loading || loadFailed);
-  const noMatches = jobs.length > 0 && visibleJobs.length === 0;
+  const unavailable = Boolean(loading || loadFailed || clock.pending);
+  const noMatches = !clock.pending && jobs.length > 0 && visibleJobs.length === 0;
   const resetFilters = () => {
     setSelection(emptySelection);
     setEditor(null);
@@ -1435,7 +1440,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   ];
 
-  const searchField = <BoardSearch language={language} jobs={jobs} unavailable={unavailable}
+  const searchField = <BoardSearch context={clock.context} language={language} jobs={jobs} unavailable={unavailable}
     value={selection} onChange={setSelection} />;
 
   return (
@@ -1854,9 +1859,10 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         clearFilters={resetFilters}
       />
 
-      <BoardFilters language={language} jobs={jobs} unavailable={unavailable}
+      <BoardFilters clock={clock} evidence={evidence} language={language} jobs={jobs} unavailable={Boolean(loading || loadFailed)}
         mobile={isMobile} value={selection} onChange={setSelection} editor={editor} open={openEditor} />
 
+      {!loading && !editor && <HistoryNotice clock={clock} evidence={evidence} language={language} />}
       {!loading && (roundsFailed || (loadFailed && jobs.length > 0)) && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
           {roundsFailed ? t.board.roundsUnavailable : t.board.errorLoad}
@@ -2037,7 +2043,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             )}
           </div>
         </div>
-      ) : viewMode === 'table' ? (
+      ) : clock.pending ? null : viewMode === 'table' ? (
         !noMatches && (
           <JobTableView
             jobs={visibleJobs}

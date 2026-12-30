@@ -235,7 +235,8 @@ test.describe('Job Board', () => {
         };
         const today = new Date();
         const to = formatLocal(today);
-        const from = formatLocal(new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000));
+        today.setDate(today.getDate() - 6);
+        const from = formatLocal(today);
 
         await expect(fromInput).toHaveValue(from);
         await expect(toInput).toHaveValue(to);

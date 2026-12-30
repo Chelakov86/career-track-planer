@@ -1,3 +1,5 @@
+import { BoardDates, DateContext, datePredicate } from './boardDates';
+import { formatLocalDate } from './date';
 import { ApplicationStatus, type JobApplication } from '../types';
 
 export const textFields = ['company', 'position', 'location', 'notes'] as const;
@@ -8,20 +10,30 @@ export type TextRule = {
   includeEmpty?: boolean;
 };
 
-export interface BoardSelection {
+export interface BoardSelection extends BoardDates {
   textRules?: Partial<Record<TextField, TextRule>>;
   statuses?: readonly ApplicationStatus[];
   excludeStatuses?: boolean;
   searchQuery: string;
-  dateAddedFrom: string;
-  dateAddedTo: string;
-  lastUpdatedFrom: string;
-  lastUpdatedTo: string;
 }
 
-// Always return a fresh array so the caller can sort without reordering the source.
-export function selectBoardJobs(jobs: readonly JobApplication[], criteria: BoardSelection): JobApplication[] {
-  const { statuses, dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo } = criteria;
+// Upgrade fixed ranges from board sessions opened before relative rules.
+export function restoreSelection(saved: BoardSelection & Partial<Record<'dateAddedFrom' | 'dateAddedTo' | 'lastUpdatedFrom' | 'lastUpdatedTo', string>>) {
+  const { dateAddedFrom, dateAddedTo, lastUpdatedFrom, lastUpdatedTo, ...value } = saved;
+  if (value.dates) return value;
+  return { ...value, dates: {
+    dateAdded: dateAddedFrom || dateAddedTo ? { from: dateAddedFrom || '', to: dateAddedTo || '' } : undefined,
+    lastUpdated: lastUpdatedFrom || lastUpdatedTo ? { from: lastUpdatedFrom || '', to: lastUpdatedTo || '' } : undefined,
+  } };
+}
+
+export function selectBoardJobs(jobs: readonly JobApplication[], criteria: BoardSelection, context?: DateContext) {
+  return evaluateBoard(jobs, criteria, context).items;
+}
+
+export function evaluateBoard(jobs: readonly JobApplication[], criteria: BoardSelection, context: DateContext = { today: formatLocalDate() }) {
+  const { statuses } = criteria;
+  const { matches, evidence } = datePredicate(criteria, context);
   const terms = criteria.searchQuery.trim().split(/\s+/).filter(Boolean).map(term => textMatcher(term));
   const rules = textFields.flatMap(field => {
     const rule = criteria.textRules?.[field];
@@ -38,16 +50,14 @@ export function selectBoardJobs(jobs: readonly JobApplication[], criteria: Board
     }];
   });
 
-  return jobs.filter(job => {
+  const items = jobs.filter(job => {
     if (statuses?.length && statuses.includes(job.status) === Boolean(criteria.excludeStatuses)) return false;
-    if (!inRange(job.dateAdded, dateAddedFrom, dateAddedTo)) return false;
-    if (!inRange(job.lastUpdated, lastUpdatedFrom, lastUpdatedTo)) return false;
-
     if (!rules.every(matches => matches(job))) return false;
-    if (!terms.length) return true;
+    if (!terms.length) return matches(job);
     const fields = textFields.map(field => normalizeText(job[field]));
-    return terms.every(matches => fields.some(matches));
+    return terms.every(matches => fields.some(matches)) && matches(job);
   });
+  return { items, evidence };
 }
 
 function normalizeText(value?: string) {
@@ -82,13 +92,7 @@ export function withTextRule(selection: BoardSelection, field: TextField, rule?:
   return { ...selection, textRules };
 }
 
-function inRange(date: string, from: string, to: string): boolean {
-  return (!from || date >= from) && (!to || date <= to);
-}
-
-export const emptySelection: BoardSelection = {
-  searchQuery: '', dateAddedFrom: '', dateAddedTo: '', lastUpdatedFrom: '', lastUpdatedTo: '',
-};
+export const emptySelection: BoardSelection = { searchQuery: '' };
 
 export const quickFilters = {
   all: [],
