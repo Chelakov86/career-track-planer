@@ -1,17 +1,22 @@
-import { BoardDates, DateContext, datePredicate } from './boardDates';
+import { BoardDates, DateContext, Duration, datePredicate, resolveDates } from './boardDates';
 import { formatLocalDate } from './date';
-import { ApplicationStatus, type JobApplication } from '../types';
+import { getNextScheduledInterviewRound } from './jobBoardView';
+import { ApplicationStatus, type InterviewRoundStatus, type JobApplication } from '../types';
 
 export const textFields = ['company', 'position', 'location', 'notes'] as const;
 export type TextField = typeof textFields[number];
+export const ruleFields = [...textFields, 'salary', 'link'] as const;
+export type RuleField = typeof ruleFields[number];
 export type TextRule = {
-  operator: 'contains' | 'notContains' | 'include' | 'exclude';
+  operator: 'contains' | 'notContains' | 'include' | 'exclude' | 'empty' | 'present';
   values: string[];
   includeEmpty?: boolean;
 };
 
 export interface BoardSelection extends BoardDates {
-  textRules?: Partial<Record<TextField, TextRule>>;
+  roundCount?: Duration;
+  roundStatuses?: readonly InterviewRoundStatus[];
+  textRules?: Partial<Record<RuleField, TextRule>>;
   statuses?: readonly ApplicationStatus[];
   excludeStatuses?: boolean;
   searchQuery: string;
@@ -27,6 +32,10 @@ export function restoreSelection(saved: BoardSelection & Partial<Record<'dateAdd
   } };
 }
 
+export function needsRounds(value: BoardSelection) {
+  return Boolean(value.dates?.nextInterview || value.roundCount || value.roundStatuses?.length);
+}
+
 export function selectBoardJobs(jobs: readonly JobApplication[], criteria: BoardSelection, context?: DateContext) {
   return evaluateBoard(jobs, criteria, context).items;
 }
@@ -34,10 +43,17 @@ export function selectBoardJobs(jobs: readonly JobApplication[], criteria: Board
 export function evaluateBoard(jobs: readonly JobApplication[], criteria: BoardSelection, context: DateContext = { today: formatLocalDate() }) {
   const { statuses } = criteria;
   const { matches, evidence } = datePredicate(criteria, context);
+  const now = context.now ?? new Date();
+  const next = criteria.dates?.nextInterview;
+  const window = next && resolveDates(next, context.today, true);
+  const { roundStatuses } = criteria;
   const terms = criteria.searchQuery.trim().split(/\s+/).filter(Boolean).map(term => textMatcher(term));
-  const rules = textFields.flatMap(field => {
+  const rules = ruleFields.flatMap(field => {
     const rule = criteria.textRules?.[field];
     if (!rule) return [];
+    if (rule.operator === 'empty' || rule.operator === 'present') {
+      return [(job: JobApplication) => Boolean(job[field]?.trim()) === (rule.operator === 'present')];
+    }
     const negative = rule.operator === 'exclude' || rule.operator === 'notContains';
     const exact = rule.operator === 'include' || rule.operator === 'exclude';
     const values = rule.values.filter(value => value.trim()).map(value => textMatcher(value, exact));
@@ -53,6 +69,17 @@ export function evaluateBoard(jobs: readonly JobApplication[], criteria: BoardSe
   const items = jobs.filter(job => {
     if (statuses?.length && statuses.includes(job.status) === Boolean(criteria.excludeStatuses)) return false;
     if (!rules.every(matches => matches(job))) return false;
+    if (criteria.roundCount) {
+      const count = job.interviewRounds?.length;
+      if (count == null || count < (criteria.roundCount.min ?? 0) || count > (criteria.roundCount.max ?? Infinity)) return false;
+    }
+    if (window) {
+      const round = getNextScheduledInterviewRound(job, now);
+      if (!round || round.interviewDate < window.from || (window.to && round.interviewDate > window.to)) return false;
+      if (roundStatuses?.length && !roundStatuses.includes(round.status)) return false;
+    } else if (roundStatuses?.length && !job.interviewRounds?.some(round => roundStatuses.includes(round.status))) {
+      return false;
+    }
     if (!terms.length) return matches(job);
     const fields = textFields.map(field => normalizeText(job[field]));
     return terms.every(matches => fields.some(matches)) && matches(job);
@@ -85,9 +112,9 @@ export function textFilter(query: string) {
   return (actual: string) => matches(normalizeText(actual));
 }
 
-export function withTextRule(selection: BoardSelection, field: TextField, rule?: TextRule): BoardSelection {
+export function withTextRule(selection: BoardSelection, field: RuleField, rule?: TextRule): BoardSelection {
   const textRules = { ...selection.textRules };
-  if (rule?.values.some(value => value.trim())) textRules[field] = rule;
+  if (rule?.operator === 'empty' || rule?.operator === 'present' || rule?.values.some(value => value.trim())) textRules[field] = rule;
   else delete textRules[field];
   return { ...selection, textRules };
 }

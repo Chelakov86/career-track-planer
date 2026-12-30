@@ -30,7 +30,7 @@ import { formatLocalDate, getLastUpdatedTimestamp } from '../lib/date';
 import { historyScope } from '../lib/boardDates';
 import { useBoardDates } from '../hooks/useBoardDates';
 import { HistoryNotice, BoardSearch, BoardFilters, activeFields, FilterEditor } from './BoardFilters';
-import { BoardSelection, emptySelection, evaluateBoard, restoreSelection } from '../lib/jobBoardSelection';
+import { BoardSelection, emptySelection, evaluateBoard, needsRounds, restoreSelection } from '../lib/jobBoardSelection';
 import { BoardViewMode, readBoardViewMode, TABLE_PAGE_SIZE, writeBoardViewMode } from '../lib/jobBoardView';
 import { normalizeCompanyName } from '../lib/companyMonogram';
 import { isConfirmedDomainProvenance } from '../lib/companyDomain';
@@ -162,7 +162,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
   const [tablePage, setTablePage] = useState(1);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const isMobile = useIsMobile();
-  const [currentTime, setCurrentTime] = useState(() => new Date());
   useEffect(() => setEditor(null), [isMobile]);
   const moveSheetRef = useRef<HTMLDivElement>(null);
   const mobileActionsRef = useRef<HTMLDivElement>(null);
@@ -221,19 +220,6 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   useFocusTrap(mobileActionsRef, showMobileActions);
   useFocusTrap(mobileSortSheetRef, showMobileSort);
-
-  useEffect(() => {
-    const refreshCurrentTime = () => {
-      if (!document.hidden) setCurrentTime(new Date());
-    };
-    const timer = window.setInterval(refreshCurrentTime, 60 * 1000);
-    document.addEventListener('visibilitychange', refreshCurrentTime);
-
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshCurrentTime);
-    };
-  }, []);
 
   // Drag and Drop State (Mouse & Touch)
   const [dragOverColumn, setDragOverColumn] = useState<ApplicationStatus | null>(null);
@@ -1243,6 +1229,9 @@ export const JobBoard: React.FC<JobBoardProps> = ({
     }
   }, [getNextStatus, recordMove]);
   const clock = useBoardDates(userId, jobsRevision, historyScope(selection, jobs));
+  const currentTime = clock.now;
+  const roundsUnavailable = roundsFailed || loadFailed;
+  const blocked = clock.pending || (roundsUnavailable && needsRounds(selection));
   const { visibleJobs, evidence } = useMemo(() => {
     const { items: result, evidence } = evaluateBoard(jobs, selection, clock.context);
 
@@ -1371,8 +1360,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
 
   const activeFilterCount = activeFields(selection).length;
   const hasActiveFilters = activeFilterCount > 0;
-  const unavailable = Boolean(loading || loadFailed || clock.pending);
-  const noMatches = !clock.pending && jobs.length > 0 && visibleJobs.length === 0;
+  const unavailable = Boolean(loading || loadFailed || blocked);
+  const noMatches = !blocked && jobs.length > 0 && visibleJobs.length === 0;
   const resetFilters = () => {
     setSelection(emptySelection);
     setEditor(null);
@@ -1859,7 +1848,8 @@ export const JobBoard: React.FC<JobBoardProps> = ({
         clearFilters={resetFilters}
       />
 
-      <BoardFilters clock={clock} evidence={evidence} language={language} jobs={jobs} unavailable={Boolean(loading || loadFailed)}
+      <BoardFilters clock={clock} roundsUnavailable={roundsUnavailable} retryRounds={() => onRefetchJobs?.('retry')}
+        evidence={evidence} language={language} jobs={jobs} unavailable={Boolean(loading || loadFailed)}
         mobile={isMobile} value={selection} onChange={setSelection} editor={editor} open={openEditor} />
 
       {!loading && !editor && <HistoryNotice clock={clock} evidence={evidence} language={language} />}
@@ -2043,7 +2033,7 @@ export const JobBoard: React.FC<JobBoardProps> = ({
             )}
           </div>
         </div>
-      ) : clock.pending ? null : viewMode === 'table' ? (
+      ) : blocked ? null : viewMode === 'table' ? (
         !noMatches && (
           <JobTableView
             jobs={visibleJobs}

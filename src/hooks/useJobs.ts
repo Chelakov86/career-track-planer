@@ -24,7 +24,7 @@ const mapJobsWithRounds = (jobsData: any[], roundsData: any[] | null): JobApplic
                 sourceEventUrl: round.source_event_url,
                 createdAt: round.created_at,
                 updatedAt: round.updated_at
-            })) || [];
+            }));
 
         return {
             id: job.id,
