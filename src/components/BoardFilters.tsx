@@ -197,6 +197,16 @@ const Editor: React.FC<Props & {
   const source = scope === clock.scope ? clock : preview;
   const missingRounds = roundsUnavailable && needsRounds(current);
   const unavailable = jobsUnavailable || source.pending || missingRounds;
+  const applyButton = useRef<HTMLButtonElement>(null);
+  const hadRetry = useRef(false);
+  React.useLayoutEffect(() => {
+    // Removing the focused retry button can leave keyboard focus on the page body.
+    if (mobile && hadRetry.current && !missingRounds && document.activeElement === document.body) {
+      const target = unavailable ? panel.current?.querySelector('button') : applyButton.current;
+      target?.focus();
+    }
+    hadRetry.current = mobile && missingRounds;
+  }, [mobile, missingRounds, unavailable]);
   const result = mobile && !unavailable ? evaluateBoard(jobs, current, source.context) : null;
   const count = result?.items.length ?? 0;
   const matches = textFilter(query);
@@ -299,7 +309,7 @@ const Editor: React.FC<Props & {
     <HistoryNotice clock={source} evidence={result?.evidence ?? evidence} language={language} />
     {mobile && <div className="flex gap-2">
       <button type="button" className={button} onClick={() => open(null)}>{board.cancel}</button>
-      <button type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700 disabled:opacity-50`}
+      <button ref={applyButton} type="button" disabled={unavailable} className={`${button} flex-1 bg-primary text-white hover:!bg-blue-700 disabled:opacity-50`}
         onClick={() => { onChange(draft); open(null); }}>
         <span aria-live="polite">{unavailable ? '–' : count === 1 ? f.applyOne : f.apply.replace('{count}', String(count))}</span>
       </button>

@@ -84,6 +84,30 @@ for (const language of ['de', 'en'] as const) {
   });
 }
 
+test('mobile interview retry keeps keyboard focus in the dialog until filters are applied', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'Mobile sheet only');
+  const backend = await setupMockSupabase(page);
+  if (!process.env.TEST_TAILWIND_PATH) await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
+  backend.failRounds = true;
+  const board = TRANSLATIONS.de.board;
+  await page.goto('/');
+  await expect(page.getByText(board.roundsUnavailable)).toBeVisible();
+  const trigger = page.getByRole('button', { name: board.filters.nextInterview, exact: true });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: board.filters.today, exact: true }).click();
+  await dialog.getByRole('button', { name: board.retry }).focus();
+  backend.failRounds = false;
+  await page.keyboard.press('Enter');
+  const apply = dialog.getByRole('button', { name: board.filters.apply.replace('{count}', '0') });
+  await expect(apply).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(page.getByTestId('filter-chips')).toContainText(board.filters.today);
+});
+
 test('tabs follow the local minute and zero rounds stays distinct from past appointments', async ({ page, isMobile }) => {
   const backend = await setupMockSupabase(page);
   if (!process.env.TEST_TAILWIND_PATH) await page.route('https://cdn.tailwindcss.com/**', route => route.continue());
